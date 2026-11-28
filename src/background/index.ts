@@ -43,6 +43,7 @@ import type { Connection, WritingAction } from '../core/types';
 import { askOffscreen, warmLiveCheck } from '../core/providers/inBrowser';
 import { coalesced } from './coalesce';
 import { ensureInjected } from './injection';
+import { afterMigration } from './lifecycle';
 import { IN_BROWSER_MODEL } from '../core/providers/inBrowserModel';
 import {
   activeConnection,
@@ -66,12 +67,9 @@ const SHORTCUT_SCRIPT_ID = 'proofkey-shortcuts';
 // ---------------------------------------------------------------- lifecycle
 
 chrome.runtime.onInstalled.addListener((details) => {
-  void (async () => {
-    // An update is the moment every installed copy runs this release, so each
-    // computer moves its settings out of sync here before menus/registrations read them.
-    await migrateSettingsToLocal();
-    await Promise.all([rebuildContextMenus(), syncRegistration()]);
-  })();
+  // An update is the moment every installed copy runs this release, so each
+  // computer moves its settings out of sync here before menus/registrations read them.
+  void afterMigration(migrateSettingsToLocal, () => Promise.all([rebuildContextMenus(), syncRegistration()]));
   // Nothing works until a provider exists, so send first-time users straight there.
   if (details.reason === 'install') void chrome.runtime.openOptionsPage();
   // Nothing that ships today is news to someone who has only just installed it.
@@ -80,10 +78,7 @@ chrome.runtime.onInstalled.addListener((details) => {
 
 chrome.runtime.onStartup.addListener(() => {
   void chrome.action.setBadgeText({ text: '' });
-  void (async () => {
-    await migrateSettingsToLocal();
-    await syncRegistration();
-  })();
+  void afterMigration(migrateSettingsToLocal, syncRegistration);
 });
 
 // Menu labels come from the user's actions, so they have to follow edits.

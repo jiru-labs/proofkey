@@ -36,6 +36,7 @@ import {
   type OffscreenRequest,
 } from '../core/providers/inBrowserModel';
 import { formatCheckPayload } from '../core/prompts';
+import { mayClose } from './idle';
 
 interface Engine {
   chat: { completions: { create(request: unknown): Promise<any> } };
@@ -101,6 +102,8 @@ let downloading = false;
 /** Cached once a WebGPU adapter succeeds, avoiding repeated GPU IPC calls during 1s download polls. */
 let gpuAvailable = false;
 let idle: ReturnType<typeof setTimeout> | undefined;
+/** Bumped by every touch(): an idle task from an older touch has been superseded. */
+let touchGen = 0;
 /**
  * Live checks run as one continuing conversation: the system prompt, every
  * earlier check and its reply, then the new sentence. WebLLM only reuses what it
@@ -247,18 +250,27 @@ async function status(): Promise<InBrowserState> {
 }
 
 function touch(): void {
+  const gen = ++touchGen;
   clearTimeout(idle);
   idle = setTimeout(() => {
+    // Read once this task is queued, not when it starts: a request queued behind it
+    // in the meantime runs after it, and closing would strand that one too.
+    let seqAtStart = 0;
     void serial(async () => {
-      if (loading || downloading) return;
+      // A task queued ahead of this one may have used the engine and re-armed the timer;
+      // a generation, not a clock, because a timer can fire a millisecond early.
+      if (loading || downloading || gen !== touchGen) return;
       const held = engine;
       engine = null;
       chain = null;
       await held?.unload();
       // Close the idle offscreen document so the renderer process and parsed
       // 6 MB WebLLM bundle do not stay resident until browser exit.
-      if (!engine && !loading && !downloading) window.close();
+      if (mayClose({ seqAtStart, seqNow: queueSeq, engine: !!engine, loading: !!loading, downloading })) {
+        window.close();
+      }
     }).catch(() => undefined);
+    seqAtStart = queueSeq;
   }, IN_BROWSER_IDLE_MS);
 }
 
