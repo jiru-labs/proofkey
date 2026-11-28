@@ -1255,7 +1255,9 @@ async function run() {
       [...document.getElementById('proofkey-root').shadowRoot.querySelectorAll('.pk-toast__action')]
         .find((button) => button.textContent === 'Undo')?.click();
     });
-    await page.waitForTimeout(300);
+    // Polled, not a fixed sleep: under load the write lands after 300 ms (failed once on 11-28).
+    await page.waitForFunction((text) => document.getElementById('chat').value === text, original, { timeout: 2000 })
+      .catch(() => {});
     const undone = await chatState();
     check('Undo puts the original text back', undone.value === original, JSON.stringify(undone.value));
     await page.waitForTimeout(1500);
