@@ -14,6 +14,7 @@ import { originPattern, runCompletion, validateConnection } from '../src/core/pr
 import { buildHeaders, buildUrl, getJson, postJson, ProviderError } from '../src/core/providers/request.ts';
 import { complete as responsesComplete } from '../src/core/providers/responses.ts';
 import { sessionHeaders } from '../src/core/providers/session.ts';
+import { parseStringRecord } from '../src/options/dom.ts';
 import { segment, sentenceAt, sentenceKey } from '../src/core/sentences.ts';
 import {
   connectionChain,
@@ -265,6 +266,16 @@ console.log('\nproviders — URL, headers, validation, abort:');
     readTimeoutOk = err instanceof ProviderError && /timed out/i.test(err.message);
   }
   check('postJson wraps readBody TimeoutError in ProviderError', readTimeoutOk);
+}
+
+{
+  // 0.1.27 saved whatever the user typed in these fields, numbers included, and import
+  // now coerces them; the settings page must accept the same values instead of a red box.
+  const numbers = parseStringRecord('{"X-Org": 1, "X-Debug": true, "X-Name": "a"}');
+  check('extra headers: numbers and booleans are accepted as text',
+    JSON.stringify(numbers) === '{"X-Org":"1","X-Debug":"true","X-Name":"a"}', JSON.stringify(numbers));
+  check('extra headers: a nested object is still refused', parseStringRecord('{"X-Org": {"a": 1}}') === null);
+  check('extra headers: null is still refused', parseStringRecord('{"X-Org": null}') === null);
 }
 
 console.log(failures === 0 ? '\nCore checks passed.' : `\n${failures} core check(s) FAILED.`);

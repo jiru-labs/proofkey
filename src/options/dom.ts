@@ -184,10 +184,14 @@ export function parseJsonObject(raw: string): Record<string, unknown> | null {
 export function parseStringRecord(raw: string): Record<string, string> | null {
   const obj = parseJsonObject(raw);
   if (!obj) return null;
-  for (const value of Object.values(obj)) {
-    if (typeof value !== 'string') return null;
+  // Numbers and booleans are what a header value looks like typed bare, and what 0.1.27
+  // stored; they go on the wire as text anyway, the same coercion backup import does.
+  const out: Record<string, string> = {};
+  for (const [name, value] of Object.entries(obj)) {
+    if (!['string', 'number', 'boolean'].includes(typeof value)) return null;
+    out[name] = String(value);
   }
-  return obj as Record<string, string>;
+  return out;
 }
 
 /** Splits a textarea into trimmed, non-empty lines. */

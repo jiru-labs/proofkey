@@ -609,7 +609,7 @@ function jsonField(
         errNode.textContent = valid
           ? ''
           : stringValuesOnly
-            ? 'Must be a JSON object with string values only (e.g. {"X-Key": "value"}).'
+            ? 'Must be a JSON object of plain values (e.g. {"X-Key": "value"}).'
             : 'Must be a valid JSON object (e.g. {"key": "value"}).';
         if (parsed) onValid(parsed);
       },
