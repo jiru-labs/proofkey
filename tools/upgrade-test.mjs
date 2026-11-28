@@ -19,7 +19,8 @@
 
 import { chromium } from 'playwright';
 import { execFileSync } from 'node:child_process';
-import { cp, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -113,6 +114,176 @@ async function save(page) {
 
 const rulesField = (page) => page.locator('section.card', { hasText: 'Your writing rules' }).locator('textarea').first();
 
+/**
+ * Verifies an in-place extension update while a tab stays open: the old content
+ * script is orphaned with `#proofkey-root` left in the DOM, and clicking the
+ * toolbar action again must replace the orphan and answer from the new worker.
+ */
+async function testLiveInPlaceUpdate(oldDir, oldVersion, freshDir) {
+  const extLive = join(WORK, 'ext-live');
+  const profileLive = join(WORK, 'profile-live');
+  const freshVersion = JSON.parse(await readFile(join(freshDir, 'manifest.json'), 'utf8')).version;
+
+  const server = createServer((_req, res) => {
+    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+    res.end('<!doctype html><textarea>Hello world.</textarea>');
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const url = `http://127.0.0.1:${server.address().port}/`;
+  let context;
+
+  try {
+    await cp(oldDir, extLive, { recursive: true });
+    context = await chromium.launchPersistentContext(profileLive, {
+      channel: 'chromium',
+      headless: true,
+      args: [
+        // Exposes the CDP Extensions domain so the toolbar button can be clicked for real.
+        '--enable-unsafe-extension-debugging',
+        `--disable-extensions-except=${extLive}`,
+        `--load-extension=${extLive}`,
+      ],
+    });
+    let [worker] = context.serviceWorkers();
+    if (!worker) worker = await context.waitForEvent('serviceworker');
+    const extId = new URL(worker.url()).host;
+
+    const pageErrors = [];
+    const workerErrors = [];
+    const watchWorker = (w) => {
+      w.on('console', (msg) => {
+        if (msg.type() === 'error') workerErrors.push(msg.text());
+      });
+    };
+    watchWorker(worker);
+
+    const page = await context.newPage();
+    page.on('pageerror', (err) => pageErrors.push(err.message));
+    page.on('console', (msg) => {
+      if (msg.type() === 'error') pageErrors.push(msg.text());
+    });
+    // First install opens options/index.html asynchronously; wait for it to
+    // appear before activating our tab so it cannot steal focus from the click.
+    const optionsUrl = `chrome-extension://${extId}/options/index.html`;
+    const optionsDeadline = Date.now() + 2000;
+    while (Date.now() < optionsDeadline && !context.pages().some((p) => p.url() === optionsUrl)) {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    await page.goto(url);
+
+    // Extensions.triggerAction is only exposed on the browser target and requires
+    // the tab target id rather than the page target id.
+    const browserCdp = await context.browser().newBrowserCDPSession();
+    const { targetInfos } = await browserCdp.send('Target.getTargets', { filter: [{ type: 'tab' }] });
+    const tabTarget = targetInfos.find((t) => t.type === 'tab' && t.url === url);
+    if (!tabTarget) throw new Error(`no tab target found for ${url}`);
+
+    const triggerAction = async () => {
+      // First install opens the options page in front; keep the test tab active for the click.
+      await page.bringToFront();
+      await browserCdp.send('Extensions.triggerAction', { id: extId, targetId: tabTarget.targetId });
+    };
+
+    const pingTab = (w, id) =>
+      w.evaluate(async (targetTabId) => {
+        try {
+          const pong = await chrome.tabs.sendMessage(targetTabId, { type: 'proofkey:ping' });
+          return { ok: Boolean(pong), pong };
+        } catch (error) {
+          return { ok: false, error: error instanceof Error ? error.message : String(error) };
+        }
+      }, id);
+
+    await triggerAction();
+    await page.locator('#proofkey-root').waitFor({ state: 'attached', timeout: 2000 }).catch(() => {});
+
+    // Read tabId while activeTab exposes tab.url; reload revokes activeTab so
+    // tab.url becomes undefined afterwards, while the numeric tabId stays fixed.
+    const tabId = await worker.evaluate(async (targetUrl) => {
+      const [tab] = (await chrome.tabs.query({})).filter((t) => t.url === targetUrl);
+      return tab?.id ?? null;
+    }, url);
+    if (tabId === null) throw new Error(`no tab id found for ${url}`);
+
+    const beforeRoots = await page.evaluate(() => document.querySelectorAll('#proofkey-root').length);
+    const beforePing = await pingTab(worker, tabId);
+    check(`${oldVersion} mounted #proofkey-root after clicking the action`, beforeRoots === 1, `roots=${beforeRoots}`);
+    check(`${oldVersion} worker ping reaches the tab`, beforePing.ok, JSON.stringify(beforePing));
+
+    // Swap the extension files under the running profile, then reload in place.
+    // Calling chrome.runtime.reload() leaves an unpacked extension disabled in
+    // Chromium; CDP Extensions.loadUnpacked reloads it under the same id.
+    for (const entry of await readdir(extLive)) {
+      await rm(join(extLive, entry), { recursive: true, force: true });
+    }
+    await cp(freshDir, extLive, { recursive: true });
+    const reloaded = await browserCdp.send('Extensions.loadUnpacked', { path: extLive });
+    if (reloaded.id !== extId) throw new Error(`extension id changed across reload: ${extId} -> ${reloaded.id}`);
+
+    let newWorker = null;
+    const deadline = Date.now() + 10000;
+    while (Date.now() < deadline) {
+      for (const candidate of context.serviceWorkers()) {
+        const version = await candidate.evaluate(() => chrome.runtime.getManifest().version).catch(() => null);
+        if (version === freshVersion) {
+          newWorker = candidate;
+          break;
+        }
+      }
+      if (newWorker) break;
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    if (!newWorker) throw new Error(`service worker did not reload to ${freshVersion}`);
+    watchWorker(newWorker);
+
+    const orphanPing = await pingTab(newWorker, tabId);
+    const orphanRoots = await page.evaluate(() => {
+      const roots = document.querySelectorAll('#proofkey-root');
+      window.__proofkeyOrphanRoot = roots[0] ?? null;
+      return roots.length;
+    });
+    check('after in-place update, the old content script is orphaned', !orphanPing.ok, JSON.stringify(orphanPing));
+    check('the orphaned #proofkey-root stays in the page', orphanRoots === 1, `roots=${orphanRoots}`);
+
+    await triggerAction();
+    await page.waitForFunction(
+      () => {
+        const root = document.getElementById('proofkey-root');
+        if (!root || root === window.__proofkeyOrphanRoot) return false;
+        return Boolean(root.shadowRoot?.querySelector('.pk-toast')?.textContent?.trim());
+      },
+      { timeout: 2000 },
+    ).catch(() => {});
+
+    const afterPing = await pingTab(newWorker, tabId);
+    const afterState = await page.evaluate(() => {
+      const roots = [...document.querySelectorAll('#proofkey-root')];
+      const toast = roots[0]?.shadowRoot?.querySelector('.pk-toast')?.textContent?.trim() ?? '';
+      return {
+        count: roots.length,
+        replaced: roots.length === 1 && roots[0] !== window.__proofkeyOrphanRoot,
+        toast,
+      };
+    });
+    const diagnostics = () => JSON.stringify({ ping: afterPing, ...afterState, pageErrors, workerErrors });
+
+    check('after clicking the action again, the new worker ping reaches the tab', afterPing.ok, diagnostics());
+    check(
+      'exactly one #proofkey-root exists and it replaced the orphan',
+      afterState.count === 1 && afterState.replaced,
+      diagnostics(),
+    );
+    check(
+      'its shadow root shows the toast from the action',
+      afterState.replaced && afterState.toast.length > 0,
+      diagnostics(),
+    );
+  } finally {
+    await context?.close().catch(() => {});
+    await new Promise((resolve) => server.close(resolve));
+  }
+}
+
 async function run() {
   console.log(`\nset up ${tag} through its own settings page:`);
   const old = await fetchRelease();
@@ -178,6 +349,9 @@ async function run() {
     JSON.stringify(again.local['proofkey:settings']).includes('AFTER-MARKER'));
   check('and it is not written to sync', !JSON.stringify(again.sync).includes('AFTER-MARKER'));
   await context.close();
+
+  console.log('\ntab open across an in-place update:');
+  await testLiveInPlaceUpdate(old, oldVersion, fresh);
 }
 
 try {
