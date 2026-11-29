@@ -1,8 +1,12 @@
 # ProofKey
 
-[![Chrome Web Store](https://img.shields.io/badge/Chrome%20Web%20Store-Install-4285F4?logo=googlechrome&logoColor=white)](https://chromewebstore.google.com/detail/loibjoemoahkajjnfioajcibcamhdafc)
-[![Version](https://img.shields.io/chrome-web-store/v/loibjoemoahkajjnfioajcibcamhdafc?label=version&color=4285F4)](https://chromewebstore.google.com/detail/loibjoemoahkajjnfioajcibcamhdafc)
-[![License](https://img.shields.io/github/license/jiru-labs/proofkey)](LICENSE)
+[![release](https://img.shields.io/github/v/release/jiru-labs/proofkey?label=release&color=1f6feb)](https://github.com/jiru-labs/proofkey/releases/latest)
+[![license](https://img.shields.io/github/license/jiru-labs/proofkey?label=license&color=1f6feb)](LICENSE)
+[![Check](https://img.shields.io/github/actions/workflow/status/jiru-labs/proofkey/verify.yml?branch=main&label=Check&logo=github)](https://github.com/jiru-labs/proofkey/actions/workflows/verify.yml)
+<br>
+[![Chrome Web Store](https://img.shields.io/chrome-web-store/v/loibjoemoahkajjnfioajcibcamhdafc?label=Chrome%20Web%20Store&logo=googlechrome&logoColor=white&color=4285F4)](https://chromewebstore.google.com/detail/loibjoemoahkajjnfioajcibcamhdafc)
+[![Edge Add-ons](https://img.shields.io/badge/Edge%20Add--ons-available-0078D7?logo=microsoftedge&logoColor=white)](https://microsoftedge.microsoft.com/addons/detail/proofkey/injbhjhfppbonpnnbblclcanmfbjkema)
+[![featured in](https://img.shields.io/badge/featured%20in-OSSDrop-2ea043)](https://github.com/OSSDrop/OSSDrop)
 
 A Grammarly-style writing assistant for Chrome that talks to **your** LLM, using **your** API key — or, in Google Chrome, to the model Chrome already keeps on your computer, with no key at all.
 
