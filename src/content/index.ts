@@ -59,7 +59,7 @@ chrome.runtime.onMessage.addListener((message: WorkerRequest, _sender, sendRespo
       return false;
 
     case 'proofkey:invoke':
-      void invoke(message.actionId);
+      void invoke(message.actionId, message.targetLanguage);
       sendResponse(true);
       return false;
 
@@ -242,7 +242,7 @@ function showClipboardFallback(text: string, kind: 'ok' | 'info' | 'error', copi
   });
 }
 
-async function invoke(actionId: string): Promise<void> {
+async function invoke(actionId: string, targetLanguage?: string): Promise<void> {
   if (running) return;
 
   const target = readTarget();
@@ -282,6 +282,7 @@ async function invoke(actionId: string): Promise<void> {
       type: 'proofkey:run',
       actionId,
       text: target.text,
+      ...(targetLanguage ? { targetLanguage } : {}),
     });
     dismiss();
 

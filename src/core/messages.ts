@@ -11,7 +11,11 @@ import type { ShortcutBinding } from './shortcuts';
 
 /** Content script → service worker. */
 export type ContentRequest =
-  | { type: 'proofkey:run'; actionId: string; text: string }
+  /**
+   * `targetLanguage` is set only by a pick from the Translate submenu; without
+   * it the run uses the language in settings. The worker checks it again.
+   */
+  | { type: 'proofkey:run'; actionId: string; text: string; targetLanguage?: string }
   | { type: 'proofkey:check'; sentences: string[] }
   /** A field with live checking took focus, or is being typed in: have the model ready. */
   | { type: 'proofkey:warm' }
@@ -43,7 +47,7 @@ export type ContentRequest =
 export type WorkerRequest =
   | { type: 'proofkey:ping' }
   /** Menu or shortcut fired; the content script decides what text that means. */
-  | { type: 'proofkey:invoke'; actionId: string }
+  | { type: 'proofkey:invoke'; actionId: string; targetLanguage?: string }
   /**
    * The toolbar button. `injected` is true when the click had to bring the
    * script into the page, which means live checking was not running here

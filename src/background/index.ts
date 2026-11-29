@@ -45,6 +45,14 @@ import { askOffscreen, warmLiveCheck } from '../core/providers/inBrowser';
 import { coalesced } from './coalesce';
 import { ensureInjected } from './injection';
 import { afterMigration } from './lifecycle';
+import {
+  actionMenuItems,
+  parseMenuId,
+  pushRecentLanguage,
+  readRecentLanguages,
+  RECENT_LANGUAGES_KEY,
+  runLanguage,
+} from './menus';
 import { IN_BROWSER_MODEL } from '../core/providers/inBrowserModel';
 import {
   activeConnection,
@@ -85,9 +93,11 @@ chrome.runtime.onStartup.addListener(() => {
 // Menu labels come from the user's actions, so they have to follow edits.
 // Local also holds the review and news counters, which change on their own.
 chrome.storage.onChanged.addListener((changes, area) => {
-  if (area !== 'local' || !(SETTINGS_STORAGE_KEY in changes)) return;
-  void rebuildContextMenus();
-  void syncRegistration();
+  if (area !== 'local') return;
+  const settingsChanged = SETTINGS_STORAGE_KEY in changes;
+  // The Translate submenu lists the languages used lately.
+  if (settingsChanged || RECENT_LANGUAGES_KEY in changes) void rebuildContextMenus();
+  if (settingsChanged) void syncRegistration();
 });
 
 // Host access can be revoked from chrome://extensions without ProofKey being
@@ -107,19 +117,15 @@ async function rebuildContextMenusPass(): Promise<void> {
     contexts: ['selection', 'editable'],
   });
 
-  // An action carrying the target-language token is shown with the language it
-  // would actually use — "Translate to Portuguese" rather than "Translate".
-  // The menu is rebuilt on every settings change already, so this follows the
-  // profile without any extra wiring.
+  // An action carrying the target-language token is a submenu: the language
+  // the settings give first, then the ones used lately, then a fixed list, so
+  // another language never needs a trip to settings. The menu is rebuilt on
+  // every settings or recent-language change, so it follows both.
   const targetLanguage = resolveTargetLanguage(settings.profile);
+  const recents = await loadRecentLanguages();
 
-  for (const action of offeredActions(settings)) {
-    chrome.contextMenus.create({
-      id: `${MENU_ACTION_PREFIX}${action.id}`,
-      parentId: MENU_ROOT,
-      title: actionTitle(action, targetLanguage),
-      contexts: ['selection', 'editable'],
-    });
+  for (const item of actionMenuItems(MENU_ROOT, MENU_ACTION_PREFIX, offeredActions(settings), targetLanguage, recents)) {
+    chrome.contextMenus.create({ ...item, contexts: ['selection', 'editable'] });
   }
 
   chrome.contextMenus.create({
@@ -146,8 +152,9 @@ chrome.contextMenus.onClicked.addListener((info, tab) => {
   if (typeof info.menuItemId !== 'string') return;
   if (!info.menuItemId.startsWith(MENU_ACTION_PREFIX)) return;
 
-  const actionId = info.menuItemId.slice(MENU_ACTION_PREFIX.length);
-  void invokeInTab(tab, actionId, info.frameId);
+  const picked = parseMenuId(info.menuItemId, MENU_ACTION_PREFIX);
+  if (!picked) return;
+  void invokeInTab(tab, picked.actionId, info.frameId, picked.language);
 });
 
 chrome.commands.onCommand.addListener((command, tab) => {
@@ -178,12 +185,13 @@ async function invokeInTab(
   tab: chrome.tabs.Tab | undefined,
   actionId: string,
   frameId?: number,
+  targetLanguage?: string,
 ): Promise<void> {
   if (!(await ensureContentScript(tab, frameId))) {
     await flashBadge('!', '#c2410c', tab?.id);
     return;
   }
-  await sendToTab(tab!.id!, { type: 'proofkey:invoke', actionId }, frameId);
+  await sendToTab(tab!.id!, { type: 'proofkey:invoke', actionId, ...(targetLanguage ? { targetLanguage } : {}) }, frameId);
 }
 
 // ------------------------------------------------------- registered origins
@@ -426,7 +434,7 @@ async function handle(
       const controller = new AbortController();
       const untrack = trackController(sender.tab?.id, controller);
       try {
-        return await runAction(message.actionId, message.text, controller.signal);
+        return await runAction(message.actionId, message.text, controller.signal, message.targetLanguage);
       } finally {
         untrack();
       }
@@ -952,7 +960,16 @@ async function findBorrowedWords(text: string): Promise<string[]> {
   }
 }
 
-async function runAction(actionId: string, text: string, signal?: AbortSignal): Promise<Result<RunResult>> {
+async function loadRecentLanguages(): Promise<string[]> {
+  return readRecentLanguages((await chrome.storage.local.get(RECENT_LANGUAGES_KEY))[RECENT_LANGUAGES_KEY]);
+}
+
+async function runAction(
+  actionId: string,
+  text: string,
+  signal?: AbortSignal,
+  requestedLanguage?: unknown,
+): Promise<Result<RunResult>> {
   if (!text.trim()) return { ok: false, error: 'Nothing to work on.' };
 
   const settings = await loadSettings();
@@ -975,10 +992,17 @@ async function runAction(actionId: string, text: string, signal?: AbortSignal): 
   // action's id, so a user who edits Translate's prompt to name a language
   // outright stops being asked for one, and a custom action that uses the token
   // gets the same check for free.
+  // A language picked from the Translate submenu replaces the settings' one for
+  // this run only. It may become prompt text, so it is held to the menu's own
+  // offer again here rather than trusted because it arrived in a message.
+  const chosen = runLanguage(requestedLanguage, resolveTargetLanguage(settings.profile), await loadRecentLanguages());
+  if ('error' in chosen) return { ok: false, error: chosen.error };
+  const profile = chosen.language ? { ...settings.profile, translateLanguage: chosen.language } : settings.profile;
+
   const keepsMixture = KEEPS_BORROWED_WORDS.has(action.id);
   const borrowed = keepsMixture ? await findBorrowedWords(text) : [];
   const parts = keepsMixture ? mixedClauses(text) : [];
-  const systemPrompt = composeSystemPrompt(action, settings.profile, text, borrowed, parts);
+  const systemPrompt = composeSystemPrompt(action, profile, text, borrowed, parts);
   if (systemPrompt.includes(TARGET_LANGUAGE)) {
     return {
       ok: false,
@@ -1037,6 +1061,12 @@ async function runAction(actionId: string, text: string, signal?: AbortSignal): 
       }
     }
 
+    // Remembered only once it worked, so a language that failed is not offered
+    // first next time. A pick equal to the settings' language is already listed.
+    if (chosen.language && action.systemPrompt.includes(TARGET_LANGUAGE)) {
+      await rememberLanguage(chosen.language, resolveTargetLanguage(settings.profile));
+    }
+
     return {
       ok: true,
       value: {
@@ -1044,11 +1074,23 @@ async function runAction(actionId: string, text: string, signal?: AbortSignal): 
         servedBy: result.connection.label,
         fallbackErrors,
         notice,
-        title: actionTitle(action, resolveTargetLanguage(settings.profile)),
+        title: actionTitle(action, resolveTargetLanguage(profile)),
       },
     };
   } catch (error) {
     return { ok: false, error: error instanceof Error ? error.message : String(error) };
+  }
+}
+
+async function rememberLanguage(language: string, settingsLanguage: string): Promise<void> {
+  if (language.toLowerCase() === settingsLanguage.toLowerCase()) return;
+  try {
+    await chrome.storage.local.set({
+      [RECENT_LANGUAGES_KEY]: pushRecentLanguage(await loadRecentLanguages(), language),
+    });
+  } catch (error) {
+    // The run succeeded; only the menu's memory of it did not.
+    console.warn('[ProofKey] could not remember the language', error);
   }
 }
 
