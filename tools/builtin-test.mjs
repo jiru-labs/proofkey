@@ -122,7 +122,7 @@ check(
   'no download bar is drawn once the model is ready',
   (await page(`(() => { const bar = document.querySelector('[data-builtin-progress]'); return !!bar && bar.getBoundingClientRect().height === 0; })()`)) === true,
 );
-check("the Actions section says only Fix grammar is offered", text.includes('offers Fix grammar and your own actions only'));
+check("the Actions section says only Fix grammar and Translate are offered", text.includes('offers Fix grammar, Translate and your own actions only'));
 
 console.log('\nFix grammar, through the real worker:');
 let started = Date.now();

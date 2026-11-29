@@ -295,7 +295,8 @@ export function renderActions(): HTMLElement {
           el('p', {
             class: 'notice__text',
             text:
-              "Chrome's built-in model is active, so the menu offers Fix grammar and your own actions only. " +
+              "Chrome's built-in model is active, so the menu offers Fix grammar, Translate and your own actions only. " +
+              "Translate runs on Chrome's own on-device translator, which downloads a language pack the first time you use a pair. " +
               'Measured on it, the other built-in rewrites translated words borrowed from another language ("kickoff meeting" became "reunión de inicio"). ' +
               'They come back as soon as a provider with an API key is the active one.',
           }),

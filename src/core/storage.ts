@@ -350,7 +350,17 @@ export function runsOnActiveConnection(settings: Settings, action: WritingAction
       : transport === 'in_browser'
         ? ACTIONS_ON_IN_BROWSER_MODEL
         : null;
-  return !offered || !action.builtIn || offered.has(action.id);
+  if (!offered || !action.builtIn) return true;
+  // On the built-in model Translate is Chrome's translator, which ignores the
+  // prompt: an edited Translate prompt would be silently dropped, so it stays
+  // off there like the other actions it does not serve.
+  if (transport === 'chrome_builtin' && action.id === 'translate') return usesShippedPrompt(action);
+  return offered.has(action.id);
+}
+
+/** Whether a built-in action still carries the prompt ProofKey ships for it. */
+export function usesShippedPrompt(action: WritingAction): boolean {
+  return BUILT_IN_ACTIONS.find((a) => a.id === action.id)?.systemPrompt === action.systemPrompt;
 }
 
 export function findAction(settings: Settings, actionId: string): WritingAction | undefined {

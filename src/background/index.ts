@@ -54,6 +54,7 @@ import {
   runLanguage,
 } from './menus';
 import { IN_BROWSER_MODEL } from '../core/providers/inBrowserModel';
+import { translateText } from '../core/providers/chromeTranslator';
 import {
   activeConnection,
   connectionChain,
@@ -984,7 +985,7 @@ async function runAction(
       ok: false,
       error: inBrowser
         ? `"${action.label}" is not offered on the in-browser model: measured on it, it did not do what its prompt promises. Fix grammar, bullet points and Translate work there; for the rest, add a provider with an API key in settings.`
-        : `"${action.label}" is not offered on Chrome's built-in model: measured on it, it did not do what its prompt promises. Fix grammar works there; for the rest, add a provider with an API key in settings.`,
+        : `"${action.label}" is not offered on Chrome's built-in model: measured on it, it did not do what its prompt promises. Fix grammar and Translate work there; for the rest, add a provider with an API key in settings.`,
     };
   }
 
@@ -1008,6 +1009,29 @@ async function runAction(
       ok: false,
       error: `"${action.label}" needs a language. Set one under Profile in the options page.`,
     };
+  }
+
+  // On Chrome's built-in model Translate is Chrome's own translator, not a
+  // prompt to Nano. No backup chain: it is a different engine, not a failed
+  // request to retry elsewhere. (runsOnActiveConnection already kept an edited
+  // Translate prompt off this connection.)
+  const active = activeConnection(settings);
+  if (active?.transport === 'chrome_builtin' && action.id === 'translate') {
+    try {
+      const translated = await translateText(text, resolveTargetLanguage(profile), active.label, signal);
+      if (chosen.language) await rememberLanguage(chosen.language, resolveTargetLanguage(settings.profile));
+      return {
+        ok: true,
+        value: {
+          text: keepOuterWhitespace(text, dropAddedTrailingSpaces(text, translated.trim())),
+          servedBy: active.label,
+          fallbackErrors: [],
+          title: actionTitle(action, resolveTargetLanguage(profile)),
+        },
+      };
+    } catch (error) {
+      return { ok: false, error: error instanceof Error ? error.message : String(error) };
+    }
   }
 
   try {

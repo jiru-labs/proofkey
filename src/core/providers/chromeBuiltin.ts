@@ -56,8 +56,12 @@ export const BUILTIN_MODEL = 'gemini-nano';
  * distinction, and the set stays at the one action the model is most needed
  * for until more runs say otherwise. Live checking is not an action and is
  * always on offer: 13.0/14 on `npm run eval`.
+ *
+ * Translate is the exception, and is not served by Nano at all: Chrome's
+ * Translator API runs it (chromeTranslator.ts; measured 2026-11-29, Chrome 158,
+ * in the service worker, no user gesture), so the failure above no longer applies.
  */
-export const ACTIONS_ON_BUILTIN_MODEL: ReadonlySet<string> = new Set(['fix-grammar']);
+export const ACTIONS_ON_BUILTIN_MODEL: ReadonlySet<string> = new Set(['fix-grammar', 'translate']);
 
 interface Session {
   prompt(input: string, options?: { signal?: AbortSignal }): Promise<string>;

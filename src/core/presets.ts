@@ -107,7 +107,7 @@ export const PRESETS: readonly Preset[] = [
     authStyle: 'none',
     requiresApiKey: false,
     group: 'primary',
-    hint: 'Runs on this computer through Chrome\'s own model: free, no account, and ProofKey sends your text nowhere. Works in Google Chrome on desktop; Brave reports it unavailable. Smaller than the cloud models, so ProofKey offers it live checking and Fix grammar only.',
+    hint: 'Runs on this computer through Chrome\'s own model: free, no account, and ProofKey sends your text nowhere. Works in Google Chrome on desktop; Brave reports it unavailable. Smaller than the cloud models, so ProofKey offers it live checking, Fix grammar and Translate (done by Chrome\'s own translator) only.',
     docsUrl: 'https://developer.chrome.com/docs/ai/prompt-api',
   },
   // Second: the no-key route where the browser has no built-in model. Runs
