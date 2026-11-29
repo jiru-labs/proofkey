@@ -30,3 +30,6 @@ tools/.webllm-probe-build/
 # The in-browser model library: fetched and hash-checked by tools/fetch-webllm-lib.mjs,
 # kept out of git; npm run release fetches it (see that file).
 public/webllm/
+
+# tools/uat-live.mjs working copy and profiles
+.uat/

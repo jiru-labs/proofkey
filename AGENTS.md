@@ -43,6 +43,9 @@ xvfb-run -a npm run verify   # typecheck, Node checks, build, render test, exten
   `npm run test:render` tests the last build, so `npm run build` first.
 - `npm run eval` and `npm run test:provider` call a real model and cost money;
   never run them unasked.
+- `npm run uat` (after `npm run build`, under a display) is the release
+  acceptance test: the built extension against a real local model (Ollama) and
+  public editor demos. Free, but not in `verify`: its results depend on both.
 - **A new test has to fail before the fix.** Watch it fail on the old code, then
   pass.
 

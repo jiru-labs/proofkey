@@ -30,6 +30,7 @@
     "test:ext": "node tools/extension-test.mjs",
     "test:provider": "node tools/provider-test.mjs",
     "test:upgrade": "node tools/upgrade-test.mjs",
+    "uat": "node tools/uat-live.mjs",
     "shots": "node tools/store-shots.mjs",
     "gif": "node tools/demo-gif.mjs",
     "token": "node --experimental-strip-types tools/get-refresh-token.ts",

@@ -1,0 +1,348 @@
+#!/usr/bin/env node
+/**
+ * Scenario acceptance test of the built extension against a REAL model and
+ * real editors: the release step before a version is proposed for the store.
+ * Not part of `npm run verify`: it needs a model server and loads public editor
+ * demos, so its results vary with both.
+ *
+ *   npm run build
+ *   xvfb-run -a node tools/uat-live.mjs            # Playwright's Chromium
+ *   PROOFKEY_BROWSER=/usr/bin/brave-origin-stable xvfb-run -a node tools/uat-live.mjs
+ *   UAT_ONLY=S3,S6 …                               # some scenarios only
+ *
+ * The model is any Ollama-compatible server at PROOFKEY_UAT_OLLAMA
+ * (default http://127.0.0.1:11434, model PROOFKEY_UAT_MODEL, default gemma4:e4b).
+ * A server on another machine can be tunnelled in, e.g.
+ * `ssh -N -L 11434:127.0.0.1:11434 <host>`. Requests reach it through a logging
+ * proxy started here, so "what was sent" is read, not assumed (S1, S4).
+ *
+ * Checks are structural (a chip survives, typing is kept, nothing leaves from
+ * a frame nobody focused), never the model's exact wording.
+ */
+import { chromium } from 'playwright';
+import http from 'node:http';
+import { cp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { fileURLToPath } from 'node:url';
+
+const ROOT = fileURLToPath(new URL('..', import.meta.url));
+const PAGES = fileURLToPath(new URL('./uat-pages/', import.meta.url));
+const WORK = `${ROOT}.uat/`;
+const TAG = (process.env.PROOFKEY_BROWSER ?? 'chromium').split('/').pop();
+const EXT = `${WORK}ext`;
+const PROFILE = `${WORK}profile-${TAG}`;
+const UPSTREAM = new URL(process.env.PROOFKEY_UAT_OLLAMA ?? 'http://127.0.0.1:11434');
+const MODEL = process.env.PROOFKEY_UAT_MODEL ?? 'gemma4:e4b';
+const PAGE_PORT = 8790;
+const PROXY_PORT = 11435;
+const LOCAL = `http://127.0.0.1:${PAGE_PORT}`;
+const EDITORS = [
+  { name: 'ProseMirror', url: 'https://prosemirror.net/examples/basic/', sel: '.ProseMirror' },
+  { name: 'Lexical', url: 'https://playground.lexical.dev/', sel: '.ContentEditable__root' },
+  // quilljs.com's own editors did not take a click (2026-11-29); the library itself does.
+  { name: 'Quill', url: `${LOCAL}/quill.html`, sel: '.ql-editor' },
+  { name: 'CKEditor 5', url: 'https://ckeditor.com/ckeditor-5/demo/feature-rich/', sel: '.ck-editor__editable' },
+];
+const ORIGINS = [LOCAL, ...new Set(EDITORS.map((e) => new URL(e.url).origin))];
+
+const want = (id) => !process.env.UAT_ONLY || process.env.UAT_ONLY.split(',').includes(id);
+const results = [];
+const check = (name, ok, detail = '') => {
+  results.push({ name, ok });
+  console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${detail ? `  — ${detail}` : ''}`);
+};
+
+// ---------------------------------------------------------------- servers
+
+/** Every request body that reached the model, oldest first. */
+const sent = [];
+
+const pageServer = http.createServer(async (req, res) => {
+  const name = (req.url ?? '/').split('?')[0].replace(/^\/+/, '') || 'mail.html';
+  try {
+    if (!/^[\w.-]+\.html$/.test(name)) throw new Error('not a page');
+    res.setHeader('content-type', 'text/html; charset=utf-8');
+    res.end(await readFile(`${PAGES}${name}`));
+  } catch {
+    res.statusCode = 404;
+    res.end('not found');
+  }
+});
+
+const proxy = http.createServer((req, res) => {
+  const chunks = [];
+  req.on('data', (c) => chunks.push(c));
+  req.on('end', () => {
+    const body = Buffer.concat(chunks);
+    if (req.method === 'POST') sent.push({ url: req.url, body: body.toString() });
+    const upstream = http.request(
+      { host: UPSTREAM.hostname, port: UPSTREAM.port || 80, path: req.url, method: req.method, headers: { ...req.headers, host: UPSTREAM.host } },
+      (up) => {
+        res.writeHead(up.statusCode ?? 502, up.headers);
+        up.pipe(res);
+      },
+    );
+    upstream.on('error', (error) => {
+      res.statusCode = 502;
+      res.end(String(error));
+    });
+    upstream.end(body);
+  });
+});
+
+await new Promise((r) => pageServer.listen(PAGE_PORT, '127.0.0.1', r));
+await new Promise((r) => proxy.listen(PROXY_PORT, '127.0.0.1', r));
+
+try {
+  const tags = await fetch(`http://127.0.0.1:${PROXY_PORT}/api/tags`).then((r) => r.json());
+  if (!tags.models?.some((m) => m.name === MODEL)) throw new Error(`${MODEL} is not on ${UPSTREAM.origin}`);
+} catch (error) {
+  console.error(`model server not ready: ${error instanceof Error ? error.message : error}`);
+  pageServer.close();
+  proxy.close();
+  process.exit(2);
+}
+
+// ---------------------------------------------------------------- browser
+
+await mkdir(WORK, { recursive: true });
+await rm(EXT, { recursive: true, force: true });
+await cp(`${ROOT}dist`, EXT, { recursive: true });
+const manifest = JSON.parse(await readFile(`${EXT}/manifest.json`, 'utf8'));
+// Granted up front: Playwright cannot click the browser's own allow-site prompt.
+manifest.host_permissions = [`http://127.0.0.1:${PROXY_PORT}/*`, ...ORIGINS.map((o) => `${o}/*`)];
+await writeFile(`${EXT}/manifest.json`, JSON.stringify(manifest, null, 2));
+await rm(PROFILE, { recursive: true, force: true });
+
+const executablePath = process.env.PROOFKEY_BROWSER;
+const context = await chromium.launchPersistentContext(PROFILE, {
+  ...(executablePath ? { executablePath } : { channel: 'chromium' }),
+  headless: false,
+  viewport: { width: 1280, height: 900 },
+  args: [`--disable-extensions-except=${EXT}`, `--load-extension=${EXT}`, '--no-first-run'],
+});
+let [worker] = context.serviceWorkers();
+if (!worker) worker = await context.waitForEvent('serviceworker', { timeout: 15000 });
+const extId = new URL(worker.url()).host;
+console.log(`browser ${context.browser()?.version() ?? TAG}  ProofKey ${manifest.version}  model ${MODEL}`);
+
+const connection = {
+  id: 'uat-ollama', label: 'Ollama (UAT)', presetId: 'ollama', transport: 'chat_completions', authStyle: 'none',
+  baseUrl: `http://127.0.0.1:${PROXY_PORT}/v1`, apiKey: '', model: MODEL,
+  extraHeaders: {}, extraBody: {}, extraQuery: {}, maxOutputTokens: 1024,
+};
+const settingsWith = (live) => ({
+  schemaVersion: 1, connections: [connection], activeConnectionId: connection.id, fallbackConnectionIds: [],
+  customActions: [], builtInOverrides: { 'fix-grammar': { shortcut: 'Alt+KeyG' } }, defaultActionId: 'fix-grammar',
+  profile: { styleGuide: '', neverFlag: [], nativeLanguage: '', explainLanguage: '', translateLanguage: '', varieties: {} },
+  liveCheck: { enabledOrigins: live, blockedOrigins: [], debounceMs: 1000, minChars: 12, maxSentencesPerRequest: 8, dictionary: [] },
+  shortcutOrigins: ORIGINS, frameOrigins: {},
+});
+const setSettings = (s) => worker.evaluate((v) => chrome.storage.local.set({ 'proofkey:settings': v }), s);
+await setSettings(settingsWith([]));
+await new Promise((r) => setTimeout(r, 1500));
+
+const page = context.pages()[0] ?? (await context.newPage());
+const errors = [];
+page.on('pageerror', (e) => errors.push(e.message));
+
+const toast = () => page.evaluate(() => document.getElementById('proofkey-root')?.shadowRoot?.querySelector('.pk-toast')?.textContent?.trim() ?? '');
+const waitToast = async (ms = 90000) => {
+  const until = Date.now() + ms;
+  while (Date.now() < until) {
+    const t = await toast().catch(() => '');
+    if (t && !/^(Checking|Working|Thinking|Fixing)/i.test(t)) return t;
+    await page.waitForTimeout(250);
+  }
+  return '(no toast)';
+};
+const blankLines = () => page.evaluate(() => [...document.querySelectorAll('#ed > div')].filter((d) => d.innerHTML === '<br>').length);
+// Underlines in a contenteditable are CSS highlights; in inputs, .pk-u marks in the overlay.
+const underlines = () => page.evaluate(() => {
+  let n = 0;
+  for (const [name, h] of CSS.highlights) if (name.startsWith('proofkey-')) n += h.size;
+  return n + (document.getElementById('proofkey-root')?.shadowRoot?.querySelectorAll('.pk-u').length ?? 0);
+});
+const firstUnderlineCentre = () => page.evaluate(() => {
+  let r = null;
+  for (const [name, h] of CSS.highlights) if (name.startsWith('proofkey-')) for (const range of h) r ??= range.getBoundingClientRect();
+  r ??= document.getElementById('proofkey-root').shadowRoot.querySelector('.pk-u').getBoundingClientRect();
+  return { x: r.x + r.width / 2, y: r.y + r.height / 2 };
+});
+const cardOpen = () => page.evaluate(() => {
+  const card = document.getElementById('proofkey-root')?.shadowRoot?.querySelector('.pk-card');
+  return !!card && !card.hidden;
+});
+
+// ---- S1 a mail-like editor: the chip and the blank lines survive a real fix
+if (want('S1')) {
+  console.log('\nS1 mail-like editor, Fix grammar by shortcut:');
+  await page.goto(`${LOCAL}/mail.html`);
+  await page.waitForTimeout(800);
+  const before = await blankLines();
+  const mark = sent.length;
+  await page.click('#ed');
+  await page.keyboard.press('Control+KeyA');
+  await page.keyboard.press('Alt+KeyG');
+  const t = await waitToast();
+  const text = await page.locator('#ed').innerText();
+  const chip = await page.evaluate(() => {
+    const c = document.querySelector('#ed .chip');
+    return c ? { text: c.textContent, editable: c.getAttribute('contenteditable') } : null;
+  });
+  console.log(`  toast: ${t}\n  text: ${JSON.stringify(text)}`);
+  check('S1 the chip element survives', chip?.text === '@Ana Pérez' && chip.editable === 'false', JSON.stringify(chip));
+  check('S1 blank lines kept', (await blankLines()) === before, `${before} → ${await blankLines()}`);
+  check('S1 the errors are fixed', !/has send|she dont/.test(text));
+  check('S1 one request, to the chosen provider', sent.length - mark === 1 && sent.at(-1).url.endsWith('/v1/chat/completions'), `${sent.length - mark} request(s)`);
+}
+
+// ---- S2 typing while the model works is never overwritten
+if (want('S2')) {
+  console.log('\nS2 typing while the model works:');
+  await page.goto(`${LOCAL}/mail.html`);
+  await page.waitForTimeout(800);
+  await page.click('#ed');
+  await page.keyboard.press('Control+KeyA');
+  await page.keyboard.press('Alt+KeyG');
+  await page.waitForTimeout(400);
+  await page.keyboard.press('Control+End');
+  await page.keyboard.type(' TYPED-MEANWHILE');
+  const t = await waitToast();
+  const text = await page.locator('#ed').innerText();
+  console.log(`  toast: ${t}\n  text: ${JSON.stringify(text)}`);
+  check('S2 what was typed during the request is still there', text.includes('TYPED-MEANWHILE'));
+  check('S2 the chip survives', (await page.locator('#ed .chip').count()) === 1);
+}
+
+// ---- S3 the live card: a click opens it, Ctrl+Enter applies, Cmd/Meta+Enter reaches the page
+if (want('S3')) {
+  console.log('\nS3 live check card:');
+  await setSettings(settingsWith([LOCAL]));
+  await page.waitForTimeout(1200);
+  await page.goto(`${LOCAL}/mail.html`);
+  await page.waitForTimeout(1000);
+  await page.click('#ed');
+  await page.keyboard.press('Control+End');
+  await page.keyboard.type(' Their going to the meeting tomorow.');
+  const until = Date.now() + 90000;
+  let marks = 0;
+  while (Date.now() < until && !(marks = await underlines())) await page.waitForTimeout(500);
+  check('S3 live check underlines something', marks > 0, `${marks} underline(s)`);
+  if (marks) {
+    const at = await firstUnderlineCentre();
+    await page.mouse.click(at.x, at.y);
+    await page.waitForTimeout(600);
+    check('S3 clicking an underline opens the card', await cardOpen());
+    await page.keyboard.press('Meta+Enter');
+    await page.waitForTimeout(300);
+    const keys = await page.evaluate(() => window.__keys);
+    check('S3 Meta+Enter reaches the page', keys.some((k) => k === 'Meta+Enter defaultPrevented=false'), JSON.stringify(keys));
+    check('S3 and does not apply (card still open)', await cardOpen());
+    const before = await page.locator('#ed').innerText();
+    await page.keyboard.press('Control+Enter');
+    await page.waitForTimeout(800);
+    const after = await page.locator('#ed').innerText();
+    check('S3 Ctrl+Enter applies the suggestion', after !== before, `${JSON.stringify(before)} → ${JSON.stringify(after)}`);
+  }
+  await setSettings(settingsWith([]));
+  await page.waitForTimeout(800);
+}
+
+// ---- S4 a prefilled editor in a frame nobody focused is never sent
+if (want('S4')) {
+  console.log('\nS4 frames (live checking on):');
+  await setSettings(settingsWith([LOCAL]));
+  await page.waitForTimeout(1200);
+  const mark = sent.length;
+  await page.goto(`${LOCAL}/frames.html`);
+  await page.waitForTimeout(9000);
+  const leaked = () => sent.slice(mark).filter((r) => r.body.includes('PREFILLED-SECRET')).length;
+  check('S4 the prefilled frame editor nobody focused is not sent', leaked() === 0, `${leaked()} request(s) carried it`);
+  await page.click('#top');
+  await page.keyboard.press('Control+KeyA');
+  await page.keyboard.press('Alt+KeyG');
+  const t = await waitToast();
+  const top = await page.locator('#top').inputValue();
+  console.log(`  toast: ${t}\n  top: ${JSON.stringify(top)}`);
+  check('S4 the focused textarea is fixed', !/have a error/.test(top));
+  check('S4 still nothing from the frame after a shortcut run', leaked() === 0);
+  await setSettings(settingsWith([]));
+  await page.waitForTimeout(800);
+}
+
+// ---- S5 real editors take the write and keep working
+for (const ed of EDITORS.filter(() => want('S5'))) {
+  console.log(`\nS5 ${ed.name}:`);
+  try {
+    await page.goto(ed.url, { waitUntil: 'domcontentloaded', timeout: 45000 });
+    const box = page.locator(ed.sel).first();
+    await box.waitFor({ timeout: 30000 });
+    await page.waitForTimeout(1500);
+    await box.click();
+    await page.keyboard.press('Control+KeyA');
+    await page.keyboard.press('Delete');
+    await page.keyboard.type('She dont know where is the keys, and they was late to the meeting.', { delay: 15 });
+    await page.waitForTimeout(400);
+    await page.keyboard.press('Control+KeyA');
+    await page.keyboard.press('Alt+KeyG');
+    const t = await waitToast();
+    let text = (await box.innerText()).trim();
+    console.log(`  toast: ${t}\n  text: ${JSON.stringify(text.slice(-200))}`);
+    check(`S5 ${ed.name}: the fix is written`, !/she dont|they was/i.test(text) && /keys/.test(text));
+    await page.keyboard.press('Control+End');
+    await page.keyboard.type(' ZZ');
+    await page.waitForTimeout(400);
+    text = (await box.innerText()).trim();
+    check(`S5 ${ed.name}: the editor keeps working after the write`, text.endsWith('ZZ'), JSON.stringify(text.slice(-40)));
+  } catch (error) {
+    check(`S5 ${ed.name}: reachable`, false, String(error).split('\n')[0]);
+  }
+}
+
+// ---- S6 the settings page: a number header value, and a 0.1.27 backup
+if (want('S6')) {
+  console.log('\nS6 settings page:');
+  await page.goto(`chrome-extension://${extId}/options/index.html`);
+  await page.locator('text=Providers').first().waitFor({ timeout: 10000 });
+  await page.waitForTimeout(600);
+  const area = page.locator('.field', { hasText: 'Extra headers' }).locator('textarea').first();
+  await page.locator('details').filter({ has: area }).first().evaluate((d) => (d.open = true)).catch(() => {});
+  await area.fill('{"X-Org": 1}');
+  await page.waitForTimeout(200);
+  check('S6 a number header value is accepted', (await area.getAttribute('aria-invalid')) !== 'true');
+  await page.locator('button', { hasText: 'Save' }).last().click();
+  await page.waitForTimeout(800);
+  const saved = await worker.evaluate(async () => (await chrome.storage.local.get('proofkey:settings'))['proofkey:settings'].connections[0].extraHeaders);
+  check('S6 and saved as text', saved?.['X-Org'] === '1', JSON.stringify(saved));
+
+  const base = settingsWith([]);
+  const backup = {
+    proofkey: 'proofkey-settings', formatVersion: 1, extensionVersion: '0.1.27', exportedAt: new Date().toISOString(), secretsIncluded: false,
+    settings: {
+      ...base,
+      connections: [{ ...connection, id: 'old-a', extraHeaders: { 'X-Org': 7, 'X-Flag': true } }, { ...connection, id: 'old-b', label: 'Second' }],
+      activeConnectionId: 'old-a',
+      liveCheck: { ...base.liveCheck, connectionId: 'old-b' },
+    },
+  };
+  await writeFile(`${WORK}backup-0.1.27.json`, JSON.stringify(backup, null, 2));
+  await page.locator('input[type=file]').first().setInputFiles(`${WORK}backup-0.1.27.json`);
+  await page.waitForTimeout(1500);
+  check('S6 the backup loads and asks for Save', (await page.locator('text=Check it, then click Save').count()) > 0);
+  await page.locator('button', { hasText: 'Save' }).last().click();
+  await page.waitForTimeout(1200);
+  const stored = await worker.evaluate(async () => (await chrome.storage.local.get('proofkey:settings'))['proofkey:settings']);
+  const a = stored?.connections?.find((c) => c.id === 'old-a');
+  check('S6 the 0.1.27 backup imports', !!a, JSON.stringify(stored?.connections?.map((c) => c.id)));
+  check('S6 header numbers and booleans come in as text', a?.extraHeaders?.['X-Org'] === '7' && a?.extraHeaders?.['X-Flag'] === 'true', JSON.stringify(a?.extraHeaders));
+  check('S6 the live-check provider is kept', stored?.liveCheck?.connectionId === 'old-b', String(stored?.liveCheck?.connectionId));
+}
+
+const ours = errors.filter((e) => /proofkey|chrome-extension/i.test(e));
+check('no page errors from ProofKey', ours.length === 0, ours.join('; '));
+const failed = results.filter((r) => !r.ok).length;
+console.log(`\n${results.length - failed} PASS / ${failed} FAIL`);
+await context.close();
+pageServer.close();
+proxy.close();
+process.exit(failed ? 1 : 0);
