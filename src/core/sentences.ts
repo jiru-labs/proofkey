@@ -31,12 +31,58 @@ export function segment(text: string): Sentence[] {
     for (const part of segmenter.segment(text)) {
       const value = part.segment;
       if (!value.trim()) continue;
-      out.push({ text: value, start: part.index, end: part.index + value.length });
+      out.push(...splitAfterPeriods(value, part.index));
     }
     return out;
   }
 
   return fallbackSegment(text);
+}
+
+/**
+ * Lower-case abbreviations that end in a period without ending the sentence
+ * (English, Spanish, German, French, Italian, Portuguese). Keeping a word here
+ * only costs a missed split, which is the old behaviour.
+ */
+export const ABBREVIATIONS: ReadonlySet<string> = new Set(
+  (
+    'etc vs approx incl dept est fig misc no nos vol cf al mr mrs ms dr prof sr sra srta dra lic ing ' +
+    'aprox pág pag núm num tel av avda ej ud uds vd cía bzw usw ggf evtl bspw vgl mme mlle env sig sto pto'
+  ).split(' '),
+);
+
+// A period, the whitespace after it, then (optionally opening punctuation and) a
+// lower-case letter. `Intl.Segmenter` follows UAX #29 SB8 and does not break
+// here, so "went well. we stay" is one segment until someone capitalises "we" —
+// and then the boundaries, and every cache key built on them, change under the
+// user's feet. Splitting here makes a boundary independent of that capital.
+const LOWER_AFTER_PERIOD = /\.(\s+)(?=[¿¡"'(«“]*\p{Ll})/gu;
+
+function splitAfterPeriods(value: string, offset: number): Sentence[] {
+  const out: Sentence[] = [];
+  let from = 0;
+  LOWER_AFTER_PERIOD.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = LOWER_AFTER_PERIOD.exec(value)) !== null) {
+    if (!endsSentence(value, match.index)) continue;
+    const end = match.index + 1 + match[1]!.length;
+    out.push({ text: value.slice(from, end), start: offset + from, end: offset + end });
+    from = end;
+  }
+  out.push({ text: value.slice(from), start: offset + from, end: offset + value.length });
+  return out;
+}
+
+/** Whether the period at `dot` closes a sentence rather than an ellipsis, initial or abbreviation. */
+function endsSentence(value: string, dot: number): boolean {
+  if (value[dot - 1] === '.') return false;
+  let begin = dot;
+  while (begin > 0 && !/\s/u.test(value[begin - 1]!)) begin--;
+  const word = value.slice(begin, dot);
+  if (word.includes('.')) return false;
+  const core = word.replace(/^[^\p{L}\p{N}]+/u, '');
+  if ([...core.replace(/[^\p{L}\p{N}]/gu, '')].length < 2) return false;
+  return !ABBREVIATIONS.has(core.toLowerCase());
 }
 
 /** Only reached on engines without `Intl.Segmenter`; deliberately conservative. */

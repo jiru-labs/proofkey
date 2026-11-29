@@ -43,8 +43,9 @@
       Most fields here carry at least two sentences, because the sentence
       holding the caret is only checked by the settle pass. The caret is placed
       at the end below, where a typist's would be. Sentences start with a
-      capital so ICU actually splits them — a lowercase word after a full stop
-      does not end a sentence under ICU rules.
+      capital so ICU itself splits them (a lowercase word after a full stop does
+      not end a sentence under ICU rules; sentences.ts splits there on its own,
+      and the autosplit fields below cover that).
 
       The `chat` field below is the deliberate exception, and it is the case
       this harness used to be unable to express at all.
@@ -85,6 +86,22 @@ The plan for the next quarter is in the shared folder, with the budget and the p
     -->
     <h2>textarea — one unterminated sentence (chat/tweet composer)</h2>
     <textarea id="chat">this is a test, and ai want to see if mi extencion is working corectly </textarea>
+
+    <!--
+      A paragraph typed without capitals. Intl.Segmenter does not break after a
+      full stop when a lowercase word follows (UAX #29 SB8), so this was ONE
+      sentence until the first capital was written, and the fixes for the rest
+      were lost when the boundaries moved under them.
+    -->
+    <h2>textarea — lowercase paragraph (autosplit)</h2>
+    <textarea id="autosplit">i think teh meeting went well. we discused the budjet. lets meet tomorow.</textarea>
+
+    <!--
+      "Dr. jones" is one sentence; "Dr. Jones" is two. Writing the capital moves
+      a boundary that sentences.ts does not (and must not) predict.
+    -->
+    <h2>textarea — abbreviation, then a name (autosplit)</h2>
+    <textarea id="abbrev">Please ask Dr. jones about the meating tomorrow morning.</textarea>
 
     <!--
       A correct American sentence a model converts to British spelling anyway
@@ -218,6 +235,17 @@ The plan for the next quarter is in the shared folder, with the budget and the p
         [/\bai want\b/g, 'I want'],
         [/\bmi extencion\b/g, 'my extension'],
         [/\bcorectly\b/g, 'correctly'],
+        // A paragraph typed with no capitals, as in the autosplit case: the
+        // model returns every fix at once, capitals included.
+        [/\bi think\b/g, 'I think'],
+        [/\bteh\b/g, 'the'],
+        [/\bwe discused\b/g, 'We discussed'],
+        [/\bbudjet\b/g, 'budget'],
+        [/\blets meet\b/g, "Let's meet"],
+        [/\btomorow\b/g, 'tomorrow'],
+        // An abbreviation the segmenter does not break after until the name is
+        // capitalised: writing "Jones" is what creates the new boundary.
+        [/\bDr\. jones\b/g, 'Dr. Jones'],
         [/\banalyze\b/g, 'analyse'],
         // Spanish fixes for the re-render case, from the bug report.
         [/\bvendia\b/g, 'vendía'],
@@ -272,6 +300,8 @@ The plan for the next quarter is in the shared folder, with the budget and the p
       };
       // Every message the stub worker was sent, for tests that assert one went out.
       window.__pkSent = [];
+      // The sentences of every `proofkey:check`, in order.
+      window.__pkChecked = [];
       // The text each `proofkey:run` carried, in order.
       window.__pkTexts = [];
       // `?news` gives the stub worker one note to hand out, once, as the real one does.
@@ -308,6 +338,7 @@ The plan for the next quarter is in the shared folder, with the budget and the p
         runtime: {
           sendMessage: async (message) => {
             window.__pkSent.push(message.type);
+            if (message.type === 'proofkey:check') window.__pkChecked.push(...message.sentences);
             // What the invoke path flattened and showed the model, so a test
             // can assert the model saw what a reader sees (a mention chip's
             // text, blank lines between blocks).

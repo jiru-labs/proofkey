@@ -56,6 +56,54 @@ console.log('\nsentences:');
   check('sentenceKey ignores trailing whitespace', sentenceKey('Hello.  ') === sentenceKey('Hello.'));
 }
 
+console.log('\nsentences: boundary after a period does not depend on the next capital:');
+{
+  const bounds = (t: string) => segment(t).map((x) => [x.start, x.end]);
+  const texts = (t: string) => segment(t).map((x) => x.text);
+  const lower = 'i think it went well. we discussed the budget.';
+  const upper = 'i think it went well. We discussed the budget.';
+  check('lowercase after a period still splits', segment(lower).length === 2, String(segment(lower).length));
+  check(
+    'a capital after the period gives the same boundaries as lowercase',
+    JSON.stringify(bounds(lower)) === JSON.stringify(bounds(upper)),
+    `${JSON.stringify(bounds(lower))} vs ${JSON.stringify(bounds(upper))}`,
+  );
+  const noSplit = [
+    'See e.g. this one', 'about approx. ten items', 'Mr. smith came', 'by j. smith today',
+    'wait... maybe later', 'wait… maybe later', 'it weighs 3.5 kg', 'example.com is down',
+    'the U.S. army left', 'p.ej. esto', 'and so on etc. and more',
+  ];
+  for (const t of noSplit) check(`no extra split: ${t}`, segment(t).length === 1, texts(t).join(' | '));
+  const spanish = segment('hola. ¿qué tal?');
+  check('opening punctuation before the lowercase word still splits', spanish.length === 2, texts('hola. ¿qué tal?').join(' | '));
+  check('a quote before the lowercase word still splits', segment('he left. "we stay" she said').length === 2);
+  const roundTrip = [
+    lower, upper, 'no terminal punctuation here', 'ends with a dot.', 'ends with a dot and spaces.   ',
+    'two.  spaces then more', 'newline.\nnext line here', '  leading space. and more', 'a. b. c. dd. ee.',
+    '这是第一句。 这是第二句。', 'hola. ¿qué tal? bien. y tú',
+  ];
+  for (const t of roundTrip) {
+    const parts = segment(t);
+    const contiguous = parts.every((x, i) => x.text === t.slice(x.start, x.end) && (i === 0 || x.start === parts[i - 1]!.end));
+    const covers = parts.length === 0 || parts[parts.length - 1]!.end === t.length || !t.slice(parts[parts.length - 1]!.end).trim();
+    check(`pieces are exact slices: ${JSON.stringify(t)}`, contiguous && covers, texts(t).join(' | '));
+  }
+  check(
+    'whitespace after the period stays with the earlier piece',
+    texts('went well.  we stay')[0] === 'went well.  ',
+    JSON.stringify(texts('went well.  we stay')),
+  );
+  check('a trailing period at the very end adds no piece', segment('went well.').length === 1);
+  check('text with no punctuation is one piece', segment('no punctuation at all').length === 1);
+  {
+    const cjk = '这是第一句。这是第二句。 and more. 日本語です。次の文。';
+    const raw = [...new Intl.Segmenter(undefined, { granularity: 'sentence' }).segment(cjk)].map((x) => x.segment);
+    check('CJK text is unchanged', JSON.stringify(texts(cjk)) === JSON.stringify(raw), texts(cjk).join(' | '));
+  }
+  check('sentenceKey of a piece is stable whether or not the next word is capitalised',
+    sentenceKey(segment(lower)[0]!.text) === sentenceKey(segment(upper)[0]!.text));
+}
+
 console.log('\nbrowser:');
 {
   check('normalizeOrigin accepts IPv6 loopback', normalizeOrigin('http://[::1]:8000') === 'http://[::1]:8000', String(normalizeOrigin('http://[::1]:8000')));

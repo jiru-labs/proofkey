@@ -57,6 +57,14 @@ const UNDO_NOTICE_MS = 8000;
  */
 const SETTLE_MULTIPLIER = 3;
 
+/**
+ * How many times, per burst of typing, automatic correction may start another
+ * pass by itself. A pass that rewrites text can change where sentences begin
+ * and end, leaving some uncached; this lets them be checked without a
+ * keystroke, and the cap keeps a model that keeps "fixing" from looping.
+ */
+const MAX_AUTO_FOLLOW_UPS = 3;
+
 /** How often, at most, typing tells the worker to keep the model ready. */
 const WARM_EVERY_MS = 60_000;
 
@@ -82,6 +90,8 @@ interface Session {
   lastUserAt: number;
   /** True while automatic correction is writing, so its own `input` events are not read as typing. */
   autoRunning: boolean;
+  /** Follow-up passes automatic correction has started since the user last typed. */
+  autoFollowUps: number;
   /** True during an active IME/dead-key composition; checking and auto-correct stand down. */
   composing: boolean;
   /** Last badge state, so scroll/resize can reposition it without recomputing suggestions. */
@@ -225,6 +235,7 @@ export function createLive(shadow: ShadowRoot, initialState: ContentState): Live
     if (!session) return;
     session.composing = true;
     session.lastUserAt = performance.now();
+    session.autoFollowUps = 0;
     clearTimeout(session.timer);
     clearTimeout(session.settleTimer);
   };
@@ -233,6 +244,7 @@ export function createLive(shadow: ShadowRoot, initialState: ContentState): Live
     if (!session) return;
     session.composing = false;
     session.lastUserAt = performance.now();
+    session.autoFollowUps = 0;
     session.lastText = fieldText(session.field);
     if (session.inFlight) session.dirtyWhileChecking = true;
     schedule();
@@ -255,6 +267,7 @@ export function createLive(shadow: ShadowRoot, initialState: ContentState): Live
       lastText: fieldText(field),
       lastUserAt: 0,
       autoRunning: false,
+      autoFollowUps: 0,
       composing: false,
       badgeKind: null,
       badgeTitle: '',
@@ -296,6 +309,7 @@ export function createLive(shadow: ShadowRoot, initialState: ContentState): Live
         if (text === active.lastText) return;
         active.lastText = text;
         active.lastUserAt = performance.now();
+        active.autoFollowUps = 0;
         if (active.inFlight) active.dirtyWhileChecking = true;
         noteTakenBack(active, text, caretOffset(active.field, flat));
         schedule();
@@ -339,13 +353,18 @@ export function createLive(shadow: ShadowRoot, initialState: ContentState): Live
   };
 
   const onUserEdit = () => {
-    if (session) session.lastUserAt = performance.now();
+    if (!session) return;
+    session.lastUserAt = performance.now();
+    session.autoFollowUps = 0;
   };
 
   const onInput = (event: Event) => {
     if (!session) return;
     if ((event as InputEvent).isComposing || session.composing) return;
-    if (!session.autoRunning) session.lastUserAt = performance.now();
+    if (!session.autoRunning) {
+      session.lastUserAt = performance.now();
+      session.autoFollowUps = 0;
+    }
     // Keeps the observer's baseline current, so an edit that fires `input` is
     // not then re-reported as a mutation the observer has never seen.
     const { text, flat } = readField(session.field);
@@ -758,7 +777,17 @@ export function createLive(shadow: ShadowRoot, initialState: ContentState): Live
       active.autoRunning = false;
     }
 
-    if (done.length > 0 && session === active) announceFixes(active, done);
+    if (done.length > 0 && session === active) {
+      announceFixes(active, done);
+      // Writing a fix can move sentence boundaries (a capital after a period
+      // makes a break the segmenter did not see before), and the findings of a
+      // sentence whose key changed are gone from the cache. Without another
+      // pass those sentences stay unchecked until the user types again.
+      if (!active.autoRunning && active.autoFollowUps < MAX_AUTO_FOLLOW_UPS) {
+        active.autoFollowUps++;
+        schedule();
+      }
+    }
   }
 
   /** The last spelling fix in the field, outside any sentence already written into. */

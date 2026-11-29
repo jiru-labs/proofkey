@@ -1893,6 +1893,59 @@ async function run() {
       JSON.stringify(autoOff));
   }
 
+  // A paragraph typed in lowercase is one segment to Intl.Segmenter until a
+  // capital is written; when the first fix wrote one, the boundaries moved and
+  // the fixes for the earlier sentences were lost (measured against a real model
+  // 2026-11-29). Every fix the model returned has to end up in the field, and a
+  // sentence left unchecked by a moved boundary has to be checked without typing.
+  //
+  // Automatic correction is switched on AFTER the check has cached the findings,
+  // and one keystroke makes the pass that writes them. With `swallow`, the
+  // field's `input` events are stopped after that keystroke, as a framework
+  // editor that reconciles programmatic writes in its own code does (Lexical
+  // fires none): then nothing but the pass itself can ask for the next check.
+  // Without it every write reschedules a check and hides the gap.
+  if (!only || only === 'autosplit') {
+    console.log('\nautomatic correction across moving sentence boundaries:');
+    const writeCached = async (field, swallow) => {
+      await page.goto(`${BASE}?field=${field}`, { waitUntil: 'load' });
+      await page.waitForSelector('#pk-harness-ready', { timeout: 5000 }).catch(() => {});
+      await page.waitForTimeout(2000);
+      await page.evaluate(() => {
+        window.__pkState = { ...window.__pkState, autoCorrect: true };
+        window.__pkFireStorageChange();
+      });
+      await page.waitForTimeout(300);
+      await page.keyboard.press('End');
+      await page.keyboard.type(' ');
+      if (swallow) {
+        await page.evaluate((id) => {
+          document.getElementById(id).addEventListener('input', (event) => event.stopImmediatePropagation(), true);
+        }, field);
+      }
+      await page.waitForTimeout(2500);
+      return page.evaluate((id) => ({ value: document.getElementById(id).value, checked: window.__pkChecked }), field);
+    };
+
+    const split = await writeCached('autosplit', true);
+    check('every fix in a lowercase paragraph is written, not only the last sentence\'s',
+      ['I think the meeting', 'We discussed the budget', "Let's meet tomorrow"].every((part) => split.value.includes(part)),
+      JSON.stringify(split.value));
+
+    const plain = await writeCached('autosplit', false);
+    check('each sentence of a lowercase paragraph is sent once, on its own',
+      plain.checked.length === 3 &&
+        ['i think teh meeting went well.', 'we discused the budjet.', 'lets meet tomorow.'].every((sentence) => plain.checked.includes(sentence)),
+      JSON.stringify(plain.checked));
+
+    const abbrev = await writeCached('abbrev', true);
+    check('the fixes around the new boundary are written',
+      abbrev.value.includes('Dr. Jones') && abbrev.value.includes('meeting'), JSON.stringify(abbrev.value));
+    check('a sentence left unchecked by a boundary the fix created is checked without typing',
+      abbrev.checked.some((sentence) => sentence.trim() === 'Please ask Dr.'),
+      JSON.stringify(abbrev.checked));
+  }
+
   check('no uncaught page exceptions', pageErrors.length === 0, pageErrors.join('; ') || 'clean');
 
   await browser.close();
