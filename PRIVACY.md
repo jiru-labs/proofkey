@@ -26,9 +26,12 @@ local model such as Ollama, nothing leaves your machine at all.
 ProofKey uses the language model Chrome keeps on your computer. Your text is
 handed to Chrome on the same machine and the check runs there; ProofKey makes no
 network request for it. Chrome downloads that model once, from Google, when you
-click **Download model**. What Chrome itself records about the download or about
-using its model is governed by Google's Chrome privacy notice, not by this
-policy.
+click **Download model**. Translate on this connection (in the code on `main`,
+not yet in a store release) uses Chrome's on-device translator the same way:
+your text goes to Chrome on the same machine, and Chrome downloads each
+language pair once, from Google, the first time it is used. What Chrome itself
+records about the downloads or about using its model and translator is governed
+by Google's Chrome privacy notice, not by this policy.
 
 **A model inside the browser sends nothing either** (since version 0.1.11). For browsers without Chrome's model, such as Brave, ProofKey can
 run a language model itself, on your computer's GPU. Your text never leaves the
