@@ -410,6 +410,16 @@ export function resolveTargetLanguage(profile: WritingProfile): string {
 }
 
 /**
+ * What an action is called where the user sees it: the context menu and the
+ * panel that shows a result. One function so the two cannot drift apart.
+ */
+export function actionTitle(action: WritingAction, targetLanguage: string): string {
+  return targetLanguage && action.systemPrompt.includes(TARGET_LANGUAGE)
+    ? `${action.label} to ${targetLanguage}`
+    : action.label;
+}
+
+/**
  * Builds the system prompt actually sent: the action, then the user's own rules,
  * then the output contract last so nothing can be appended after it.
  *

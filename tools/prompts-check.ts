@@ -52,6 +52,7 @@
 
 import {
   changedLanguage,
+  actionTitle,
   keptWordShare,
   BUILT_IN_ACTIONS,
   composeSystemPrompt,
@@ -477,6 +478,13 @@ check('Translate gets the variety too', translateTo.includes('British way'));
 for (const [key, { options }] of Object.entries(VARIETIES)) {
   check(`${key}: every option has a distinct code`, new Set(options.map((o) => o.code)).size === options.length);
 }
+
+console.log('\nAction titles — the menu and the result panel share one name:');
+equal('a translating action names its language', actionTitle(translateAction, 'Portuguese'), 'Translate to Portuguese');
+equal('a translating action with no language keeps its label', actionTitle(translateAction, ''), 'Translate');
+const titledFix = BUILT_IN_ACTIONS.find((action) => action.id === 'fix-grammar');
+if (!titledFix) throw new Error('fix-grammar is no longer a built-in action');
+equal('a non-translating action keeps its label even with a language set', actionTitle(titledFix, 'Portuguese'), titledFix.label);
 
 console.log('\nLive-check prompt — cache-invariant across batch sizes:');
 check(

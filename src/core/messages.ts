@@ -68,6 +68,8 @@ export interface RunResult {
   fallbackErrors: { label: string; message: string }[];
   /** Said once, when the provider no longer served the stored model and ProofKey moved the connection. */
   notice?: string;
+  /** The action's name as the menu shows it, for the panel that displays a result. Absent from an older worker. */
+  title?: string;
 }
 
 /** A note about something new, or null when there is nothing to say. */

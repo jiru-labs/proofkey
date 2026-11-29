@@ -10,6 +10,7 @@ import { createFrameWatcher } from './frames';
 import { createShortcuts } from './keys';
 import { createLive, type LiveController } from './live';
 import { noteApplied } from './review';
+import { createResultPanel, type ResultPanel } from './result';
 import { applyToTarget, deepActiveElement, readTarget, targetIsCurrent, type EditTarget } from './target';
 import { toast } from './toast';
 import css from './ui.css?inline';
@@ -195,6 +196,18 @@ void refreshState();
 
 let running = false;
 
+/** Built on first use, like the live layer: most pages never show a result. */
+let resultPanel: ResultPanel | null = null;
+
+function results(): ResultPanel {
+  resultPanel ??= createResultPanel(ui(), {
+    copy: copyToClipboard,
+    copyFailed: () =>
+      toast(ui(), { kind: 'error', text: 'Could not access the clipboard on this page.' }),
+  });
+  return resultPanel;
+}
+
 async function copyToClipboard(text: string): Promise<boolean> {
   try {
     await navigator.clipboard.writeText(text);
@@ -259,6 +272,9 @@ async function invoke(actionId: string): Promise<void> {
   }
 
   running = true;
+  // A new action supersedes the last answer; it would otherwise stay up beside
+  // text that is no longer the selection.
+  resultPanel?.hide();
   const dismiss = toast(ui(), { kind: 'busy', text: 'Working…', sticky: true });
 
   try {
@@ -292,7 +308,8 @@ async function invoke(actionId: string): Promise<void> {
     }
 
     // Read-only selections (e.g. Translate or Summarize on webpage prose) cannot
-    // be written back, so copy the result directly without claiming the text changed.
+    // be written back, so the result is shown beside the text it is about and
+    // copied only if the user asks.
     if (target.kind === 'readonly') {
       const fallback = result.value.fallbackErrors[0];
       const suffix = [
@@ -301,6 +318,16 @@ async function invoke(actionId: string): Promise<void> {
       ]
         .filter(Boolean)
         .join(' ');
+      const panel = results();
+      panel.show({
+        title: result.value.title || 'ProofKey',
+        text: result.value.text,
+        anchor: target.range,
+        note: suffix || undefined,
+      });
+      if (panel.isOpen()) return;
+      // The text the result is about has left the page, so there is nowhere to
+      // point at: hand it over the old way rather than lose it.
       showClipboardFallback(
         result.value.text,
         'ok',

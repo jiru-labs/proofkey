@@ -20,6 +20,7 @@ import type {
   WorkerRequest,
 } from '../core/messages';
 import {
+  actionTitle,
   BUILT_IN_ACTIONS,
   changedLanguage,
   composeCheckPrompt,
@@ -113,14 +114,10 @@ async function rebuildContextMenusPass(): Promise<void> {
   const targetLanguage = resolveTargetLanguage(settings.profile);
 
   for (const action of offeredActions(settings)) {
-    const named =
-      targetLanguage && action.systemPrompt.includes(TARGET_LANGUAGE)
-        ? `${action.label} to ${targetLanguage}`
-        : action.label;
     chrome.contextMenus.create({
       id: `${MENU_ACTION_PREFIX}${action.id}`,
       parentId: MENU_ROOT,
-      title: named,
+      title: actionTitle(action, targetLanguage),
       contexts: ['selection', 'editable'],
     });
   }
@@ -1047,6 +1044,7 @@ async function runAction(actionId: string, text: string, signal?: AbortSignal): 
         servedBy: result.connection.label,
         fallbackErrors,
         notice,
+        title: actionTitle(action, resolveTargetLanguage(settings.profile)),
       },
     };
   } catch (error) {

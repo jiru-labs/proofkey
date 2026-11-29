@@ -1497,12 +1497,13 @@ async function run() {
     );
   }
 
-  // Read-only selection invoke copies the result to the clipboard with an ok toast.
+  // A read-only selection shows its result in the panel; nothing is copied until asked.
   {
-    console.log('\nread-only selection — copies result to clipboard:');
+    console.log('\nread-only selection — shows the result, copies nothing:');
     await page.goto(`${BASE}?field=plain`, { waitUntil: 'load' });
     await page.waitForTimeout(300);
-    await page.evaluate(() => {
+    await page.evaluate(async () => {
+      await navigator.clipboard.writeText('sentinel');
       if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
       const range = document.createRange();
       range.selectNodeContents(document.getElementById('readonly'));
@@ -1514,17 +1515,14 @@ async function run() {
     await page.waitForTimeout(400);
     const ro = await page.evaluate(async () => {
       const shadow = document.getElementById('proofkey-root')?.shadowRoot;
-      const toasts = [...(shadow?.querySelectorAll('.pk-toast') ?? [])].map((t) => ({
-        text: t.textContent,
-        ok: t.classList.contains('pk-toast--ok'),
-        err: t.classList.contains('pk-toast--err'),
-      }));
+      const toasts = [...(shadow?.querySelectorAll('.pk-toast') ?? [])].map((t) => t.textContent);
+      const panel = shadow?.querySelector('.pk-result');
       const clip = await navigator.clipboard.readText().catch(() => '');
-      return { toasts, clip };
+      return { toasts, clip, shown: !!panel && !panel.hidden, body: panel?.querySelector('.pk-result__body')?.textContent ?? null };
     });
     check(
-      'read-only invoke copies the corrected text and shows an ok toast',
-      ro.clip === 'There is a lot of things to do.' && ro.toasts.some((t) => t.ok && /Copied to your clipboard/.test(t.text)) && !ro.toasts.some((t) => t.err),
+      'read-only invoke shows the corrected text in a panel and leaves the clipboard alone',
+      ro.shown && ro.body === 'There is a lot of things to do.' && ro.clip === 'sentinel' && !ro.toasts.some((t) => /Copied/.test(t)),
       JSON.stringify(ro),
     );
   }
@@ -1945,6 +1943,172 @@ async function run() {
       abbrev.checked.some((sentence) => sentence.trim() === 'Please ask Dr.'),
       JSON.stringify(abbrev.checked));
   }
+
+  // The result of an action on text that cannot be written back (Translate or
+  // Summarize on page prose) is shown in a panel next to the selection, where
+  // it used to be copied silently and never seen.
+  if (!only || only === 'result') {
+    console.log('\nread-only selection — result panel:');
+    await page.goto(`${BASE}?field=plain`, { waitUntil: 'load' });
+    await page.waitForSelector('#pk-harness-ready', { timeout: 5000 }).catch(() => {});
+    await page.waitForTimeout(400);
+
+    const REPLY = 'Hola mundo.\nSegunda línea del resultado.';
+    const select = () =>
+      page.evaluate(async (reply) => {
+        window.__pkRunReply = { text: reply, title: 'Translate to Spanish', notice: 'Via the test harness.' };
+        await navigator.clipboard.writeText('sentinel');
+        if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+        const p = document.getElementById('readonly');
+        p.scrollIntoView({ block: 'center' });
+        const range = document.createRange();
+        range.selectNodeContents(p);
+        const sel = window.getSelection();
+        sel.removeAllRanges();
+        sel.addRange(range);
+        window.__pkInvoke('translate');
+      }, REPLY);
+
+    const panelState = () =>
+      page.evaluate(() => {
+        const shadow = document.getElementById('proofkey-root')?.shadowRoot;
+        const panel = shadow?.querySelector('.pk-result');
+        if (!panel || panel.hidden) return { open: false };
+        const box = panel.getBoundingClientRect();
+        const body = panel.querySelector('.pk-result__body');
+        const button = panel.querySelector('.pk-result__copy');
+        const buttonBox = button.getBoundingClientRect();
+        const closeBox = panel.querySelector('.pk-result__close').getBoundingClientRect();
+        const sel = window.getSelection();
+        const selBox = sel.rangeCount ? sel.getRangeAt(0).getBoundingClientRect() : null;
+        const bodyStyle = getComputedStyle(body);
+        return {
+          open: true,
+          role: panel.getAttribute('role'),
+          label: panel.getAttribute('aria-label'),
+          title: panel.querySelector('.pk-result__title')?.textContent,
+          body: body.textContent,
+          whiteSpace: bodyStyle.whiteSpace,
+          dir: body.getAttribute('dir'),
+          bodyHeight: body.getBoundingClientRect().height,
+          lineHeight: parseFloat(bodyStyle.lineHeight),
+          note: panel.querySelector('.pk-result__note')?.textContent ?? null,
+          copyLabel: button.textContent,
+          closeCentre: { x: closeBox.x + closeBox.width / 2, y: closeBox.y + closeBox.height / 2 },
+          copyCentre: { x: buttonBox.x + buttonBox.width / 2, y: buttonBox.y + buttonBox.height / 2 },
+          box: { x: box.x, y: box.y, w: box.width, h: box.height },
+          sel: selBox ? { x: selBox.x, y: selBox.y, w: selBox.width, h: selBox.height } : null,
+          vw: window.innerWidth,
+          vh: window.innerHeight,
+          focusInPanel: document.activeElement?.id === 'proofkey-root',
+          panels: shadow.querySelectorAll('.pk-result').length,
+        };
+      });
+    const clipboard = () => page.evaluate(() => navigator.clipboard.readText().catch(() => ''));
+
+    await select();
+    await page.waitForTimeout(400);
+    await page.screenshot({ path: `${SHOTS}result-light.png` });
+    await page.emulateMedia({ colorScheme: 'dark' });
+    await page.waitForTimeout(100);
+    await page.screenshot({ path: `${SHOTS}result-dark.png` });
+    await page.emulateMedia({ colorScheme: 'light' });
+
+    let st = await panelState();
+    check('the panel is open', st.open, JSON.stringify(st));
+    if (st.open) {
+      check('it is a dialog named by the action', st.role === 'dialog' && st.label === 'Translate to Spanish' && st.title === 'Translate to Spanish',
+        JSON.stringify({ role: st.role, label: st.label, title: st.title }));
+      check('it shows exactly the result text', st.body === REPLY, JSON.stringify(st.body));
+      check('a newline in the result is kept', st.whiteSpace === 'pre-wrap' && st.bodyHeight >= st.lineHeight * 2 - 1,
+        `white-space ${st.whiteSpace}, ${st.bodyHeight}px tall, line ${st.lineHeight}px`);
+      check('the text direction follows the text', st.dir === 'auto');
+      check('the note is shown', st.note === 'Via the test harness.', JSON.stringify(st.note));
+      const b = st.box;
+      check('it sits inside the viewport', b.x >= 0 && b.y >= 0 && b.x + b.w <= st.vw && b.y + b.h <= st.vh, JSON.stringify(b));
+      const s2 = st.sel;
+      const overlaps = s2 && b.x < s2.x + s2.w && s2.x < b.x + b.w && b.y < s2.y + s2.h && s2.y < b.y + b.h;
+      check('it does not cover the selection', !!s2 && !overlaps, JSON.stringify({ panel: b, selection: s2 }));
+      check('it does not take the focus from the page', !st.focusInPanel);
+      check('nothing was copied before Copy', (await clipboard()) === 'sentinel');
+
+      // Scrolling moves it with the selection.
+      const delta = await page.evaluate(async () => {
+        const read = () => {
+          const shadow = document.getElementById('proofkey-root').shadowRoot;
+          const panel = shadow.querySelector('.pk-result').getBoundingClientRect();
+          const sel = window.getSelection().getRangeAt(0).getBoundingClientRect();
+          return { panel: panel.top, sel: sel.top };
+        };
+        const before = read();
+        window.scrollBy(0, -40);
+        await new Promise((resolve) => setTimeout(resolve, 150));
+        const after = read();
+        return { panel: after.panel - before.panel, sel: after.sel - before.sel };
+      });
+      check('scrolling the page carries the panel with the selection',
+        Math.abs(delta.sel) > 10 && Math.abs(delta.panel - delta.sel) < 1.5, JSON.stringify(delta));
+
+      st = await panelState();
+      await page.mouse.click(st.copyCentre.x, st.copyCentre.y);
+      await page.waitForTimeout(300);
+      st = await panelState();
+      check('Copy puts the result on the clipboard', (await clipboard()) === REPLY, JSON.stringify(await clipboard()));
+      check('the button then reads Copied and the panel stays open', st.open && st.copyLabel === 'Copied', JSON.stringify(st.copyLabel));
+      await page.waitForTimeout(1700);
+      st = await panelState();
+      check('the button goes back to Copy after a moment', st.open && st.copyLabel === 'Copy', JSON.stringify(st.copyLabel));
+
+      await page.keyboard.press('Escape');
+      await page.waitForTimeout(150);
+      check('Escape closes it', !(await panelState()).open);
+    }
+
+    // Reopened: a pointer press outside closes it, one inside does not.
+    await select();
+    await page.waitForTimeout(400);
+    st = await panelState();
+    check('a second run replaces the panel, never stacks one', st.open && st.panels === 1, `${st.panels} panel(s)`);
+    if (st.open) {
+      await page.mouse.move(st.box.x + 20, st.box.y + 20);
+      await page.mouse.down();
+      await page.mouse.up();
+      await page.waitForTimeout(100);
+      check('a press inside the panel keeps it open', (await panelState()).open);
+      const outside = { x: st.box.x > 40 ? 10 : st.vw - 10, y: 10 };
+      await page.mouse.click(outside.x, outside.y);
+      await page.waitForTimeout(150);
+      check('a press outside closes it', !(await panelState()).open);
+    }
+
+    await select();
+    await page.waitForTimeout(400);
+    st = await panelState();
+    if (st.open) {
+      await page.mouse.click(st.closeCentre.x, st.closeCentre.y);
+      await page.waitForTimeout(150);
+      check('the close button closes it', !(await panelState()).open);
+    }
+
+    // When the selection has gone from the page there is nowhere to anchor it:
+    // the result is copied, as it was before the panel existed.
+    await page.evaluate(() => {
+      window.__pkRunBefore = () => { document.getElementById('readonly').hidden = true; };
+    });
+    await select();
+    await page.waitForTimeout(500);
+    const gone = await page.evaluate(async () => {
+      const shadow = document.getElementById('proofkey-root').shadowRoot;
+      const toasts = [...shadow.querySelectorAll('.pk-toast')].map((t) => t.textContent);
+      const panel = shadow.querySelector('.pk-result');
+      document.getElementById('readonly').hidden = false;
+      window.__pkRunBefore = null;
+      return { toasts, shown: !!panel && !panel.hidden, clip: await navigator.clipboard.readText().catch(() => '') };
+    });
+    check('with the selection gone the result is copied instead',
+      !gone.shown && gone.clip === REPLY && gone.toasts.some((t) => /Copied/.test(t)), JSON.stringify(gone));
+  }
+
 
   check('no uncaught page exceptions', pageErrors.length === 0, pageErrors.join('; ') || 'clean');
 

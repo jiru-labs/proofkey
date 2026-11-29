@@ -30,8 +30,12 @@ export type EditTarget =
   | { kind: 'input'; node: TextInput; start: number; end: number; text: string }
   /** Offsets index the flattened text of the editable host, not the DOM. */
   | { kind: 'contenteditable'; node: HTMLElement; start: number; end: number; text: string }
-  /** Selected page text we can read but not write back to. */
-  | { kind: 'readonly'; text: string };
+  /**
+   * Selected page text we can read but not write back to. `range` is a copy of
+   * the selection, so a result can be shown beside the text it is about even
+   * after the user clicks elsewhere and the selection is gone.
+   */
+  | { kind: 'readonly'; text: string; range: Range };
 
 /** `<input>` types that behave like a text box and expose a selection. */
 const TEXTUAL_INPUT_TYPES = new Set(['text', 'search', 'url', 'tel', 'email', '']);
@@ -276,7 +280,7 @@ export function readTarget(): EditTarget | null {
     }
 
     // A selection outside any editor: readable, but there is nothing to write to.
-    return { kind: 'readonly', text: selection.toString() };
+    return { kind: 'readonly', text: selection.toString(), range: range.cloneRange() };
   }
 
   if (active instanceof HTMLElement && active.isContentEditable) {

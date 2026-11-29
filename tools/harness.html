@@ -345,6 +345,12 @@ The plan for the next quarter is in the shared folder, with the budget and the p
             if (message.type === 'proofkey:run') window.__pkTexts.push(message.text);
             switch (message.type) {
               case 'proofkey:run':
+                // A hook that runs while the request is out, to change the page under it.
+                if (window.__pkRunBefore) await window.__pkRunBefore();
+                // A canned reply for the cases about how a result is shown.
+                if (window.__pkRunReply) {
+                  return { ok: true, value: { servedBy: 'harness', fallbackErrors: [], ...window.__pkRunReply } };
+                }
                 // A provider answering with nothing is a real shape: an empty
                 // completion, or a refusal that trims to nothing. It used to be
                 // written straight over the target, which deleted the selection.

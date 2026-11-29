@@ -351,9 +351,102 @@
   cursor: default;
 }
 
+/* ----------------------------------------------------------------- result */
+
+/* An action's answer to page text that cannot be written back to. */
+.pk-result {
+  position: fixed;
+  z-index: 2147483647;
+  box-sizing: border-box;
+  width: min(380px, calc(100vw - 16px));
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1px solid rgba(0, 0, 0, 0.08);
+  background: #fff;
+  color: #1f2430;
+  box-shadow: 0 8px 28px rgba(15, 20, 35, 0.2);
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  font-size: 13.5px;
+  line-height: 1.5;
+  animation: pk-rise 120ms ease-out;
+}
+
+.pk-result__header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.pk-result__title {
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  color: #4f46e5;
+}
+
+.pk-result__close {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: #8a93a6;
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.pk-result__close:hover {
+  background: rgba(0, 0, 0, 0.06);
+  color: #1f2430;
+}
+
+.pk-result__body {
+  max-height: min(50vh, 420px);
+  overflow: auto;
+  margin-bottom: 10px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.pk-result__footer {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.pk-result__copy {
+  flex: none;
+  padding: 4px 10px;
+  border: 0;
+  border-radius: 6px;
+  background: #4f46e5;
+  color: #ffffff;
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.pk-result__note {
+  min-width: 0;
+  color: #6b7385;
+  font-size: 11.5px;
+  line-height: 1.4;
+}
+
 .pk-btn:focus-visible,
 .pk-badge:focus-visible,
 .pk-card__close:focus-visible,
+.pk-result__close:focus-visible,
+.pk-result__copy:focus-visible,
+.pk-result__body:focus-visible,
 .pk-toast__action:focus-visible,
 .pk-toast__close:focus-visible {
   outline: 2px solid #4f46e5;
@@ -389,9 +482,27 @@
     background: #4f46e5;
     color: #ffffff;
   }
+  .pk-result {
+    background: #1c1f28;
+    color: #e8eaef;
+    border-color: rgba(255, 255, 255, 0.09);
+  }
+  .pk-result__title {
+    color: #a5b4fc;
+  }
+  .pk-result__close:hover {
+    background: rgba(255, 255, 255, 0.08);
+    color: #e8eaef;
+  }
+  .pk-result__note {
+    color: #9aa3b5;
+  }
   .pk-btn:focus-visible,
   .pk-badge:focus-visible,
   .pk-card__close:focus-visible,
+  .pk-result__close:focus-visible,
+  .pk-result__copy:focus-visible,
+  .pk-result__body:focus-visible,
   .pk-toast__action:focus-visible,
   .pk-toast__close:focus-visible {
     outline-color: #a5b4fc;
@@ -401,6 +512,7 @@
 @media (prefers-reduced-motion: reduce) {
   .pk-toast,
   .pk-card,
+  .pk-result,
   .pk-badge--checking,
   .pk-spinner {
     animation: none;
