@@ -1719,6 +1719,102 @@ async function run() {
     check('and focus inside the frame attaches as usual', (await frameChecks()) > 0, `${await frameChecks()} check(s)`);
   }
 
+  // Edge's spellchecker swallows `click` on words it has flagged, while
+  // pointerdown and pointerup still fire. Opening on pointerup keeps
+  // underlines reachable there, while ignoring drags across the word.
+  {
+    console.log('\nrich — pointerup without click (Edge spellchecker):');
+    await page.goto(`${BASE}?field=rich`, { waitUntil: 'load' });
+    await page.waitForSelector('#pk-harness-ready', { timeout: 5000 }).catch(() => {});
+    await page.waitForTimeout(600);
+
+    const state = await page.evaluate(probe, ['rich', MIRRORED]);
+    const rect = await firstUnderline(page, state);
+
+    if (!rect) {
+      check("an underline opens the card on pointerdown+pointerup with no click event (Edge's spellchecker swallows click)", false, 'no underline rect');
+      check('a drag across an underline does not open the card', false, 'no underline rect');
+    } else {
+      const cx = rect.x + rect.w / 2;
+      const cy = rect.y + rect.h / 2;
+
+      await page.evaluate(({ x, y }) => {
+        const target = document.elementFromPoint(x, y);
+        const init = { bubbles: true, composed: true, clientX: x, clientY: y, button: 0, isPrimary: true, pointerId: 1 };
+        target?.dispatchEvent(new PointerEvent('pointerdown', init));
+        target?.dispatchEvent(new PointerEvent('pointerup', init));
+      }, { x: cx, y: cy });
+      await page.waitForTimeout(150);
+
+      const opened = await page.evaluate(cardProbe);
+      check(
+        "an underline opens the card on pointerdown+pointerup with no click event (Edge's spellchecker swallows click)",
+        !!opened,
+        opened ? `"${opened.before}" -> "${opened.after}"` : 'card stayed closed',
+      );
+
+      if (opened) {
+        await page.keyboard.press('Escape');
+        await page.waitForTimeout(100);
+      }
+
+      // Drag starting on the underline and ending 40 px to the right, and a
+      // reverse drag ending on the underline so the 4 px guard is exercised
+      // even when the word is narrower than 40 px.
+      await page.evaluate(({ x, y }) => {
+        const atWord = document.elementFromPoint(x, y);
+        const toRight = document.elementFromPoint(x + 40, y) ?? atWord;
+        atWord?.dispatchEvent(new PointerEvent('pointerdown', {
+          bubbles: true, composed: true, clientX: x, clientY: y, button: 0, isPrimary: true, pointerId: 1,
+        }));
+        toRight?.dispatchEvent(new PointerEvent('pointerup', {
+          bubbles: true, composed: true, clientX: x + 40, clientY: y, button: 0, isPrimary: true, pointerId: 1,
+        }));
+      }, { x: cx, y: cy });
+      await page.waitForTimeout(150);
+      const afterDragRight = await page.evaluate(cardProbe);
+
+      await page.evaluate(({ x, y }) => {
+        const atWord = document.elementFromPoint(x, y);
+        const toRight = document.elementFromPoint(x + 40, y) ?? atWord;
+        toRight?.dispatchEvent(new PointerEvent('pointerdown', {
+          bubbles: true, composed: true, clientX: x + 40, clientY: y, button: 0, isPrimary: true, pointerId: 1,
+        }));
+        atWord?.dispatchEvent(new PointerEvent('pointerup', {
+          bubbles: true, composed: true, clientX: x, clientY: y, button: 0, isPrimary: true, pointerId: 1,
+        }));
+      }, { x: cx, y: cy });
+      await page.waitForTimeout(150);
+      const afterDragInto = await page.evaluate(cardProbe);
+
+      check(
+        'a drag across an underline does not open the card',
+        !afterDragRight && !afterDragInto,
+        afterDragRight || afterDragInto
+          ? `card opened on drag: ${JSON.stringify(afterDragRight ?? afterDragInto)}`
+          : 'card stayed closed',
+      );
+
+      // A drag elsewhere with the card open still closes it, as the click that
+      // followed such a drag used to.
+      await page.evaluate(({ x, y }) => {
+        const target = document.elementFromPoint(x, y);
+        const init = { bubbles: true, composed: true, clientX: x, clientY: y, button: 0, isPrimary: true, pointerId: 1 };
+        target?.dispatchEvent(new PointerEvent('pointerdown', init));
+        target?.dispatchEvent(new PointerEvent('pointerup', init));
+      }, { x: cx, y: cy });
+      await page.waitForTimeout(150);
+      const reopened = !!(await page.evaluate(cardProbe));
+      await page.evaluate(() => {
+        const init = (x) => ({ bubbles: true, composed: true, clientX: x, clientY: 3, button: 0, isPrimary: true, pointerId: 1 });
+        document.body.dispatchEvent(new PointerEvent('pointerdown', init(3)));
+        document.body.dispatchEvent(new PointerEvent('pointerup', init(60)));
+      });
+      await page.waitForTimeout(150);
+      check('a drag outside the underline closes an open card', reopened && !(await page.evaluate(cardProbe)), `reopened=${reopened}`);
+    }
+  }
+
   check('no uncaught page exceptions', pageErrors.length === 0, pageErrors.join('; ') || 'clean');
 
   await browser.close();

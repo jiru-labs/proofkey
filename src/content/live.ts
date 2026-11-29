@@ -956,13 +956,38 @@ export function createLive(shadow: ShadowRoot, initialState: ContentState): Live
     return null;
   }
 
-  const onClick = (event: MouseEvent) => {
+  // Open and close on `pointerup` rather than `click`: Edge's spellchecker
+  // swallows `click` on words it has flagged while still firing pointerdown
+  // and pointerup (measured 2026-11-29, Edge 153: 4 of 12 clicks lost with
+  // spellcheck on, none with it off). Those are exactly the words ProofKey
+  // underlines too. Only a pointer that stayed put opens the card, so a
+  // drag-select across an underline does not; any release outside one still
+  // closes it, as a click did.
+  let pointerDown: { x: number; y: number } | null = null;
+
+  const onPointerDown = (event: PointerEvent) => {
+    if (event.button !== 0 || !event.isPrimary) return;
+    pointerDown = { x: event.clientX, y: event.clientY };
+  };
+
+  // A touch that turns into a scroll is cancelled, not released.
+  const onPointerCancel = () => {
+    pointerDown = null;
+  };
+
+  const onPointerUp = (event: PointerEvent) => {
+    const down = pointerDown;
+    pointerDown = null;
+    if (event.button !== 0 || !event.isPrimary || !down) return;
     if (!enabled || !session) return;
     // Clicks inside ProofKey's own shadow UI (card buttons like Explain/Apply,
     // badge, toast) are handled by those controls; never close the card in
     // capture phase before their own click handlers run.
     if (event.composedPath().includes(shadow.host)) return;
-    const hit = suggestionAtPoint(event.clientX, event.clientY);
+    // A fingertip wobbles more than a mouse between touching and lifting.
+    const slop = event.pointerType === 'touch' ? 10 : 4;
+    const still = Math.abs(event.clientX - down.x) <= slop && Math.abs(event.clientY - down.y) <= slop;
+    const hit = still ? suggestionAtPoint(event.clientX, event.clientY) : null;
     if (hit) {
       card.show(hit.suggestion, hit.rect);
     } else if (card.isOpen()) {
@@ -986,7 +1011,9 @@ export function createLive(shadow: ShadowRoot, initialState: ContentState): Live
   }
 
   document.addEventListener('focusin', onFocusIn, true);
-  document.addEventListener('click', onClick, true);
+  document.addEventListener('pointerdown', onPointerDown, true);
+  document.addEventListener('pointerup', onPointerUp, true);
+  document.addEventListener('pointercancel', onPointerCancel, true);
   if (enabled) activateFocused();
 
   return {
@@ -1033,7 +1060,9 @@ export function createLive(shadow: ShadowRoot, initialState: ContentState): Live
     },
     destroy() {
       document.removeEventListener('focusin', onFocusIn, true);
-      document.removeEventListener('click', onClick, true);
+      document.removeEventListener('pointerdown', onPointerDown, true);
+      document.removeEventListener('pointerup', onPointerUp, true);
+      document.removeEventListener('pointercancel', onPointerCancel, true);
       detach();
       card.destroy();
       badge.remove();
