@@ -123,6 +123,8 @@ export interface ContentState {
   dictionary: string[];
   /** Spelling-level fixes are written straight into the field. */
   autoCorrect: boolean;
+  /** Lowercase first words of sentences are flagged (and fixed when autoCorrect is on). */
+  capitaliseSentences: boolean;
   /**
    * Whether an English variety is pinned. Without one, a British/American
    * spelling swap is the model's taste, not a typo, and is never written unasked.

@@ -58,6 +58,7 @@ export function defaultSettings(): Settings {
       maxSentencesPerRequest: 8,
       dictionary: [],
       autoCorrect: false,
+      capitaliseSentences: true,
     },
     shortcutOrigins: [],
     frameOrigins: {},
@@ -102,7 +103,11 @@ export function normalizeSettings(raw: Partial<Settings>, keys: Record<string, s
     ...defaults,
     ...raw,
     profile: { ...defaults.profile, ...(raw.profile ?? {}) },
-    liveCheck: { ...defaults.liveCheck, ...(raw.liveCheck ?? {}) },
+    liveCheck: {
+      ...defaults.liveCheck,
+      ...(raw.liveCheck ?? {}),
+      capitaliseSentences: raw.liveCheck?.capitaliseSentences !== false,
+    },
     connections,
     activeConnectionId: activeId,
   };
@@ -264,6 +269,9 @@ export function mergeOnSave(
   liveCheck.dictionary = merge(stored.liveCheck.dictionary, loaded.liveCheck.dictionary, liveCheck.dictionary);
   if (liveCheck.autoCorrect === loaded.liveCheck.autoCorrect) {
     liveCheck.autoCorrect = stored.liveCheck.autoCorrect;
+  }
+  if (liveCheck.capitaliseSentences === loaded.liveCheck.capitaliseSentences) {
+    liveCheck.capitaliseSentences = stored.liveCheck.capitaliseSentences;
   }
   const loadedById = new Map(loaded.connections.map((c) => [c.id, c]));
   const storedById = new Map(stored.connections.map((c) => [c.id, c]));

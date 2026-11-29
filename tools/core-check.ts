@@ -6,6 +6,7 @@
  *     node --experimental-strip-types tools/core-check.ts
  */
 
+import { exportBackup, parseBackup } from '../src/core/backup.ts';
 import { isInjectableUrl, normalizeOrigin, originMatchPattern } from '../src/core/browser.ts';
 import { getPreset, liveModel, replacementModel } from '../src/core/presets.ts';
 import { complete as anthropicComplete } from '../src/core/providers/anthropic.ts';
@@ -124,6 +125,42 @@ console.log('\nstorage & presets:');
   check('mergeOnSave keeps removals while preserving concurrent additions', JSON.stringify(edited.liveCheck.enabledOrigins) === '["https://b.test"]', JSON.stringify(edited.liveCheck.enabledOrigins));
   check('mergeOnSave preserves worker-enabled autoCorrect when untouched', edited.liveCheck.autoCorrect === true, String(edited.liveCheck.autoCorrect));
   check('mergeOnSave preserves worker-moved model when untouched', edited.connections[0]!.model === 'new-model', edited.connections[0]!.model);
+
+  // capitaliseSentences defaults to true, missing key reads as on, mergeOnSave preserves untouched value, and backups validate it.
+  const def = defaultSettings();
+  check('defaultSettings sets liveCheck.capitaliseSentences to true', def.liveCheck.capitaliseSentences === true, String(def.liveCheck.capitaliseSentences));
+  const legacyNorm = normalizeSettings({ liveCheck: { enabledOrigins: ['https://a.test'] } as typeof def.liveCheck }, {});
+  check('normalizeSettings defaults missing capitaliseSentences to true', legacyNorm.liveCheck.capitaliseSentences === true, String(legacyNorm.liveCheck.capitaliseSentences));
+  const offNorm = normalizeSettings({ liveCheck: { capitaliseSentences: false } as typeof def.liveCheck }, {});
+  check('normalizeSettings keeps explicit capitaliseSentences: false', offNorm.liveCheck.capitaliseSentences === false, String(offNorm.liveCheck.capitaliseSentences));
+
+  const capBase = defaultSettings();
+  const capLoaded = structuredClone(capBase);
+  const capEdited = structuredClone(capBase);
+  const capStored = structuredClone(capBase);
+  capStored.liveCheck.capitaliseSentences = false;
+  mergeOnSave(capEdited, capLoaded, capStored);
+  check('mergeOnSave preserves worker-written capitaliseSentences when untouched', capEdited.liveCheck.capitaliseSentences === false, String(capEdited.liveCheck.capitaliseSentences));
+
+  const exportedOff = structuredClone(defaultSettings());
+  exportedOff.liveCheck.capitaliseSentences = false;
+  const backupOff = exportBackup(exportedOff, { includeSecrets: false, presetDefaults: () => undefined, extensionVersion: '0.1.29', now: new Date(Date.UTC(2026, 10, 29)) });
+  const parsedOff = parseBackup(backupOff.text, defaultSettings());
+  check('backup round-trips capitaliseSentences: false', 'settings' in parsedOff && parsedOff.settings.liveCheck?.capitaliseSentences === false, 'error' in parsedOff ? parsedOff.error : JSON.stringify(parsedOff.settings.liveCheck));
+
+  const legacyEnvelope = JSON.parse(backupOff.text) as { settings: { liveCheck: Record<string, unknown> } };
+  delete legacyEnvelope.settings.liveCheck['capitaliseSentences'];
+  const parsedLegacy = parseBackup(JSON.stringify(legacyEnvelope), defaultSettings());
+  check(
+    'importing a 0.1.28 backup without capitaliseSentences succeeds and leaves it on',
+    'settings' in parsedLegacy && normalizeSettings(parsedLegacy.settings, {}).liveCheck.capitaliseSentences === true,
+    'error' in parsedLegacy ? parsedLegacy.error : JSON.stringify(normalizeSettings(parsedLegacy.settings, {}).liveCheck),
+  );
+
+  const badCapEnvelope = JSON.parse(backupOff.text) as { settings: { liveCheck: Record<string, unknown> } };
+  badCapEnvelope.settings.liveCheck['capitaliseSentences'] = 'yes';
+  const parsedBad = parseBackup(JSON.stringify(badCapEnvelope), defaultSettings());
+  check('backup refuses non-boolean capitaliseSentences', 'error' in parsedBad, 'error' in parsedBad ? parsedBad.error : 'accepted');
 
   const withShortcuts = defaultSettings();
   withShortcuts.connections = [makeConn({ id: 'c1' })];

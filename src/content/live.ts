@@ -1,4 +1,4 @@
-import { autoFixable, classifyChange, diffWords, type Change } from '../core/diff';
+import { autoFixable, capitaliseStart, classifyChange, diffWords, type Change } from '../core/diff';
 import { askWorker, type CheckResult, type ContentState } from '../core/messages';
 import { segment, sentenceAt, sentenceKey } from '../core/sentences';
 import type { Suggestion } from '../core/types';
@@ -142,6 +142,7 @@ export function createLive(shadow: ShadowRoot, initialState: ContentState): Live
   let state = { ...initialState };
   let enabled = state.liveEnabled;
   let autoCorrectOn = state.autoCorrect === true;
+  let capitaliseOn = state.capitaliseSentences !== false;
   let englishPinned = state.englishVarietyPinned === true;
   let session: Session | null = null;
   let dictionary = new Set(state.dictionary.map((word) => word.toLowerCase()));
@@ -500,10 +501,11 @@ export function createLive(shadow: ShadowRoot, initialState: ContentState): Live
       batch.forEach((sentence, index) => {
         const corrected = result.value.corrections[index];
         const original = sentence.text.trim();
+        const fixed = capitaliseOn ? capitaliseStart(corrected ?? original) : corrected;
         const changes =
-          corrected === undefined || corrected === original
+          fixed === undefined || fixed === original
             ? []
-            : (diffWords(original, corrected) ?? []);
+            : (diffWords(original, fixed) ?? []);
         active.cache.set(sentenceKey(sentence.text), changes);
       });
       capMap(active.cache, MAX_CACHE_ENTRIES);
@@ -1033,8 +1035,10 @@ export function createLive(shadow: ShadowRoot, initialState: ContentState): Live
     updateState(next) {
       const prevSignature = state.checkSignature;
       const prevDict = state.dictionary.join('\u0000');
+      const prevCapitalise = capitaliseOn;
       state = { ...next };
       autoCorrectOn = next.autoCorrect === true;
+      capitaliseOn = next.capitaliseSentences !== false;
       englishPinned = next.englishVarietyPinned === true;
       dictionary = new Set(next.dictionary.map((word) => word.toLowerCase()));
 
@@ -1049,7 +1053,10 @@ export function createLive(shadow: ShadowRoot, initialState: ContentState): Live
       }
 
       if (session) {
-        if (prevSignature && next.checkSignature && prevSignature !== next.checkSignature) {
+        if (
+          (prevSignature && next.checkSignature && prevSignature !== next.checkSignature) ||
+          prevCapitalise !== capitaliseOn
+        ) {
           session.cache.clear();
           session.autoTouched.clear();
           schedule();

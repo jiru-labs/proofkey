@@ -176,6 +176,13 @@ export interface LiveCheckSettings {
   /** Words the user marked as correct; matching suggestions are suppressed. */
   dictionary: string[];
   /**
+   * Flags a lowercase first word at the start of a sentence (and fixes it in
+   * place when `autoCorrect` is on). Applied locally after the model replies
+   * so the live-check prompt stays unchanged; on by default, switchable off
+   * for chat-style lowercase writing.
+   */
+  capitaliseSentences: boolean;
+  /**
    * Writes spelling-level fixes into the field without waiting for a click:
    * typos, missing accents, capitalisation — and, with a regional variety
    * pinned, the other variety's spelling. Grammar and wording stay underlined

@@ -45,6 +45,48 @@ function tokenize(text: string): Token[] {
   return tokens;
 }
 
+const NON_PROSE_START = /^[@#/`$~<]/;
+const NON_PROSE_BODY = /:\/\/|www\.|[_=\\/\d]|\p{L}\.\p{L}/u;
+
+/**
+ * Capitalises the first prose word of a trimmed sentence, or returns it
+ * unchanged. Done locally so the measured live-check prompt can stay untouched.
+ *
+ * Skips leading punctuation, bullets and emoji to find the first word, leaves
+ * single-word (unfinished) input alone, and backs off on anything that looks
+ * like a handle, path, URL, identifier, number or camelCase brand name.
+ */
+export function capitaliseStart(sentence: string): string {
+  const tokenPattern = /\S+/g;
+  let match: RegExpExecArray | null;
+
+  while ((match = tokenPattern.exec(sentence)) !== null) {
+    const token = match[0];
+    if (NON_PROSE_START.test(token) || NON_PROSE_BODY.test(token)) return sentence;
+    if (!/\p{L}/u.test(token)) continue;
+
+    // First word is still being typed until whitespace separates another token.
+    if (!/\s+\S/.test(sentence.slice(match.index + token.length))) return sentence;
+
+    const parts = /^([^\p{L}]*)(\p{L})([\s\S]*)$/u.exec(token);
+    if (!parts) return sentence;
+    const [, lead = '', first = '', rest = ''] = parts;
+
+    // Leading quotes or brackets are fine, but not non-prose sigils inside them (e.g. `"@ana"`).
+    if (/[@#/`$~<]/.test(lead)) return sentence;
+    if (!/^\p{Ll}$/u.test(first)) return sentence;
+    if (/\p{Lu}/u.test(rest)) return sentence;
+
+    const upper = first.toLocaleUpperCase();
+    if (upper === first) return sentence;
+
+    const letterAt = match.index + lead.length;
+    return sentence.slice(0, letterAt) + upper + sentence.slice(letterAt + first.length);
+  }
+
+  return sentence;
+}
+
 /**
  * Returns the minimal set of edits turning `before` into `after`, or `null`
  * when the inputs are too large to diff — callers should replace wholesale.

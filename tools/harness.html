@@ -292,6 +292,8 @@ The plan for the next quarter is in the shared folder, with the budget and the p
         dictionary: [],
         // `?auto` switches automatic correction on from the first state pull.
         autoCorrect: new URLSearchParams(location.search).has('auto'),
+        // `?nocap` switches sentence-start capitalisation off, as in chat-style writing.
+        capitaliseSentences: !new URLSearchParams(location.search).has('nocap'),
         // `?pinned` stands for an English variety chosen in the options.
         englishVarietyPinned: new URLSearchParams(location.search).has('pinned'),
         configured: true,

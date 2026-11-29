@@ -258,6 +258,9 @@ async function run() {
     console.log(`    [page exception] ${error.message}`);
   });
 
+  const only = process.env['RENDER_ONLY'] || '';
+
+  if (!only) {
   for (const field of ['plain', 'odd', 'scrolled', 'single', 'chat', 'rich']) {
     console.log(`\n${field}:`);
     await page.goto(`${BASE}?field=${field}`, { waitUntil: 'load' });
@@ -393,7 +396,7 @@ async function run() {
     await page.waitForTimeout(600);
 
     const expected = await page.evaluate(() =>
-      window.__pkCorrect(document.getElementById('chat').value),
+      window.__pkCorrect(document.getElementById('chat').value).replace(/^t/, 'T'),
     );
 
     const { started, rounds, state, stopped } = await applyEachInTurn(page, ['chat', MIRRORED]);
@@ -1236,7 +1239,7 @@ async function run() {
     const notice = await toastTexts();
     const fixed = await chatState();
     check('typos are fixed in place',
-      fixed.value === 'this is a test, and ai want to see if mi extension is working correctly ',
+      fixed.value === 'This is a test, and ai want to see if mi extension is working correctly ',
       JSON.stringify(fixed.value));
     const fixedProbe = await page.evaluate(probe, ['chat', MIRRORED]);
     check('the different-word changes stay underlined',
@@ -1246,7 +1249,7 @@ async function run() {
       fixed.caret === fixed.value.length && fixed.end === fixed.value.length,
       `caret ${fixed.caret}-${fixed.end} of ${fixed.value.length}`);
     check('a notice says what changed and offers Undo',
-      notice.length === 1 && notice[0].startsWith('Corrected 2 words') && notice[0].includes('Undo'),
+      notice.length === 1 && notice[0].startsWith('Corrected 3 words') && notice[0].includes('Undo'),
       JSON.stringify(notice));
     check('a fix nobody clicked is not counted for the rating question',
       !(await page.evaluate(() => window.__pkSent.includes('proofkey:applied'))));
@@ -1264,7 +1267,7 @@ async function run() {
     const later = await chatState();
     const laterProbe = await page.evaluate(probe, ['chat', MIRRORED]);
     check('and a later pause does not write it again', later.value === original, JSON.stringify(later.value));
-    check('the undone fixes are offered as underlines instead', laterProbe.marks.length === 4,
+    check('the undone fixes are offered as underlines instead', laterProbe.marks.length === 5,
       `${laterProbe.marks.length} underline(s)`);
     // Typing on gives the sentence a new hash, so remembering the sentence is
     // not enough: the next check would offer the same fixes and write them.
@@ -1281,7 +1284,7 @@ async function run() {
     await page.goto(`${BASE}?field=variety&auto`, { waitUntil: 'load' });
     await page.waitForSelector('#pk-harness-ready', { timeout: 5000 }).catch(() => {});
     await page.waitForTimeout(600);
-    check('unpinned, analyze is left as written', (await varietyValue()) === 'we analyze the logs every morning ',
+    check('unpinned, analyze is left as written', (await varietyValue()) === 'We analyze the logs every morning ',
       JSON.stringify(await varietyValue()));
     check('and offered as an underline',
       (await page.evaluate(probe, ['variety', MIRRORED])).marks.map((mark) => mark.text).join('|') === 'analyze',
@@ -1289,7 +1292,7 @@ async function run() {
     await page.goto(`${BASE}?field=variety&auto&pinned`, { waitUntil: 'load' });
     await page.waitForSelector('#pk-harness-ready', { timeout: 5000 }).catch(() => {});
     await page.waitForTimeout(600);
-    check('pinned, the variety\'s spelling is written', (await varietyValue()) === 'we analyse the logs every morning ',
+    check('pinned, the variety\'s spelling is written', (await varietyValue()) === 'We analyse the logs every morning ',
       JSON.stringify(await varietyValue()));
 
     // Ctrl+Z is the other way back, and it bypasses the notice entirely.
@@ -1352,7 +1355,7 @@ async function run() {
     await page.keyboard.press('Control+End');
     await page.waitForTimeout(2500);
     const lexicalFixed = await page.evaluate(() => window.__pkLexicalText());
-    const lexicalExpected = await page.evaluate((text) => window.__pkCorrect(text), seed);
+    const lexicalExpected = await page.evaluate((text) => window.__pkCorrect(text).replace(/^u/, 'U'), seed);
     check('every accent and typo is fixed in the editor\'s own model',
       lexicalFixed === lexicalExpected, JSON.stringify(lexicalFixed.slice(0, 80)));
     await page.keyboard.type(' fin');
@@ -1813,6 +1816,81 @@ async function run() {
       await page.waitForTimeout(150);
       check('a drag outside the underline closes an open card', reopened && !(await page.evaluate(cardProbe)), `reopened=${reopened}`);
     }
+  }
+  } // end if (!only)
+
+  // Sentence-start capitalisation: applied locally on top of the model's reply,
+  // on by default, toggleable without reloading, and auto-fixed when automatic
+  // correction is on. Reuses `#chat` ("this is a test…"), whose stub `correct()`
+  // deliberately leaves "this" lowercase.
+  if (!only || only === 'capitalise') {
+    console.log('\nsentence-start capitalisation:');
+    await page.goto(`${BASE}?field=chat`, { waitUntil: 'load' });
+    await page.waitForSelector('#pk-harness-ready', { timeout: 5000 }).catch(() => {});
+    await page.waitForTimeout(600);
+
+    const onState = await page.evaluate(probe, ['chat', MIRRORED]);
+    const firstMark = onState.marks[0];
+    check('lowercase first word is underlined when enabled',
+      firstMark?.text === 'this',
+      firstMark ? `first mark: ${JSON.stringify(firstMark.text)}` : 'no marks');
+
+    let openedCard = null;
+    if (firstMark) {
+      await page.mouse.click(firstMark.rect.x + firstMark.rect.w / 2, firstMark.rect.y + firstMark.rect.h / 2);
+      await page.waitForTimeout(200);
+      openedCard = await page.evaluate(() => {
+        const shadow = document.getElementById('proofkey-root')?.shadowRoot;
+        const card = shadow?.querySelector('.pk-card');
+        if (!card || card.hidden) return null;
+        return {
+          before: shadow.querySelector('.pk-card__before')?.textContent,
+          after: shadow.querySelector('.pk-card__after')?.textContent,
+          category: shadow.querySelector('.pk-chip')?.textContent,
+        };
+      });
+    }
+    check('card offers the capitalised replacement as Capitalisation',
+      openedCard?.before === 'this' && openedCard?.after === 'This' && openedCard?.category === 'Capitalisation',
+      JSON.stringify(openedCard));
+
+    // Toggling off in settings clears the cache and drops the underline without reload.
+    await page.evaluate(() => {
+      window.__pkState = { ...window.__pkState, capitaliseSentences: false };
+      window.__pkFireStorageChange();
+    });
+    await page.waitForTimeout(1400);
+    const toggledOff = await page.evaluate(probe, ['chat', MIRRORED]);
+    check('toggling capitaliseSentences off removes the first-word underline without reload',
+      !toggledOff.marks.some((m) => m.text === 'this') && toggledOff.marks.length > 0,
+      JSON.stringify(toggledOff.marks.map((m) => m.text)));
+
+    // Loading with capitaliseSentences false produces no first-word underline.
+    await page.goto(`${BASE}?field=chat&nocap`, { waitUntil: 'load' });
+    await page.waitForSelector('#pk-harness-ready', { timeout: 5000 }).catch(() => {});
+    await page.waitForTimeout(600);
+    const offState = await page.evaluate(probe, ['chat', MIRRORED]);
+    check('with capitaliseSentences false, no underline on the lowercase first word',
+      !offState.marks.some((m) => m.text === 'this') && offState.marks.length > 0,
+      JSON.stringify(offState.marks.map((m) => m.text)));
+
+    // With autoCorrect on and capitaliseSentences on, the field starts with a capital.
+    await page.goto(`${BASE}?field=chat&auto`, { waitUntil: 'load' });
+    await page.waitForSelector('#pk-harness-ready', { timeout: 5000 }).catch(() => {});
+    await page.waitForTimeout(600);
+    const autoOn = await page.evaluate(() => document.getElementById('chat').value);
+    check('with autoCorrect on, the first word is capitalised in place',
+      autoOn.startsWith('This is a test'),
+      JSON.stringify(autoOn));
+
+    // With autoCorrect on and capitaliseSentences off, the first word stays lowercase.
+    await page.goto(`${BASE}?field=chat&auto&nocap`, { waitUntil: 'load' });
+    await page.waitForSelector('#pk-harness-ready', { timeout: 5000 }).catch(() => {});
+    await page.waitForTimeout(600);
+    const autoOff = await page.evaluate(() => document.getElementById('chat').value);
+    check('with autoCorrect on and capitaliseSentences off, the first word stays lowercase',
+      autoOff.startsWith('this is a test') && autoOff.includes('correctly'),
+      JSON.stringify(autoOff));
   }
 
   check('no uncaught page exceptions', pageErrors.length === 0, pageErrors.join('; ') || 'clean');

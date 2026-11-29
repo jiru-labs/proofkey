@@ -1108,6 +1108,7 @@ async function buildContentState(sender: chrome.runtime.MessageSender): Promise<
     maxSentencesPerRequest: settings.liveCheck.maxSentencesPerRequest,
     dictionary: settings.liveCheck.dictionary,
     autoCorrect: settings.liveCheck.autoCorrect === true,
+    capitaliseSentences: settings.liveCheck.capitaliseSentences !== false,
     englishVarietyPinned: !!settings.profile.varieties?.['en'],
     configured: [...connectionChain(settings), ...liveChain(settings)].some((c) => validateConnection(c) === null),
     checkSignature: JSON.stringify({

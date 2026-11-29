@@ -53,7 +53,7 @@ const defaults = {
   builtInOverrides: {},
   defaultActionId: 'fix',
   profile: { name: '' },
-  liveCheck: { enabledOrigins: [], blockedOrigins: [], debounceMs: 1000, minChars: 12, maxSentencesPerRequest: 8, dictionary: [], autoCorrect: false },
+  liveCheck: { enabledOrigins: [], blockedOrigins: [], debounceMs: 1000, minChars: 12, maxSentencesPerRequest: 8, dictionary: [], autoCorrect: false, capitaliseSentences: true },
   shortcutOrigins: [],
   frameOrigins: {},
 } as unknown as Settings;
@@ -129,6 +129,7 @@ refuse('a connection without an id', JSON.stringify({ ...envelope, settings: { c
 refuse('two connections with one id', JSON.stringify({ ...envelope, settings: { connections: [settings.connections[0], settings.connections[0]] } }));
 refuse('a list where a list of sites belongs', JSON.stringify({ ...envelope, settings: { shortcutOrigins: 'https://a' } }));
 refuse('a wrong type inside live checking', JSON.stringify({ ...envelope, settings: { liveCheck: { enabledOrigins: 5 } } }));
+refuse('a non-boolean capitaliseSentences', JSON.stringify({ ...envelope, settings: { liveCheck: { capitaliseSentences: 'yes' } } }));
 refuse('formatVersion zero', JSON.stringify({ ...envelope, formatVersion: 0 }));
 refuse('non-integer schemaVersion', JSON.stringify({ ...envelope, settings: { schemaVersion: '1' } }));
 refuse('an unknown transport', JSON.stringify({ ...envelope, settings: { connections: [{ ...settings.connections[0], transport: 'bogus' }] } }));
@@ -198,6 +199,16 @@ console.log('Import keeps optional fields and 0.1.27-shaped values');
   }
   legacy.settings.connections[0]!.extraHeaders = { 'X-Obj': { a: 1 } };
   refuse('an object as a header value', JSON.stringify(legacy));
+
+  // A 0.1.28 backup has no `capitaliseSentences` key yet and must still import cleanly.
+  const withoutCap = JSON.parse(full.text) as { settings: { liveCheck: Record<string, unknown> } };
+  delete withoutCap.settings.liveCheck['capitaliseSentences'];
+  const parsedWithoutCap = parseBackup(JSON.stringify(withoutCap), defaults);
+  check(
+    'a 0.1.28 file without capitaliseSentences imports cleanly',
+    'settings' in parsedWithoutCap && parsedWithoutCap.settings.liveCheck?.capitaliseSentences === undefined,
+    'error' in parsedWithoutCap ? parsedWithoutCap.error : JSON.stringify(parsedWithoutCap.settings.liveCheck),
+  );
 }
 
 console.log(failures === 0 ? '\nAll backup checks passed.' : `\n${failures} backup check(s) failed.`);

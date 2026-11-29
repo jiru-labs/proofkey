@@ -515,6 +515,18 @@ export function renderLiveCheck(): HTMLElement {
     el(
       'div',
       { class: 'field' },
+      checkbox('Capitalise the first word of a sentence', liveCheck.capitaliseSentences !== false, (value) => {
+        liveCheck.capitaliseSentences = value;
+      }),
+      el('p', {
+        class: 'field__hint',
+        text: 'A lowercase first word is underlined, and fixed in place when automatic correction is on. Turn it off if you write in lowercase on purpose, as many do in chat.',
+      }),
+    ),
+
+    el(
+      'div',
+      { class: 'field' },
       checkbox('Correct spelling automatically', liveCheck.autoCorrect === true, (value) => {
         liveCheck.autoCorrect = value;
       }),

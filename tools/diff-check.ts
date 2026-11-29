@@ -8,7 +8,7 @@
  * produces the right text too.
  */
 
-import { autoFixable, classifyChange, diffWords, type Change } from '../src/core/diff.ts';
+import { autoFixable, capitaliseStart, classifyChange, diffWords, type Change } from '../src/core/diff.ts';
 
 function apply(before: string, changes: Change[]): string {
   let out = before;
@@ -220,6 +220,71 @@ const punctCat = classifyChange(punctChange, 'done.').category;
 const punctOk = punctCat === 'Punctuation';
 console.log(`  ${punctOk ? 'PASS' : 'FAIL'}  "done." -> "done," classifies as Punctuation (got ${punctCat})`);
 
-const finalTotal = total + (longOk ? 0 : 1) + (punctOk ? 0 : 1);
+const capCases: [string, string][] = [
+  ['hello world', 'Hello world'],
+  ['hello', 'hello'],
+  ['¿cómo estás?', '¿Cómo estás?'],
+  ['¡hola mundo!', '¡Hola mundo!'],
+  ['- buy milk', '- Buy milk'],
+  ['* buy milk', '* Buy milk'],
+  ['- hello', '- hello'],
+  ['"quoted start here"', '"Quoted start here"'],
+  ['(parenthetical note)', '(Parenthetical note)'],
+  ['😀 hello world', '😀 Hello world'],
+  ['iPhone is great', 'iPhone is great'],
+  ['eBay is fine', 'eBay is fine'],
+  ['@ana see this', '@ana see this'],
+  ['"@ana" said hi', '"@ana" said hi'],
+  ['#tag here', '#tag here'],
+  // Plain word `npm` is capitalised by design: there is no non-prose marker to
+  // distinguish it from ordinary prose, unlike `npm.js` or a path.
+  ['npm run build', 'Npm run build'],
+  ['npm.js is here', 'npm.js is here'],
+  ['https://x.com is down', 'https://x.com is down'],
+  ['www.example.com is up', 'www.example.com is up'],
+  ['e.g. this one', 'e.g. this one'],
+  ['3 apples left', '3 apples left'],
+  ['macOS update now', 'macOS update now'],
+  ['/usr/bin is here', '/usr/bin is here'],
+  ['`code` is here', '`code` is here'],
+  ['$HOME is set', '$HOME is set'],
+  ['~/docs is here', '~/docs is here'],
+  ['<div> is a tag', '<div> is a tag'],
+  ['foo_bar is set', 'foo_bar is set'],
+  ['a=b is true', 'a=b is true'],
+  ['c:\\path is windows', 'c:\\path is windows'],
+  ['foo/bar is a path', 'foo/bar is a path'],
+  ['日本語 です', '日本語 です'],
+  ['Already capital', 'Already capital'],
+  ['teh cat', 'Teh cat'],
+];
+
+let capFailures = 0;
+console.log('\nSentence-start capitalisation:');
+for (const [input, expected] of capCases) {
+  const actual = capitaliseStart(input);
+  const ok = actual === expected;
+  if (!ok) capFailures++;
+  console.log(`  ${ok ? 'PASS' : 'FAIL'}  ${JSON.stringify(input)} -> ${JSON.stringify(actual)}${ok ? '' : ` (expected ${JSON.stringify(expected)})`}`);
+}
+
+const capDiff = (diffWords('hello world', capitaliseStart('hello world')) ?? [])[0];
+const capCat = capDiff ? classifyChange(capDiff, 'hello world').category : '';
+const capAutoOk = !!capDiff && capCat === 'Capitalisation' && autoFixable('hello world'.slice(capDiff.start, capDiff.end), capDiff.replacement, capCat);
+if (!capAutoOk) capFailures++;
+console.log(`  ${capAutoOk ? 'PASS' : 'FAIL'}  "hello world" -> capitalised classifies as Capitalisation and is autoFixable (got ${capCat || 'no change'})`);
+
+// Combined typo + sentence-start capitalisation (model fixes "teh" -> "the", local step -> "The").
+const combinedDiff = (diffWords('teh cat', capitaliseStart('the cat')) ?? [])[0];
+const combinedCat = combinedDiff ? classifyChange(combinedDiff, 'teh cat').category : '';
+const combinedAutoOk =
+  !!combinedDiff &&
+  combinedDiff.replacement === 'The' &&
+  combinedCat === 'Spelling' &&
+  autoFixable('teh cat'.slice(combinedDiff.start, combinedDiff.end), combinedDiff.replacement, combinedCat);
+if (!combinedAutoOk) capFailures++;
+console.log(`  ${combinedAutoOk ? 'PASS' : 'FAIL'}  "teh cat" -> "The cat" classifies as Spelling and is autoFixable (got ${combinedCat || 'no change'}, repl=${JSON.stringify(combinedDiff?.replacement ?? '')})`);
+
+const finalTotal = total + (longOk ? 0 : 1) + (punctOk ? 0 : 1) + capFailures;
 console.log(finalTotal === 0 ? '\nDiff checks passed.' : `\n${finalTotal} FAILED`);
 process.exit(finalTotal === 0 ? 0 : 1);
