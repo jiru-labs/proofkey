@@ -123,6 +123,8 @@ export interface ContentState {
   /** Whether live checking is switched on for this origin. */
   liveEnabled: boolean;
   debounceMs: number;
+  /** How long the caret's sentence waits after typing stops; see `settleDelayMs`. */
+  settleMs: number;
   minChars: number;
   maxSentencesPerRequest: number;
   /** Terms the user marked correct; suggestions touching them are dropped. */

@@ -14,7 +14,7 @@
  * loopback servers; that check also holds these addresses to the presets'.
  */
 
-import type { PresetId } from './types';
+import type { Connection, PresetId } from './types';
 
 export interface LocalServer {
   presetId: PresetId;
@@ -95,4 +95,35 @@ export function describeProbe(probe: LocalServerProbe): string | null {
       }
       return `${probe.server.label}: running, but it answered HTTP ${probe.httpStatus}.`;
   }
+}
+
+/**
+ * Whether a base URL points at this very computer. Deliberately narrow: a LAN
+ * address or a tailnet name is another machine, which may bill or be slow.
+ */
+export function isLoopbackUrl(baseUrl: string): boolean {
+  let host: string;
+  try {
+    host = new URL(baseUrl).hostname;
+  } catch {
+    return false;
+  }
+  return host === 'localhost' || host === '[::1]' || host === '::1' || /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host);
+}
+
+/**
+ * How long the sentence under the caret waits after typing stops before it is
+ * sent. Three times the debounce keeps the cost rule intact: someone typing in
+ * bursts longer than the debounce would otherwise pay for every growing prefix
+ * of the sentence they are still writing, each hashing differently and so each
+ * a fresh request; waiting for a real stop collapses that to one.
+ *
+ * A model served on this computer costs no money, so there the wait is just the
+ * debounce and the user is not left watching a sentence sit for seconds. Only
+ * `chat_completions` qualifies: the in-browser model stalls page painting while
+ * it runs, and Chrome's built-in one is not a server at all.
+ */
+export function settleDelayMs(debounceMs: number, connection: Connection | undefined): number {
+  const free = !!connection && connection.transport === 'chat_completions' && isLoopbackUrl(connection.baseUrl);
+  return free ? debounceMs : debounceMs * 3;
 }

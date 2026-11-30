@@ -44,6 +44,7 @@ import type { Connection, WritingAction } from '../core/types';
 import { askOffscreen, warmLiveCheck } from '../core/providers/inBrowser';
 import { warmUp } from '../core/providers/chatCompletions';
 import { keepLoadedBody } from '../core/presets';
+import { settleDelayMs } from '../core/localServers';
 import { coalesced } from './coalesce';
 import { ensureInjected } from './injection';
 import { afterMigration } from './lifecycle';
@@ -1181,6 +1182,7 @@ async function buildContentState(sender: chrome.runtime.MessageSender): Promise<
       settings.liveCheck.enabledOrigins.includes(origin) &&
       !settings.liveCheck.blockedOrigins.includes(origin),
     debounceMs: settings.liveCheck.debounceMs,
+    settleMs: settleDelayMs(settings.liveCheck.debounceMs, liveTarget),
     minChars: settings.liveCheck.minChars,
     maxSentencesPerRequest: settings.liveCheck.maxSentencesPerRequest,
     dictionary: settings.liveCheck.dictionary,

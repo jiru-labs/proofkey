@@ -46,18 +46,6 @@ const MAX_AUTO_FIXES = 24;
 const UNDO_NOTICE_MS = 8000;
 
 /**
- * How much longer than the ordinary debounce the caret's own sentence waits
- * before being sent. Expressed as a multiplier so it scales with the user's
- * debounce setting instead of fighting it.
- *
- * The delay is what keeps the cost rule intact. Someone typing in bursts longer
- * than the debounce would otherwise pay for every growing prefix of the
- * sentence they are still writing — each prefix hashes differently, so each is
- * a fresh request. Waiting for a real stop collapses that to one.
- */
-const SETTLE_MULTIPLIER = 3;
-
-/**
  * How many times, per burst of typing, automatic correction may start another
  * pass by itself. A pass that rewrites text can change where sentences begin
  * and end, leaving some uncached; this lets them be checked without a
@@ -428,10 +416,11 @@ export function createLive(shadow: ShadowRoot, initialState: ContentState): Live
     if (sentence.text.trim().length < MIN_SENTENCE_LENGTH) return;
     if (active.cache.has(sentenceKey(sentence.text))) return;
 
+    // How long to wait, and why it is not just the debounce: see `settleDelayMs`.
     clearTimeout(active.settleTimer);
     active.settleTimer = window.setTimeout(
       () => void check(true),
-      state.debounceMs * SETTLE_MULTIPLIER,
+      state.settleMs,
     );
   }
 

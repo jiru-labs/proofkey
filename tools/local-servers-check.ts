@@ -15,12 +15,15 @@ import type { AddressInfo } from 'node:net';
 import {
   describeProbe,
   findLocalServers,
+  isLoopbackUrl,
   localServerOrigins,
   LOCAL_SERVERS,
   probeLocalServer,
+  settleDelayMs,
   type LocalServer,
 } from '../src/core/localServers.ts';
 import { getPreset } from '../src/core/presets.ts';
+import type { Connection } from '../src/core/types.ts';
 
 let failures = 0;
 function check(name: string, ok: boolean, detail = ''): void {
@@ -156,6 +159,28 @@ check(
   const probes = await findLocalServers(stub);
   check('one request per server, to its model list, and no other', seen.length === 3 && seen.every((u) => u.endsWith('/v1/models')), seen.join(' '));
   check('nothing running means nothing found', probes.every((p) => p.status === 'absent'));
+}
+
+// The settle wait is shortened only where a request costs no money: a model on
+// this very machine. Every other address is another machine, or a paid API.
+for (const url of ['http://localhost:11434/v1', 'http://127.0.0.1:1234/v1', 'http://127.0.0.1:8080/v1', 'http://[::1]:8080/v1']) {
+  check(`loopback: ${url}`, isLoopbackUrl(url));
+}
+for (const url of ['http://192.168.1.5:11434/v1', 'https://api.openai.com/v1', 'http://omarchy:11434/v1', 'http://localhost.example.com/v1', 'not a url', '']) {
+  check(`not loopback: ${url || '(empty)'}`, !isLoopbackUrl(url));
+}
+{
+  const conn = (over: Partial<Connection>): Connection => ({
+    id: 'c', label: 'c', presetId: 'ollama', transport: 'chat_completions', baseUrl: 'http://localhost:11434/v1',
+    apiKey: '', model: 'm', authStyle: 'none', ...over,
+  } as Connection);
+  check('settle: local chat_completions waits 1x', settleDelayMs(1000, conn({})) === 1000);
+  check('settle: cloud waits 3x', settleDelayMs(1000, conn({ presetId: 'openai', baseUrl: 'https://api.openai.com/v1' })) === 3000);
+  check('settle: LAN machine waits 3x', settleDelayMs(1000, conn({ baseUrl: 'http://192.168.1.5:11434/v1' })) === 3000);
+  check('settle: in-browser waits 3x', settleDelayMs(1000, conn({ transport: 'in_browser', baseUrl: '' })) === 3000);
+  check('settle: built-in waits 3x', settleDelayMs(1000, conn({ transport: 'chrome_builtin', baseUrl: '' })) === 3000);
+  check('settle: no connection waits 3x', settleDelayMs(1000, undefined) === 3000);
+  check('settle: scales with the debounce', settleDelayMs(400, conn({})) === 400 && settleDelayMs(400, undefined) === 1200);
 }
 
 if (failures > 0) {
