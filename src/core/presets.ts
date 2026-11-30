@@ -39,6 +39,16 @@ export interface Preset {
    */
   disableThinking?: (model: string) => Record<string, unknown> | undefined;
   /**
+   * Body fragment that keeps a local model loaded between checks. Ollama unloads
+   * a model after 5 idle minutes, and the first live check after a pause then
+   * pays the load. Measured 2026-12-01 on Ollama 0.40.7, RX 6600 (Vulkan),
+   * gemma4:e4b, the real live-check prompt: 6.1 s cold, ~1.0 s warm. Its
+   * `/v1/chat/completions` honours `keep_alive` (`"30m"` showed in `ollama ps`
+   * as UNTIL "29 minutes from now", HTTP 200). Measured on that model, GPU and
+   * version only.
+   */
+  keepLoaded?: Record<string, unknown>;
+  /**
    * The transport a model needs, where one endpoint speaks two protocols
    * depending on the model; undefined means `transport` for every model. On
    * OpenCode Go (2026-10-10) `gpt-*-luna` and `grok-*` answer only the Responses
@@ -200,6 +210,7 @@ export const PRESETS: readonly Preset[] = [
     // instead of ~1,400) and answers 200 to it on gemma3, qwen3-instruct and
     // llama3.2, which never think. `think: false` is ignored on /v1.
     disableThinking: () => ({ reasoning_effort: 'none' }),
+    keepLoaded: { keep_alive: '30m' },
     authStyle: 'none',
     requiresApiKey: false,
     group: 'primary',
@@ -505,6 +516,18 @@ export function disableThinkingBody(
   if (!preset.disableThinking || !preset.baseUrl) return undefined;
   if (normalizeBaseUrl(preset.baseUrl) !== normalizeBaseUrl(connection.baseUrl)) return undefined;
   return preset.disableThinking(connection.model.trim());
+}
+
+/**
+ * The body fragment that keeps a local model in memory between checks, while the
+ * connection still points at the preset's own endpoint. Not gated on `thinking`:
+ * it has nothing to do with how the model answers.
+ */
+export function keepLoadedBody(connection: Connection): Record<string, unknown> | undefined {
+  const preset = getPreset(connection.presetId);
+  if (!preset.keepLoaded || !preset.baseUrl) return undefined;
+  if (normalizeBaseUrl(preset.baseUrl) !== normalizeBaseUrl(connection.baseUrl)) return undefined;
+  return preset.keepLoaded;
 }
 
 /** Why the thinking setting will or will not do anything, in the user's terms. */

@@ -8,9 +8,9 @@
 
 import { exportBackup, parseBackup } from '../src/core/backup.ts';
 import { isInjectableUrl, normalizeOrigin, originMatchPattern } from '../src/core/browser.ts';
-import { getPreset, liveModel, replacementModel } from '../src/core/presets.ts';
+import { getPreset, keepLoadedBody, liveModel, replacementModel } from '../src/core/presets.ts';
 import { complete as anthropicComplete } from '../src/core/providers/anthropic.ts';
-import { complete as chatComplete } from '../src/core/providers/chatCompletions.ts';
+import { complete as chatComplete, warmUp } from '../src/core/providers/chatCompletions.ts';
 import { originPattern, runCompletion, validateConnection } from '../src/core/providers/index.ts';
 import { buildHeaders, buildUrl, getJson, postJson, ProviderError } from '../src/core/providers/request.ts';
 import { complete as responsesComplete } from '../src/core/providers/responses.ts';
@@ -292,6 +292,43 @@ console.log('\nproviders — URL, headers, validation, abort:');
   }) as typeof fetch;
   await chatComplete(makeConn({ extraBody: { stream: true } }), { systemPrompt: 's', userText: 'u' });
   check('chatCompletions forces stream: false even if extraBody has stream: true', sentBody['stream'] === false, String(sentBody['stream']));
+
+  // Ollama unloads a model after 5 idle minutes, so its preset asks to keep it loaded.
+  const sentKeepAlive = async (conn: Connection): Promise<unknown> => {
+    sentBody = {};
+    await chatComplete(conn, { systemPrompt: 's', userText: 'u' });
+    return sentBody['keep_alive'];
+  };
+  const ollama = (overrides: Partial<Connection> = {}): Connection => ({
+    ...connectionFromPreset('ollama'),
+    ...overrides,
+  });
+  check('Ollama at its default URL asks to stay loaded for 30m', (await sentKeepAlive(ollama())) === '30m');
+  check(
+    'Ollama repointed at another URL sends no keep_alive',
+    (await sentKeepAlive(ollama({ baseUrl: 'http://10.0.0.5:8080/v1' }))) === undefined,
+  );
+  check('a non-Ollama preset sends no keep_alive', (await sentKeepAlive(makeConn())) === undefined);
+  check(
+    "the user's Extra body keep_alive wins over the preset",
+    (await sentKeepAlive(ollama({ extraBody: { keep_alive: '5m' } }))) === '5m',
+  );
+  check('keepLoadedBody is undefined off the preset endpoint', keepLoadedBody(makeConn()) === undefined);
+
+  // warmUp: one token, same endpoint, keep_alive included.
+  let warmUrl = '';
+  let warmCalls = 0;
+  sentBody = {};
+  globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
+    warmCalls++;
+    warmUrl = String(url);
+    sentBody = JSON.parse(String(init?.body)) as Record<string, unknown>;
+    return new Response(JSON.stringify({ choices: [{ message: { content: '' }, finish_reason: 'length' }] }), { status: 200 });
+  }) as typeof fetch;
+  await warmUp(ollama());
+  check('warmUp posts to /chat/completions', warmCalls === 1 && warmUrl.endsWith('/chat/completions'), warmUrl);
+  check('warmUp asks for one token and keeps the model loaded', sentBody['max_tokens'] === 1 && sentBody['keep_alive'] === '30m', JSON.stringify(sentBody));
+  check('warmUp never streams', sentBody['stream'] === false);
 
   // Non-JSON 200 response reports clear non-JSON error instead of "empty response".
   globalThis.fetch = (async () => new Response('<html>login</html>', { status: 200 })) as typeof fetch;

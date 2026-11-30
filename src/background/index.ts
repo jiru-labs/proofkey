@@ -42,6 +42,8 @@ import { emptyReviewState, recordApplied, reviewUrl, type ReviewState } from '..
 import { applyNewsAction, emptyNewsState, installedNewsState, NEWS, newsLink, takeNews, type NewsState } from '../core/news';
 import type { Connection, WritingAction } from '../core/types';
 import { askOffscreen, warmLiveCheck } from '../core/providers/inBrowser';
+import { warmUp } from '../core/providers/chatCompletions';
+import { keepLoadedBody } from '../core/presets';
 import { coalesced } from './coalesce';
 import { ensureInjected } from './injection';
 import { afterMigration } from './lifecycle';
@@ -885,18 +887,29 @@ function stripNumbering(text: string): string {
 }
 
 /**
- * Only for the in-browser model, and only when it is the live-check connection:
- * loading it and reading the check prompt stall the page's painting for seconds
- * (measured in Brave on an RX 6600, 2026-10-08), so that happens when a field
- * takes focus rather than on the first sentence typed into it.
+ * Two cases, both only when the connection is the live-check one. The in-browser
+ * model: loading it and reading the check prompt stall the page's painting for
+ * seconds (measured in Brave on an RX 6600, 2026-10-08), so that happens when a
+ * field takes focus rather than on the first sentence typed into it. A local
+ * server whose preset asks to keep its model loaded (Ollama): one token, so the
+ * first check after a pause does not pay the model load. Never a paid cloud API:
+ * their presets carry no such fragment.
  */
 async function warm(): Promise<Result<null>> {
   const settings = await loadSettings();
-  if (liveChain(settings)[0]?.transport !== 'in_browser') return { ok: true, value: null };
-  try {
-    await warmLiveCheck(composeCheckPrompt(settings.profile, 1));
-  } catch {
-    // Nothing to report: the check itself says what is wrong when it runs.
+  const connection = liveChain(settings)[0];
+  if (connection?.transport === 'in_browser') {
+    try {
+      await warmLiveCheck(composeCheckPrompt(settings.profile, 1));
+    } catch {
+      // Nothing to report: the check itself says what is wrong when it runs.
+    }
+  } else if (connection?.transport === 'chat_completions' && keepLoadedBody(connection)) {
+    try {
+      await warmUp(connection, AbortSignal.timeout(30_000));
+    } catch {
+      // Same: a server that is down or still loading is reported by the check.
+    }
   }
   return { ok: true, value: null };
 }

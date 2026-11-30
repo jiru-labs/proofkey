@@ -1,4 +1,4 @@
-import { disableThinkingBody, outputLimitBody } from '../presets';
+import { disableThinkingBody, keepLoadedBody, outputLimitBody } from '../presets';
 import type { Connection } from '../types';
 import {
   buildHeaders,
@@ -30,6 +30,7 @@ export async function complete(
     // Before `extraBody`, so a field the user typed by hand still wins over the
     // preset's default.
     ...disableThinkingBody(connection),
+    ...keepLoadedBody(connection),
     ...connection.extraBody,
     // Always last: this adapter parses a single JSON body, never SSE streams.
     stream: false,
@@ -48,6 +49,29 @@ export async function complete(
   );
 
   return parseCompletion(connection, payload);
+}
+
+/**
+ * A one-token request that makes a local server load the model (and, through
+ * `keepLoadedBody`, keep it loaded) before the first live check needs it. The
+ * reply is ignored; callers swallow failures, since the check reports them.
+ */
+export async function warmUp(connection: Connection, signal?: AbortSignal): Promise<void> {
+  await postJson(
+    connection,
+    buildUrl(connection, '/chat/completions'),
+    buildHeaders(connection, await sessionHeaders(connection)),
+    {
+      model: connection.model,
+      messages: [{ role: 'user', content: '.' }],
+      max_tokens: 1,
+      ...disableThinkingBody(connection),
+      ...keepLoadedBody(connection),
+      ...connection.extraBody,
+      stream: false,
+    },
+    signal,
+  );
 }
 
 function parseCompletion(connection: Connection, payload: unknown): CompletionResult {
