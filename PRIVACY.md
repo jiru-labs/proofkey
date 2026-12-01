@@ -1,6 +1,6 @@
 # Privacy Policy
 
-**Last updated: 23 November 2026**
+**Last updated: 1 December 2026**
 
 ProofKey is a browser extension published by Jiru Labs. This policy describes
 what it does with your data. It is short because the extension does very little.
@@ -26,8 +26,8 @@ local model such as Ollama, nothing leaves your machine at all.
 ProofKey uses the language model Chrome keeps on your computer. Your text is
 handed to Chrome on the same machine and the check runs there; ProofKey makes no
 network request for it. Chrome downloads that model once, from Google, when you
-click **Download model**. Translate on this connection (in the code on `main`,
-not yet in a store release) uses Chrome's on-device translator the same way:
+click **Download model**. Translate on this connection (since version 0.1.30)
+uses Chrome's on-device translator the same way:
 your text goes to Chrome on the same machine, and Chrome downloads each
 language pair once, from Google, the first time it is used. What Chrome itself
 records about the downloads or about using its model and translator is governed
