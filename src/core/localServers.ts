@@ -108,12 +108,15 @@ export function describeProbe(probe: LocalServerProbe): string | null {
  * of the sentence they are still writing, each hashing differently and so each
  * a fresh request; waiting for a real stop collapses that to one.
  *
- * A model served on this computer costs no money, so there the wait is just the
- * debounce and the user is not left watching a sentence sit for seconds. Only
+ * A model served on this computer costs no money, so there it adds nothing: the
+ * settle pass is only armed once the ordinary check has run, which already
+ * waited one debounce of quiet, so the caret's sentence goes out after a single
+ * pause. Measured 2026-12-01 in Brave on omarchy (gemma4:e4b, RX 6600): with 1x
+ * the underline came 3.0 s after the last key, of which the model took 1.0 s. Only
  * `chat_completions` qualifies: the in-browser model stalls page painting while
  * it runs, and Chrome's built-in one is not a server at all.
  */
 export function settleDelayMs(debounceMs: number, connection: Connection | undefined): number {
   const free = !!connection && connection.transport === 'chat_completions' && isLoopbackUrl(connection.baseUrl);
-  return free ? debounceMs : debounceMs * 3;
+  return free ? 0 : debounceMs * 3;
 }

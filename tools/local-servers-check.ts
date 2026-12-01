@@ -174,13 +174,13 @@ for (const url of ['http://192.168.1.5:11434/v1', 'https://api.openai.com/v1', '
     id: 'c', label: 'c', presetId: 'ollama', transport: 'chat_completions', baseUrl: 'http://localhost:11434/v1',
     apiKey: '', model: 'm', authStyle: 'none', ...over,
   } as Connection);
-  check('settle: local chat_completions waits 1x', settleDelayMs(1000, conn({})) === 1000);
+  check('settle: local chat_completions adds no wait after the pause', settleDelayMs(1000, conn({})) === 0);
   check('settle: cloud waits 3x', settleDelayMs(1000, conn({ presetId: 'openai', baseUrl: 'https://api.openai.com/v1' })) === 3000);
   check('settle: LAN machine waits 3x', settleDelayMs(1000, conn({ baseUrl: 'http://192.168.1.5:11434/v1' })) === 3000);
   check('settle: in-browser waits 3x', settleDelayMs(1000, conn({ transport: 'in_browser', baseUrl: '' })) === 3000);
   check('settle: built-in waits 3x', settleDelayMs(1000, conn({ transport: 'chrome_builtin', baseUrl: '' })) === 3000);
   check('settle: no connection waits 3x', settleDelayMs(1000, undefined) === 3000);
-  check('settle: scales with the debounce', settleDelayMs(400, conn({})) === 400 && settleDelayMs(400, undefined) === 1200);
+  check('settle: scales with the debounce', settleDelayMs(400, conn({})) === 0 && settleDelayMs(400, undefined) === 1200);
 }
 
 if (failures > 0) {
