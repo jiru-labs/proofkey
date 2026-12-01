@@ -519,14 +519,30 @@ export function disableThinkingBody(
 }
 
 /**
+ * Whether a base URL points at this very computer. Deliberately narrow: a LAN
+ * address or a tailnet name is another machine, which may bill or be slow.
+ */
+export function isLoopbackUrl(baseUrl: string): boolean {
+  let host: string;
+  try {
+    host = new URL(baseUrl).hostname;
+  } catch {
+    return false;
+  }
+  return host === 'localhost' || host === '[::1]' || host === '::1' || /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host);
+}
+
+/**
  * The body fragment that keeps a local model in memory between checks, while the
- * connection still points at the preset's own endpoint. Not gated on `thinking`:
- * it has nothing to do with how the model answers.
+ * connection still points at the preset's own endpoint or at any other address on
+ * this computer: `127.0.0.1` typed for `localhost`, or Ollama moved to another
+ * port. Not gated on `thinking`: it has nothing to do with how the model answers.
  */
 export function keepLoadedBody(connection: Connection): Record<string, unknown> | undefined {
   const preset = getPreset(connection.presetId);
   if (!preset.keepLoaded || !preset.baseUrl) return undefined;
-  if (normalizeBaseUrl(preset.baseUrl) !== normalizeBaseUrl(connection.baseUrl)) return undefined;
+  const sameEndpoint = normalizeBaseUrl(preset.baseUrl) === normalizeBaseUrl(connection.baseUrl);
+  if (!sameEndpoint && !isLoopbackUrl(connection.baseUrl)) return undefined;
   return preset.keepLoaded;
 }
 

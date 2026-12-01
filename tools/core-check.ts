@@ -308,6 +308,14 @@ console.log('\nproviders — URL, headers, validation, abort:');
     'Ollama repointed at another URL sends no keep_alive',
     (await sentKeepAlive(ollama({ baseUrl: 'http://10.0.0.5:8080/v1' }))) === undefined,
   );
+  check(
+    'Ollama at 127.0.0.1 instead of localhost still asks to stay loaded',
+    (await sentKeepAlive(ollama({ baseUrl: 'http://127.0.0.1:11434/v1' }))) === '30m',
+  );
+  check(
+    'Ollama on another loopback port still asks to stay loaded',
+    (await sentKeepAlive(ollama({ baseUrl: 'http://[::1]:11500/v1' }))) === '30m',
+  );
   check('a non-Ollama preset sends no keep_alive', (await sentKeepAlive(makeConn())) === undefined);
   check(
     "the user's Extra body keep_alive wins over the preset",

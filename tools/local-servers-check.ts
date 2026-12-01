@@ -1,7 +1,7 @@
 /**
  * Checks how ProofKey finds a model server on this computer:
  *
- *     node --experimental-strip-types tools/local-servers-check.ts
+ *     node --import ./tools/ts-loader.mjs --experimental-strip-types tools/local-servers-check.ts
  *
  * Each case is a real server on a loopback port, not a stubbed promise, because
  * the distinctions that matter live in the network stack: a closed port rejects,

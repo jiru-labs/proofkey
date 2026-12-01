@@ -9,12 +9,16 @@
  * and ProofKey makes none the user did not ask for. The requests go to
  * loopback addresses and nowhere else.
  *
- * Kept free of runtime imports, `chrome.*` and the DOM so
- * `tools/local-servers-check.ts` can load it directly and run it against real
- * loopback servers; that check also holds these addresses to the presets'.
+ * Kept free of `chrome.*` and the DOM so `tools/local-servers-check.ts` can
+ * load it (through `tools/ts-loader.mjs`, for its one runtime import, presets)
+ * and run it against real loopback servers; that check also holds these
+ * addresses to the presets'.
  */
 
+import { isLoopbackUrl } from './presets';
 import type { Connection, PresetId } from './types';
+
+export { isLoopbackUrl };
 
 export interface LocalServer {
   presetId: PresetId;
@@ -95,20 +99,6 @@ export function describeProbe(probe: LocalServerProbe): string | null {
       }
       return `${probe.server.label}: running, but it answered HTTP ${probe.httpStatus}.`;
   }
-}
-
-/**
- * Whether a base URL points at this very computer. Deliberately narrow: a LAN
- * address or a tailnet name is another machine, which may bill or be slow.
- */
-export function isLoopbackUrl(baseUrl: string): boolean {
-  let host: string;
-  try {
-    host = new URL(baseUrl).hostname;
-  } catch {
-    return false;
-  }
-  return host === 'localhost' || host === '[::1]' || host === '::1' || /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host);
 }
 
 /**

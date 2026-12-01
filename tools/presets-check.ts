@@ -2,7 +2,7 @@
  * Checks that no preset's default model is one its provider has shut down or
  * scheduled for shutdown:
  *
- *     node --experimental-strip-types tools/presets-check.ts
+ *     node --import ./tools/ts-loader.mjs --experimental-strip-types tools/presets-check.ts
  *
  * The default is what a new connection is saved with, so a retired default
  * hands every new user a connection that fails on its first request. Groq's
