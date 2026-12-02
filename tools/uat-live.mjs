@@ -8,7 +8,8 @@
  *   npm run build
  *   xvfb-run -a node tools/uat-live.mjs            # Playwright's Chromium
  *   PROOFKEY_BROWSER=/usr/bin/brave-origin-stable xvfb-run -a node tools/uat-live.mjs
- *   UAT_ONLY=S3,S6 …                               # some scenarios only
+ *   UAT_ONLY=S3,S6 …                               # some scenarios only (S1–S8)
+ *   UAT_DEBUG=1 …                                  # S7 prints each request and reply
  *
  * The model is any Ollama-compatible server at PROOFKEY_UAT_OLLAMA
  * (default http://127.0.0.1:11434, model PROOFKEY_UAT_MODEL, default gemma4:e4b).
@@ -53,7 +54,7 @@ const check = (name, ok, detail = '') => {
 
 // ---------------------------------------------------------------- servers
 
-/** Every request body that reached the model, oldest first. */
+/** Every request body that reached the model, oldest first, each with the reply it got. */
 const sent = [];
 
 const pageServer = http.createServer(async (req, res) => {
@@ -73,15 +74,21 @@ const proxy = http.createServer((req, res) => {
   req.on('data', (c) => chunks.push(c));
   req.on('end', () => {
     const body = Buffer.concat(chunks);
-    if (req.method === 'POST') sent.push({ url: req.url, body: body.toString() });
+    const entry = req.method === 'POST' ? { url: req.url, body: body.toString(), reply: '', done: false } : null;
+    if (entry) sent.push(entry);
     const upstream = http.request(
       { host: UPSTREAM.hostname, port: UPSTREAM.port || 80, path: req.url, method: req.method, headers: { ...req.headers, host: UPSTREAM.host } },
       (up) => {
         res.writeHead(up.statusCode ?? 502, up.headers);
+        if (entry) {
+          up.on('data', (c) => (entry.reply += c));
+          up.on('end', () => (entry.done = true));
+        }
         up.pipe(res);
       },
     );
     upstream.on('error', (error) => {
+      if (entry) entry.done = true;
       res.statusCode = 502;
       res.end(String(error));
     });
@@ -128,13 +135,13 @@ console.log(`browser ${context.browser()?.version() ?? TAG}  ProofKey ${manifest
 const connection = {
   id: 'uat-ollama', label: 'Ollama (UAT)', presetId: 'ollama', transport: 'chat_completions', authStyle: 'none',
   baseUrl: `http://127.0.0.1:${PROXY_PORT}/v1`, apiKey: '', model: MODEL,
-  extraHeaders: {}, extraBody: {}, extraQuery: {}, maxOutputTokens: 1024,
+  extraHeaders: {}, extraBody: {}, extraQuery: {}, maxOutputTokens: 1024, thinking: 'off',
 };
-const settingsWith = (live) => ({
+const settingsWith = (live, { autoCorrect = false } = {}) => ({
   schemaVersion: 1, connections: [connection], activeConnectionId: connection.id, fallbackConnectionIds: [],
   customActions: [], builtInOverrides: { 'fix-grammar': { shortcut: 'Alt+KeyG' } }, defaultActionId: 'fix-grammar',
   profile: { styleGuide: '', neverFlag: [], nativeLanguage: '', explainLanguage: '', translateLanguage: '', varieties: {} },
-  liveCheck: { enabledOrigins: live, blockedOrigins: [], debounceMs: 1000, minChars: 12, maxSentencesPerRequest: 8, dictionary: [] },
+  liveCheck: { enabledOrigins: live, blockedOrigins: [], debounceMs: 1000, minChars: 12, maxSentencesPerRequest: 8, dictionary: [], ...(autoCorrect ? { autoCorrect: true, capitaliseSentences: true } : {}) },
   shortcutOrigins: ORIGINS, frameOrigins: {},
 });
 const setSettings = (s) => worker.evaluate((v) => chrome.storage.local.set({ 'proofkey:settings': v }), s);
@@ -336,6 +343,143 @@ if (want('S6')) {
   check('S6 the 0.1.27 backup imports', !!a, JSON.stringify(stored?.connections?.map((c) => c.id)));
   check('S6 header numbers and booleans come in as text', a?.extraHeaders?.['X-Org'] === '7' && a?.extraHeaders?.['X-Flag'] === 'true', JSON.stringify(a?.extraHeaders));
   check('S6 the live-check provider is kept', stored?.liveCheck?.connectionId === 'old-b', String(stored?.liveCheck?.connectionId));
+}
+
+// ---- S7 auto-correct writes every spelling fix in a field, in a textarea and in a contenteditable
+if (want('S7')) {
+  console.log('\nS7 auto-correct, a textarea and a contenteditable:');
+  const TEXT =
+    'The weather was wonderfull and the view was beatiful. we had a picnic there, and definately a good time, but they was tired after the long hike. my freind bought some sandwhiches for everyone.';
+  const MISSPELT = /wonderfull|beatiful|definately|freind|sandwhiches/i;
+  const fields = [
+    { kind: 'textarea', sel: '#ta', other: '#ce', marker: 'BYSTANDER-DIV-ALPHA' },
+    { kind: 'contenteditable', sel: '#ce', other: '#ta', marker: 'BYSTANDER-AREA-BETA' },
+  ];
+  for (const f of fields) {
+    const read = () => page.evaluate((sel) => { const n = document.querySelector(sel); return 'value' in n ? n.value : n.innerText; }, f.sel);
+    await setSettings(settingsWith([LOCAL], { autoCorrect: true }));
+    await page.waitForTimeout(1200);
+    await page.goto(`${LOCAL}/autocorrect.html`);
+    await page.waitForTimeout(1000);
+    // Text the user left in the other field: it has to stay out of every request.
+    await page.evaluate(([sel, marker]) => {
+      const n = document.querySelector(sel);
+      const text = `${marker} nothing to see in this other field here.`;
+      if ('value' in n) n.value = text; else n.textContent = text;
+    }, [f.other, f.marker]);
+    const mark = sent.length;
+    await page.click(f.sel);
+    await page.keyboard.type(TEXT, { delay: 20 });
+    // Done when the text has changed at least once, has stopped changing for a
+    // while, and no request is still with the model: a reply can take longer
+    // than any fixed quiet window.
+    const until = Date.now() + 120000;
+    let last = await read();
+    let changedAt = 0;
+    while (Date.now() < until) {
+      await page.waitForTimeout(500);
+      const now = await read();
+      if (now !== last) { last = now; if (now !== TEXT) changedAt = Date.now(); }
+      if (changedAt && Date.now() - changedAt > 6000 && sent.every((r) => r.done)) break;
+    }
+    const after = await read();
+    console.log(`  ${f.kind} before: ${JSON.stringify(TEXT)}\n  ${f.kind} after:  ${JSON.stringify(after)}`);
+    const name = `S7 ${f.kind}`;
+    if (process.env.UAT_DEBUG) for (const r of sent.slice(mark)) console.log(`  >> ${r.body.slice(-400)}\n  << ${r.reply.slice(0, 1200)}`);
+    check(`${name}: auto-correct wrote something`, changedAt > 0 && after !== TEXT);
+    check(`${name}: every misspelled word is fixed`, !MISSPELT.test(after), (after.match(MISSPELT) ?? []).join(', '));
+    const starts = after.split(/(?<=[.!?])\s+/).filter(Boolean).map((s) => s.trim()[0]);
+    check(`${name}: every sentence starts upper case`, starts.length === 3 && starts.every((c) => c === c.toUpperCase() && c !== c.toLowerCase()), starts.join(''));
+    check(`${name}: the grammar error is left alone`, /they was/i.test(after));
+    let marks = 0;
+    const underUntil = Date.now() + 20000;
+    while (Date.now() < underUntil && !(marks = await underlines())) await page.waitForTimeout(500);
+    check(`${name}: and still underlined`, marks > 0, `${marks} underline(s)`);
+    await page.keyboard.press('Control+End');
+    await page.keyboard.type(' ZZ', { delay: 20 });
+    await page.waitForTimeout(400);
+    const end = (await read()).trim();
+    check(`${name}: text typed afterwards lands at the end`, end.endsWith('ZZ'), JSON.stringify(end.slice(-40)));
+    const leaked = sent.slice(mark).filter((r) => r.body.includes(f.marker)).length;
+    check(`${name}: nothing from the other field was sent`, leaked === 0, `${leaked} of ${sent.length - mark} request(s)`);
+  }
+  await setSettings(settingsWith([]));
+  await page.waitForTimeout(800);
+}
+
+// ---- S8 Translate from the menu: page prose gets a panel, a field gets the text written
+if (want('S8')) {
+  console.log('\nS8 Translate from the menu:');
+  await setSettings(settingsWith([]));
+  await page.waitForTimeout(1500);
+  await page.goto(`${LOCAL}/prose.html`);
+  await page.waitForTimeout(1200);
+  // Playwright cannot click the browser's context menu; this is the message the worker's
+  // click handler sends (invokeInTab), sent from the worker so it takes the same route.
+  const invokeTranslate = (language) =>
+    worker.evaluate(async (lang) => {
+      const tab = (await chrome.tabs.query({ active: true })).find((t) => t.url?.includes('/prose.html'));
+      if (!tab?.id) return 'no tab';
+      await chrome.tabs.sendMessage(tab.id, { type: 'proofkey:invoke', actionId: 'translate', targetLanguage: lang }, { frameId: 0 });
+      return 'sent';
+    }, language);
+  const panel = () => page.evaluate(() => {
+    const r = document.getElementById('proofkey-root')?.shadowRoot?.querySelector('.pk-result');
+    if (!r || r.hidden) return null;
+    return {
+      title: r.querySelector('.pk-result__title')?.textContent?.trim() ?? '',
+      body: r.querySelector('.pk-result__body')?.textContent?.trim() ?? '',
+      copy: r.querySelector('.pk-result__copy')?.textContent?.trim() ?? null,
+    };
+  });
+  const asks = (language) => new RegExp(`into(?:\\s|\\\\n)+${language}`);
+  const chatRequests = (mark) => sent.slice(mark).filter((r) => r.url.endsWith('/chat/completions'));
+
+  // Part A: text on the page, which cannot be written back
+  const source = await page.locator('#p').innerText();
+  await page.evaluate(() => {
+    const range = document.createRange();
+    range.selectNodeContents(document.getElementById('p'));
+    const selection = getSelection();
+    selection.removeAllRanges();
+    selection.addRange(range);
+  });
+  let mark = sent.length;
+  check('S8 the invoke reaches the tab', (await invokeTranslate('French')) === 'sent');
+  let shown = null;
+  for (const until = Date.now() + 90000; Date.now() < until && !(shown = await panel()); ) await page.waitForTimeout(250);
+  console.log(`  panel: ${JSON.stringify(shown)}`);
+  check('S8 the result panel opens, titled for French', shown?.title === 'Translate to French', shown?.title ?? '(no panel)');
+  check('S8 the translation is not empty and differs from the source', !!shown?.body && shown.body !== source.trim(), shown?.body.slice(0, 60));
+  check('S8 the panel has a Copy button', shown?.copy === 'Copy', String(shown?.copy));
+  await page.waitForTimeout(1000);
+  const reqA = chatRequests(mark);
+  check('S8 exactly one request went out', reqA.length === 1, `${reqA.length} request(s)`);
+  check('S8 and it asks for French', reqA.length === 1 && asks('French').test(reqA[0].body));
+  await page.keyboard.press('Escape');
+  await page.waitForTimeout(300);
+  check('S8 Escape closes the panel', (await panel()) === null);
+  check('S8 the paragraph on the page is unchanged', (await page.locator('#p').innerText()) === source);
+
+  // Part B: a field, where the translation is written in place
+  const fieldBefore = await page.locator('#ta').inputValue();
+  await page.click('#ta');
+  await page.keyboard.press('Control+KeyA');
+  mark = sent.length;
+  await invokeTranslate('German');
+  let fieldAfter = fieldBefore;
+  for (const until = Date.now() + 90000; Date.now() < until && fieldAfter === fieldBefore; ) {
+    await page.waitForTimeout(250);
+    fieldAfter = await page.locator('#ta').inputValue();
+  }
+  console.log(`  field: ${JSON.stringify(fieldBefore)} → ${JSON.stringify(fieldAfter)}`);
+  check('S8 the field now holds a translation', fieldAfter !== fieldBefore && fieldAfter.trim() !== '');
+  const reqB = chatRequests(mark);
+  check('S8 the field request asks for German', reqB.length === 1 && asks('German').test(reqB[0].body), `${reqB.length} request(s)`);
+
+  // Part C: the worker remembers the picks (it records them in the run, not in the menu click)
+  const recents = await worker.evaluate(async () => (await chrome.storage.local.get('proofkey:recent-languages'))['proofkey:recent-languages']);
+  check('S8 the picks are remembered, latest first', JSON.stringify(recents) === JSON.stringify(['German', 'French']), JSON.stringify(recents));
 }
 
 const ours = errors.filter((e) => /proofkey|chrome-extension/i.test(e));
