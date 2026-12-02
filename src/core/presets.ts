@@ -513,9 +513,23 @@ export function disableThinkingBody(
 ): Record<string, unknown> | undefined {
   if (connection.thinking !== 'off') return undefined;
   const preset = getPreset(connection.presetId);
-  if (!preset.disableThinking || !preset.baseUrl) return undefined;
-  if (normalizeBaseUrl(preset.baseUrl) !== normalizeBaseUrl(connection.baseUrl)) return undefined;
+  if (!preset.disableThinking || !servesPresetDialect(preset, connection)) return undefined;
   return preset.disableThinking(connection.model.trim());
+}
+
+/**
+ * Whether the connection still talks to the server software its preset was
+ * measured on. The preset's own endpoint does; so does a local preset (Ollama,
+ * LM Studio, vLLM) reached at any address on this computer, because 127.0.0.1,
+ * [::1] or another port is the same program — the real-model UAT's proxy on
+ * 127.0.0.1:11435 got gemma4 thinking ~16 s per check without this
+ * (2026-12-02). A cloud preset repointed here, or a local one on another
+ * machine, may be anything.
+ */
+function servesPresetDialect(preset: Preset, connection: Connection): boolean {
+  if (!preset.baseUrl) return false;
+  if (normalizeBaseUrl(preset.baseUrl) === normalizeBaseUrl(connection.baseUrl)) return true;
+  return isLoopbackUrl(preset.baseUrl) && isLoopbackUrl(connection.baseUrl);
 }
 
 /**
@@ -553,7 +567,7 @@ export function thinkingNote(connection: Connection): string {
   if (!preset.disableThinking || !preset.baseUrl) {
     return 'No measured way to turn thinking off on this provider. If you know its dialect, put it in Extra body fields — but check it first, because a field the endpoint rejects fails every request rather than being ignored.';
   }
-  if (normalizeBaseUrl(preset.baseUrl) !== normalizeBaseUrl(connection.baseUrl)) {
+  if (!servesPresetDialect(preset, connection)) {
     return `Nothing is sent: the base URL no longer matches the ${preset.label} preset, and a switch measured on one endpoint is not safe on another. Pick the provider this endpoint really is.`;
   }
   if (connection.thinking !== 'off') {

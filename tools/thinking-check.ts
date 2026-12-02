@@ -132,6 +132,31 @@ check(
   effort(connectionFor('custom', 'whatever', { baseUrl: 'http://127.0.0.1:8080/v1' })) === undefined,
 );
 
+// A local server keeps its dialect wherever it listens: Ollama typed as
+// 127.0.0.1, [::1] or moved to another port is still Ollama. Found by the
+// real-model UAT (2026-12-02), whose proxy on 127.0.0.1:11435 got gemma4
+// thinking for ~16 s per check. Another machine stays outside the guard.
+check(
+  'Ollama at 127.0.0.1 instead of localhost is still told not to think',
+  effort(connectionFor('ollama', 'gemma4:e4b', { baseUrl: 'http://127.0.0.1:11434/v1' })) === 'none',
+);
+check(
+  'Ollama moved to another loopback port likewise',
+  effort(connectionFor('ollama', 'gemma4:e4b', { baseUrl: 'http://localhost:11435/v1' })) === 'none',
+);
+check(
+  'Ollama at [::1] likewise',
+  effort(connectionFor('ollama', 'gemma4:e4b', { baseUrl: 'http://[::1]:11434/v1' })) === 'none',
+);
+check(
+  'Ollama on another machine is sent nothing',
+  effort(connectionFor('ollama', 'gemma4:e4b', { baseUrl: 'http://10.0.0.5:11434/v1' })) === undefined,
+);
+check(
+  'a cloud preset repointed at this computer is sent nothing',
+  effort(connectionFor('gemini', 'gemini-2.5-flash-lite', { baseUrl: 'http://127.0.0.1:8080/v1' })) === undefined,
+);
+
 console.log('\nLeaving it on:');
 
 check(
@@ -152,6 +177,10 @@ check(
 check(
   'a repointed base URL explains why nothing is sent',
   says(connectionFor('gemini', 'x', { baseUrl: 'https://api.x.ai/v1' }), 'no longer matches'),
+);
+check(
+  'Ollama at 127.0.0.1 names what is sent',
+  says(connectionFor('ollama', 'gemma4:e4b', { baseUrl: 'http://127.0.0.1:11434/v1' }), 'reasoning_effort'),
 );
 check(
   'an unmeasured provider says so rather than implying it works',
