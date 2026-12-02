@@ -148,6 +148,11 @@ const autoCases: [string, string, boolean, boolean?][] = [
   ['cancion,', 'canción,', true],
   ['recieved', 'received', true],
   ['accomodation', 'accommodation', true],
+  // A final letter typed twice is a typo, not an inflection (UAT 2026-12-02:
+  // «wonderfull» was labelled Word form and left underlined by auto-correct).
+  ['wonderfull', 'wonderful', true],
+  ['untill', 'until', true],
+  ['carefull,', 'careful,', true],
   // A pinned variety's spelling (the fourth column: an English variety is pinned).
   ['color', 'colour', true, true],
   ['center', 'centre', true, true],
@@ -173,6 +178,12 @@ const autoCases: [string, string, boolean, boolean?][] = [
   ['alot', 'a lot', false],
   ['their is', 'there is', false],
   ['show', 'shows', false],
+  ['walk', 'walked', false],
+  ['stop', 'stopped', false],
+  ['see', 'seen', false],
+  // Two-letter shorter words stay the user's call even when doubled: of/off, to/too.
+  ['of', 'off', false],
+  ['to', 'too', false],
   // Inflection or variety word sitting before punctuation must stay underlined, not auto-fix.
   ['show.', 'shows.', false],
   ['program.', 'programme.', false],

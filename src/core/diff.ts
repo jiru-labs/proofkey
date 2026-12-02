@@ -274,8 +274,13 @@ export function classifyChange(change: Change, before: string): {
     // One word extending the other is an inflection — "show"/"shows",
     // "walk"/"walked" — which is agreement or tense, not a typo. Checked on the
     // core word so trailing punctuation ("show."/"shows.") does not mask it.
+    // A final letter typed twice — "wonderfull", "untill" — also extends the
+    // word, but no inflection adds just a copy of the last letter, so that one
+    // is a typo.
     if (coreA && coreB && samePunct && (coreA.startsWith(coreB) || coreB.startsWith(coreA))) {
-      return { category: 'Word form', severity: 'grammar' };
+      const [shorter, longer] = coreA.length < coreB.length ? [coreA, coreB] : [coreB, coreA];
+      const doubledLast = longer.length === shorter.length + 1 && longer.at(-1) === shorter.at(-1);
+      if (!doubledLast) return { category: 'Word form', severity: 'grammar' };
     }
 
     return editDistanceWithin(coreA || a, coreB || b, 2)
