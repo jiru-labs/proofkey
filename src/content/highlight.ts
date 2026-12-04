@@ -18,9 +18,18 @@ export type FieldRef =
   | { kind: 'input'; node: HTMLInputElement | HTMLTextAreaElement }
   | { kind: 'contenteditable'; node: HTMLElement };
 
+export interface TextSpan {
+  start: number;
+  end: number;
+}
+
 export interface Highlighter {
   render(suggestions: Suggestion[], flat?: FlatText): void;
   clear(): void;
+  /** Briefly highlights words just written by auto-correct or a shortcut rewrite. */
+  flash(spans: TextSpan[], flat?: FlatText): void;
+  /** Clears any active correction flash immediately (e.g. when the user starts typing). */
+  clearFlash(): void;
   /** Viewport rect of a suggestion, for positioning the card. */
   rectFor(id: string): DOMRect | null;
   /** Individual line-box rects of a suggestion, for accurate hit-testing on wrapped text. */
@@ -33,6 +42,9 @@ const HIGHLIGHT_NAMES = {
   spelling: 'proofkey-spelling',
   style: 'proofkey-style',
 } as const;
+
+const CORRECTED_HIGHLIGHT = 'proofkey-corrected';
+const FLASH_DURATION_MS = 1600;
 
 const supportsHighlightApi =
   typeof CSS !== 'undefined' && 'highlights' in CSS && typeof Highlight !== 'undefined';
@@ -51,9 +63,9 @@ function ensurePageStyle(): void {
   style.id = PAGE_STYLE_ID;
   style.textContent = `
 ::highlight(${HIGHLIGHT_NAMES.grammar}) {
-  text-decoration: underline wavy #d92d20;
+  text-decoration: underline wavy #d97706;
   text-decoration-skip-ink: none;
-  background-color: rgba(217, 45, 32, 0.08);
+  background-color: rgba(217, 119, 6, 0.08);
 }
 ::highlight(${HIGHLIGHT_NAMES.spelling}) {
   text-decoration: underline wavy #d92d20;
@@ -64,6 +76,11 @@ function ensurePageStyle(): void {
   text-decoration: underline wavy #2970ff;
   text-decoration-skip-ink: none;
   background-color: rgba(41, 112, 255, 0.08);
+}
+::highlight(${CORRECTED_HIGHLIGHT}) {
+  background-color: rgba(21, 128, 61, 0.16);
+  text-decoration: underline solid rgba(21, 128, 61, 0.45);
+  text-decoration-skip-ink: none;
 }`.trim();
   (document.head ?? document.documentElement).append(style);
 }
@@ -78,11 +95,20 @@ export function createHighlighter(field: FieldRef, shadow: ShadowRoot): Highligh
 
 function createRangeHighlighter(node: HTMLElement): Highlighter {
   const ranges = new Map<string, Range>();
+  let flashTimer = 0;
 
   function clear(): void {
     ranges.clear();
     if (!supportsHighlightApi) return;
     for (const name of Object.values(HIGHLIGHT_NAMES)) CSS.highlights.delete(name);
+  }
+
+  function clearFlash(): void {
+    if (flashTimer) {
+      clearTimeout(flashTimer);
+      flashTimer = 0;
+    }
+    if (supportsHighlightApi) CSS.highlights.delete(CORRECTED_HIGHLIGHT);
   }
 
   return {
@@ -109,6 +135,24 @@ function createRangeHighlighter(node: HTMLElement): Highlighter {
       }
     },
     clear,
+    flash(spans, precomputedFlat) {
+      clearFlash();
+      if (!supportsHighlightApi || spans.length === 0) return;
+      ensurePageStyle();
+
+      const flat = precomputedFlat ?? flatten(node);
+      const list: Range[] = [];
+      for (const span of spans) {
+        if (span.end <= span.start) continue;
+        const range = rangeFor(flat, span.start, span.end);
+        if (range) list.push(range);
+      }
+      if (list.length === 0) return;
+
+      CSS.highlights.set(CORRECTED_HIGHLIGHT, new Highlight(...list));
+      flashTimer = window.setTimeout(clearFlash, FLASH_DURATION_MS);
+    },
+    clearFlash,
     rectFor(id) {
       const rect = ranges.get(id)?.getBoundingClientRect();
       return rect && rect.width + rect.height > 0 ? rect : null;
@@ -121,7 +165,10 @@ function createRangeHighlighter(node: HTMLElement): Highlighter {
       const fallback = range.getBoundingClientRect();
       return fallback.width + fallback.height > 0 ? [fallback] : [];
     },
-    destroy: clear,
+    destroy() {
+      clearFlash();
+      clear();
+    },
   };
 }
 
@@ -151,6 +198,8 @@ function createOverlayHighlighter(
   shadow.append(overlay);
 
   let current: Suggestion[] = [];
+  let flashes: TextSpan[] = [];
+  let flashTimer = 0;
   let frame = 0;
   let stylesDirty = true;
 
@@ -244,21 +293,58 @@ function createOverlayHighlighter(
     const value = node.value;
     let cursor = 0;
 
-    for (const suggestion of current) {
-      if (suggestion.start < cursor || suggestion.end > value.length) continue;
-      if (value.slice(suggestion.start, suggestion.end) !== suggestion.original) continue;
+    type Segment =
+      | { kind: 'suggestion'; start: number; end: number; suggestion: Suggestion }
+      | { kind: 'fixed'; start: number; end: number };
 
-      content.append(document.createTextNode(value.slice(cursor, suggestion.start)));
-      const mark = document.createElement('span');
-      mark.className = `pk-u pk-u--${suggestion.severity}`;
-      mark.dataset['pkId'] = suggestion.id;
-      mark.textContent = suggestion.original;
-      content.append(mark);
-      cursor = suggestion.end;
+    const segments: Segment[] = current.map((suggestion) => ({
+      kind: 'suggestion',
+      start: suggestion.start,
+      end: suggestion.end,
+      suggestion,
+    }));
+
+    for (const span of flashes) {
+      if (span.end <= span.start || span.end > value.length) continue;
+      if (current.some((s) => span.start < s.end && span.end > s.start)) continue;
+      segments.push({ kind: 'fixed', start: span.start, end: span.end });
+    }
+    segments.sort((a, b) => a.start - b.start);
+
+    for (const segment of segments) {
+      if (segment.start < cursor || segment.end > value.length) continue;
+      if (segment.kind === 'suggestion') {
+        if (value.slice(segment.start, segment.end) !== segment.suggestion.original) continue;
+        content.append(document.createTextNode(value.slice(cursor, segment.start)));
+        const mark = document.createElement('span');
+        mark.className = `pk-u pk-u--${segment.suggestion.severity}`;
+        mark.dataset['pkId'] = segment.suggestion.id;
+        mark.textContent = segment.suggestion.original;
+        content.append(mark);
+        cursor = segment.end;
+      } else {
+        content.append(document.createTextNode(value.slice(cursor, segment.start)));
+        const mark = document.createElement('span');
+        mark.className = 'pk-fixed';
+        mark.textContent = value.slice(segment.start, segment.end);
+        content.append(mark);
+        cursor = segment.end;
+      }
     }
 
     content.append(document.createTextNode(value.slice(cursor)));
     schedule(true);
+  };
+
+  const clearFlash = () => {
+    if (flashTimer) {
+      clearTimeout(flashTimer);
+      flashTimer = 0;
+    }
+    if (flashes.length > 0) {
+      flashes = [];
+      paint();
+    }
   };
 
   const onScroll = () => schedule(false);
@@ -277,8 +363,21 @@ function createOverlayHighlighter(
     },
     clear() {
       current = [];
-      content.replaceChildren();
+      if (flashes.length > 0) paint();
+      else content.replaceChildren();
     },
+    flash(spans) {
+      if (flashTimer) {
+        clearTimeout(flashTimer);
+        flashTimer = 0;
+      }
+      flashes = spans.filter((s) => s.end > s.start).sort((a, b) => a.start - b.start);
+      paint();
+      if (flashes.length > 0) {
+        flashTimer = window.setTimeout(clearFlash, FLASH_DURATION_MS);
+      }
+    },
+    clearFlash,
     rectFor(id) {
       const mark = content.querySelector<HTMLElement>(`[data-pk-id="${CSS.escape(id)}"]`);
       const rect = mark?.getBoundingClientRect();
@@ -293,6 +392,7 @@ function createOverlayHighlighter(
       return fallback.width + fallback.height > 0 ? [fallback] : [];
     },
     destroy() {
+      if (flashTimer) clearTimeout(flashTimer);
       observer.disconnect();
       node.removeEventListener('scroll', onScroll);
       window.removeEventListener('scroll', onScroll, { capture: true });

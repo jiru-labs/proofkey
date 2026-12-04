@@ -16,7 +16,7 @@ import { buildHeaders, buildUrl, getJson, postJson, ProviderError } from '../src
 import { complete as responsesComplete } from '../src/core/providers/responses.ts';
 import { sessionHeaders } from '../src/core/providers/session.ts';
 import { parseStringRecord } from '../src/options/dom.ts';
-import { segment, sentenceAt, sentenceKey } from '../src/core/sentences.ts';
+import { isSentenceComplete, segment, sentenceAt, sentenceKey } from '../src/core/sentences.ts';
 import {
   connectionChain,
   connectionFromPreset,
@@ -102,6 +102,35 @@ console.log('\nsentences: boundary after a period does not depend on the next ca
   }
   check('sentenceKey of a piece is stable whether or not the next word is capitalised',
     sentenceKey(segment(lower)[0]!.text) === sentenceKey(segment(upper)[0]!.text));
+}
+
+console.log('\nsentences: complete sentence detection:');
+{
+  for (const done of [
+    'I went to the store.',
+    'Really?',
+    'Look out!',
+    'She said "hello."',
+    'Wait for me.  ',
+    '这是第一句。',
+    '¿Qué tal?',
+    'Finished (finally)!',
+  ]) {
+    check(`complete: ${JSON.stringify(done)}`, isSentenceComplete(done));
+  }
+  for (const incomplete of [
+    'I went to the store',
+    'Ask Dr.',
+    'See e.g.',
+    'By J.',
+    'Wait...',
+    'Wait…',
+    'Version 3.',
+    '',
+    '   ',
+  ]) {
+    check(`incomplete: ${JSON.stringify(incomplete)}`, !isSentenceComplete(incomplete));
+  }
 }
 
 console.log('\nbrowser:');

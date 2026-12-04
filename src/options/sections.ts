@@ -1,4 +1,5 @@
 import { exportBackup, parseBackup } from '../core/backup';
+import { settleDelayMs } from '../core/localServers';
 import { reportFormUrl } from '../core/news';
 import { getPreset } from '../core/presets';
 import { BUILT_IN_ACTIONS, DEFAULT_ACTION_ID, VARIETIES } from '../core/prompts';
@@ -429,6 +430,39 @@ function setActionPrompt(id: string, isBuiltIn: boolean, systemPrompt: string): 
 export function renderLiveCheck(): HTMLElement {
   const { liveCheck } = store.settings;
 
+  const liveConn = () =>
+    (liveCheck.connectionId
+      ? store.settings.connections.find((c) => c.id === liveCheck.connectionId)
+      : undefined) ??
+    store.settings.connections.find((c) => c.id === store.settings.activeConnectionId) ??
+    store.settings.connections[0];
+
+  const formatSeconds = (ms: number): string => {
+    const s = ms / 1000;
+    return `${Number.isInteger(s) ? s.toFixed(0) : s.toFixed(1)} s`;
+  };
+
+  const timingSummary = (): string => {
+    const pause = liveCheck.debounceMs;
+    const settle = settleDelayMs(pause, liveConn());
+    if (settle === 0) {
+      return `Checks finished sentences and pauses after ${formatSeconds(pause)} (local server: no extra settle wait).`;
+    }
+    return `Finished sentences check after ${formatSeconds(pause)}; an unfinished sentence under the cursor waits ${formatSeconds(pause + settle)} total so typing bursts do not spend extra requests.`;
+  };
+
+  const timingHint = el('p', { class: 'field__hint', text: timingSummary() });
+
+  const paceButtons: { ms: number; node: HTMLButtonElement }[] = [];
+  const syncPaceUI = (): void => {
+    timingHint.textContent = timingSummary();
+    for (const item of paceButtons) {
+      const active = liveCheck.debounceMs === item.ms;
+      item.node.classList.toggle('pace__btn--active', active);
+      item.node.setAttribute('aria-pressed', String(active));
+    }
+  };
+
   const debounceErr = el('p', { class: 'field__hint field__hint--error', attrs: { role: 'alert' } });
   debounceErr.hidden = true;
   const debounceInput = input(String(liveCheck.debounceMs), {
@@ -443,10 +477,46 @@ export function renderLiveCheck(): HTMLElement {
         node.setAttribute('aria-invalid', String(!valid));
         debounceErr.hidden = valid;
         debounceErr.textContent = valid ? '' : 'Enter at least 200 ms.';
-        if (valid) liveCheck.debounceMs = Math.round(value);
+        if (valid) {
+          liveCheck.debounceMs = Math.round(value);
+          syncPaceUI();
+        }
       },
     },
   });
+
+  const paceRow = el(
+    'div',
+    { class: 'pace' },
+    el('span', { class: 'pace__label', text: 'Pace' }),
+    ...(
+      [
+        ['Fast', 600],
+        ['Balanced', 1000],
+        ['Relaxed', 1600],
+      ] as const
+    ).map(([label, ms]) => {
+      const btn = el('button', {
+        type: 'button',
+        class: `pace__btn${liveCheck.debounceMs === ms ? ' pace__btn--active' : ''}`,
+        text: `${label} · ${formatSeconds(ms)}`,
+        attrs: { 'aria-pressed': String(liveCheck.debounceMs === ms) },
+        on: {
+          click: () => {
+            liveCheck.debounceMs = ms;
+            debounceInput.value = String(ms);
+            debounceInput.classList.remove('input--invalid');
+            debounceInput.setAttribute('aria-invalid', 'false');
+            debounceErr.hidden = true;
+            debounceErr.textContent = '';
+            syncPaceUI();
+          },
+        },
+      });
+      paceButtons.push({ ms, node: btn });
+      return btn;
+    }),
+  );
 
   const minCharsErr = el('p', { class: 'field__hint field__hint--error', attrs: { role: 'alert' } });
   minCharsErr.hidden = true;
@@ -506,6 +576,7 @@ export function renderLiveCheck(): HTMLElement {
               const value = (e.target as HTMLSelectElement).value;
               if (value) liveCheck.connectionId = value;
               else delete liveCheck.connectionId;
+              syncPaceUI();
             },
           },
         },
@@ -555,12 +626,14 @@ export function renderLiveCheck(): HTMLElement {
         on: { toggle: (e: Event) => (store.liveTimingOpen = (e.target as HTMLDetailsElement).open) },
       },
       el('summary', { text: 'Timing — when a check starts' }),
+      paceRow,
       el(
         'div',
         { class: 'row row--wrap' },
         el('div', { class: 'field' }, field('Wait after typing (milliseconds)', debounceInput), debounceErr),
         el('div', { class: 'field' }, field('Skip text shorter than (characters)', minCharsInput), minCharsErr),
       ),
+      timingHint,
     ),
   );
 }

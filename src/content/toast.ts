@@ -81,9 +81,29 @@ export function toast(root: ShadowRoot, options: ToastOptions): () => void {
   current = entry;
 
   if (!options.sticky) {
+    let progressBar: HTMLSpanElement | null = null;
+    if (options.action) {
+      progressBar = document.createElement('span');
+      progressBar.className = 'pk-toast__progress';
+      progressBar.setAttribute('aria-hidden', 'true');
+      node.append(progressBar);
+    }
+
+    const startProgress = (ms: number): void => {
+      if (!progressBar) return;
+      // Replacing the bar restarts the CSS keyframe cleanly without forcing a sync layout flush.
+      const fresh = document.createElement('span');
+      fresh.className = 'pk-toast__progress pk-toast__progress--run';
+      fresh.setAttribute('aria-hidden', 'true');
+      fresh.style.setProperty('--pk-toast-ms', `${ms}ms`);
+      progressBar.replaceWith(fresh);
+      progressBar = fresh;
+    };
+
     const schedule = (ms: number): void => {
       clearTimeout(entry.timer);
       entry.timer = window.setTimeout(dismissCurrent, ms);
+      startProgress(ms);
     };
     // Held while the pointer rests on it or focus is inside it, so a message can
     // be finished and its button reached, whatever its length.
@@ -92,9 +112,13 @@ export function toast(root: ShadowRoot, options: ToastOptions): () => void {
     const hold = (): void => {
       clearTimeout(entry.timer);
       entry.timer = undefined;
+      node.classList.add('pk-toast--held');
     };
     const release = (): void => {
-      if (!hovered && !focused && current === entry) schedule(AFTER_HOLD_MS);
+      if (!hovered && !focused && current === entry) {
+        node.classList.remove('pk-toast--held');
+        schedule(AFTER_HOLD_MS);
+      }
     };
     node.addEventListener('pointerenter', () => {
       hovered = true;

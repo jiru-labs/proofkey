@@ -82,7 +82,22 @@ function endsSentence(value: string, dot: number): boolean {
   if (word.includes('.')) return false;
   const core = word.replace(/^[^\p{L}\p{N}]+/u, '');
   if ([...core.replace(/[^\p{L}\p{N}]/gu, '')].length < 2) return false;
+  if (begin === 0 && /^\d+$/.test(core)) return false;
   return !ABBREVIATIONS.has(core.toLowerCase());
+}
+
+/**
+ * Whether `text` ends with terminal sentence punctuation, so a writer who
+ * finished a sentence and paused does not have to wait for the longer settle
+ * pass reserved for half-typed sentences.
+ */
+export function isSentenceComplete(text: string): boolean {
+  const trimmed = text.trimEnd().replace(/["'”’»)\]}」』】》]+$/u, '');
+  if (!trimmed) return false;
+  const last = trimmed[trimmed.length - 1]!;
+  if (last === '!' || last === '?' || last === '。' || last === '！' || last === '？') return true;
+  if (last === '.') return endsSentence(trimmed, trimmed.length - 1);
+  return false;
 }
 
 /** Only reached on engines without `Intl.Segmenter`; deliberately conservative. */

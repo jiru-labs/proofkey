@@ -7,8 +7,14 @@ export interface CardHandlers {
   addToDictionary(suggestion: Suggestion): void;
 }
 
+export interface CardNav {
+  index: number;
+  total: number;
+  step(delta: -1 | 1): void;
+}
+
 export interface SuggestionCard {
-  show(suggestion: Suggestion, anchor: DOMRect): void;
+  show(suggestion: Suggestion, anchor: DOMRect, nav?: CardNav): void;
   /**
    * Re-anchors an open card without redrawing it. Editing an earlier sentence
    * shifts the word this one points at; re-rendering would work too, but it
@@ -65,7 +71,7 @@ export function createCard(shadow: ShadowRoot, handlers: CardHandlers): Suggesti
     }
   }
 
-  function show(suggestion: Suggestion, anchor: DOMRect): void {
+  function show(suggestion: Suggestion, anchor: DOMRect, nav?: CardNav): void {
     open = suggestion;
     root.replaceChildren();
     root.hidden = false;
@@ -77,13 +83,46 @@ export function createCard(shadow: ShadowRoot, handlers: CardHandlers): Suggesti
     category.textContent = suggestion.category;
     header.append(category);
 
+    const headerRight = document.createElement('div');
+    headerRight.className = 'pk-card__header-right';
+
+    if (nav && nav.total > 1) {
+      const navBox = document.createElement('div');
+      navBox.className = 'pk-card__nav';
+
+      const prev = document.createElement('button');
+      prev.className = 'pk-card__nav-btn pk-card__nav--prev';
+      prev.type = 'button';
+      prev.textContent = '‹';
+      prev.title = 'Previous suggestion';
+      prev.setAttribute('aria-label', 'Previous suggestion');
+      prev.addEventListener('click', () => nav.step(-1));
+
+      const pager = document.createElement('span');
+      pager.className = 'pk-card__pager';
+      pager.textContent = `${nav.index + 1} / ${nav.total}`;
+
+      const next = document.createElement('button');
+      next.className = 'pk-card__nav-btn pk-card__nav--next';
+      next.type = 'button';
+      next.textContent = '›';
+      next.title = 'Next suggestion';
+      next.setAttribute('aria-label', 'Next suggestion');
+      next.addEventListener('click', () => nav.step(1));
+
+      navBox.append(prev, pager, next);
+      headerRight.append(navBox);
+    }
+
     const close = document.createElement('button');
     close.className = 'pk-card__close';
     close.type = 'button';
     close.textContent = '×';
+    close.title = 'Close (Esc)';
     close.setAttribute('aria-label', 'Close');
     close.addEventListener('click', hide);
-    header.append(close);
+    headerRight.append(close);
+    header.append(headerRight);
     root.append(header);
 
     const change = document.createElement('div');
@@ -110,11 +149,14 @@ export function createCard(shadow: ShadowRoot, handlers: CardHandlers): Suggesti
     const actions = document.createElement('div');
     actions.className = 'pk-card__actions';
 
+    const applyBtn = makeButton('Apply', 'primary', () => {
+      handlers.apply(suggestion);
+      hide();
+    });
+    applyBtn.title = 'Apply (Ctrl+Enter)';
+
     actions.append(
-      makeButton('Apply', 'primary', () => {
-        handlers.apply(suggestion);
-        hide();
-      }),
+      applyBtn,
       makeButton('Explain', 'ghost', async (button) => {
         button.disabled = true;
         button.textContent = 'Thinking…';

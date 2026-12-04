@@ -2109,6 +2109,229 @@ async function run() {
       !gone.shown && gone.clip === REPLY && gone.toasts.some((t) => /Copied/.test(t)), JSON.stringify(gone));
   }
 
+  // UX & coordination checks for auto-correction, pause timings, suggestion
+  // interaction, and full-text shortcut execution.
+  if (!only || only === 'ux') {
+    console.log('\nux — finished sentence checks on the first pause (no settle wait):');
+    {
+      await page.goto(`${BASE}?field=chat`, { waitUntil: 'load' });
+      await page.waitForSelector('#pk-harness-ready', { timeout: 5000 }).catch(() => {});
+      await page.evaluate(() => {
+        window.__pkState = { ...window.__pkState, debounceMs: 120, settleMs: 2500 };
+        window.__pkFireStorageChange();
+        window.__pkChecked.length = 0;
+        const field = document.getElementById('chat');
+        field.focus();
+        field.value = 'I went to teh meating.';
+        field.setSelectionRange(field.value.length, field.value.length);
+        field.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText' }));
+      });
+      // Well past debounceMs (120ms) and well before settleMs (2500ms).
+      await page.waitForTimeout(450);
+      const checked = await page.evaluate(() => [...window.__pkChecked]);
+      check(
+        'a sentence ending with a period checks on the ordinary pause, not settle',
+        checked.includes('I went to teh meating.'),
+        JSON.stringify(checked),
+      );
+    }
+
+    console.log('\nux — auto-correct stands down while a suggestion card is open:');
+    {
+      await page.goto(`${BASE}?field=plain`, { waitUntil: 'load' });
+      await page.waitForSelector('#pk-harness-ready', { timeout: 5000 }).catch(() => {});
+      await page.waitForTimeout(600);
+      // Open a suggestion card on sentence 1 (which stays cached), then turn
+      // autoCorrect on and add an unchecked sentence with a typo after it.
+      // When that new sentence is checked while the card is still open,
+      // auto-correct must stand down instead of rewriting behind the card.
+      const before = await page.evaluate(probe, ['plain', MIRRORED]);
+      const rect = before.marks[0]?.rect;
+      check('suggestion underline present to open card', !!rect);
+      if (rect) {
+        await page.mouse.click(rect.x + rect.w / 2, rect.y + rect.h / 2);
+        await page.waitForTimeout(200);
+        await page.evaluate(() => {
+          window.__pkState = { ...window.__pkState, autoCorrect: true };
+          window.__pkFireStorageChange();
+          const field = document.getElementById('plain');
+          field.focus();
+          field.value = `${field.value} The meating is on thursday.`;
+          field.setSelectionRange(field.value.length, field.value.length);
+          field.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText' }));
+        });
+        const expected = await page.inputValue('#plain');
+        await page.waitForTimeout(900);
+        const afterVal = await page.inputValue('#plain');
+        const stillOpen = await page.evaluate(cardProbe);
+        check(
+          'open suggestion card prevents auto-correct from rewriting underneath it',
+          afterVal === expected && stillOpen !== null,
+          `changed=${afterVal !== expected}, cardOpen=${stillOpen !== null}`,
+        );
+      }
+    }
+
+    console.log('\nux — suggestion card navigation and waiting badge click:');
+    {
+      await page.goto(`${BASE}?field=plain`, { waitUntil: 'load' });
+      await page.waitForSelector('#pk-harness-ready', { timeout: 5000 }).catch(() => {});
+      await page.waitForTimeout(600);
+      const before = await page.evaluate(probe, ['plain', MIRRORED]);
+      const rect = before.marks[0]?.rect;
+      if (rect) {
+        await page.mouse.click(rect.x + rect.w / 2, rect.y + rect.h / 2);
+        await page.waitForTimeout(200);
+        const firstCard = await page.evaluate(() => {
+          const shadow = document.getElementById('proofkey-root')?.shadowRoot;
+          return {
+            before: shadow?.querySelector('.pk-card__before')?.textContent,
+            pager: shadow?.querySelector('.pk-card__pager')?.textContent ?? null,
+            hasNext: !!shadow?.querySelector('.pk-card__nav--next'),
+          };
+        });
+        check(
+          'card shows suggestion position when multiple suggestions exist',
+          !!firstCard.pager && firstCard.pager.includes('1 / ') && firstCard.hasNext,
+          JSON.stringify(firstCard),
+        );
+        await page.evaluate(() => {
+          document.getElementById('proofkey-root')?.shadowRoot?.querySelector('.pk-card__nav--next')?.click();
+        });
+        await page.waitForTimeout(150);
+        const secondCard = await page.evaluate(() => {
+          const shadow = document.getElementById('proofkey-root')?.shadowRoot;
+          return {
+            before: shadow?.querySelector('.pk-card__before')?.textContent,
+            pager: shadow?.querySelector('.pk-card__pager')?.textContent ?? null,
+          };
+        });
+        check(
+          'clicking next steps to the second suggestion without hunting for underlines',
+          secondCard.before !== firstCard.before && !!secondCard.pager?.includes('2 / '),
+          JSON.stringify(secondCard),
+        );
+      }
+
+      // Clicking a "waiting" badge runs the settle check immediately instead of waiting out settleMs.
+      await page.goto(`${BASE}?field=chat`, { waitUntil: 'load' });
+      await page.waitForSelector('#pk-harness-ready', { timeout: 5000 }).catch(() => {});
+      await page.evaluate(() => {
+        window.__pkState = { ...window.__pkState, debounceMs: 100, settleMs: 5000 };
+        window.__pkFireStorageChange();
+        window.__pkChecked.length = 0;
+        const field = document.getElementById('chat');
+        field.focus();
+        field.value = 'we need to check teh meating soon';
+        field.setSelectionRange(field.value.length, field.value.length);
+        field.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText' }));
+      });
+      await page.waitForTimeout(300);
+      const waitingBadge = await page.evaluate(() =>
+        document.getElementById('proofkey-root')?.shadowRoot?.querySelector('.pk-badge')?.className ?? '',
+      );
+      check('unterminated sentence sits on waiting badge before settle', waitingBadge.includes('pk-badge--waiting'), waitingBadge);
+      await page.evaluate(() => {
+        document.getElementById('proofkey-root')?.shadowRoot?.querySelector('.pk-badge')?.click();
+      });
+      await page.waitForTimeout(300);
+      const afterClick = await page.evaluate(probe, ['chat', MIRRORED]);
+      check('clicking the waiting badge checks immediately', afterClick.marks.length > 0, `${afterClick.marks.length} mark(s)`);
+    }
+
+    console.log('\nux — shortcut (Ctrl+Shift+K) coordinates with live + auto-correct:');
+    {
+      await page.goto(`${BASE}?field=chat&auto`, { waitUntil: 'load' });
+      await page.waitForSelector('#pk-harness-ready', { timeout: 5000 }).catch(() => {});
+      await page.waitForTimeout(600);
+
+      // Paste new text with typos, then IMMEDIATELY invoke the full-text shortcut
+      // with a slow run reply so live auto-correct would otherwise race and modify
+      // the field mid-flight, causing invoke() to fail with "The text changed".
+      await page.evaluate(() => {
+        window.__pkSent.length = 0;
+        window.__pkChecked.length = 0;
+        window.__pkRunBefore = () => new Promise((resolve) => setTimeout(resolve, 650));
+        const field = document.getElementById('chat');
+        field.focus();
+        field.value = 'The meating is on thursday. Also we should of finished the projet.';
+        field.setSelectionRange(field.value.length, field.value.length);
+        field.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertFromPaste' }));
+        window.__pkInvoke('fix-grammar');
+      });
+      await page.waitForTimeout(1200);
+
+      const res = await page.evaluate(() => {
+        const shadow = document.getElementById('proofkey-root')?.shadowRoot;
+        const badge = shadow?.querySelector('.pk-badge');
+        const toasts = [...(shadow?.querySelectorAll('.pk-toast') ?? [])].map((t) => t.textContent);
+        const fixedMarks = [...(shadow?.querySelectorAll('.pk-fixed') ?? [])].map((m) => m.textContent);
+        const checks = window.__pkSent.filter((t) => t === 'proofkey:check').length;
+        window.__pkRunBefore = null;
+        return {
+          value: document.getElementById('chat').value,
+          badgeText: badge?.textContent ?? null,
+          badgeClass: badge?.className ?? '',
+          toasts,
+          fixedMarks,
+          checks,
+        };
+      });
+      check(
+        'shortcut succeeds without live auto-correct racing and aborting it',
+        res.value === 'The meeting is on Thursday. Also we should have finished the project.' &&
+          res.toasts.some((t) => /Applied/.test(t)),
+        JSON.stringify({ value: res.value, toasts: res.toasts }),
+      );
+      check(
+        'no redundant live check was sent during or right after fix-grammar shortcut',
+        res.checks === 0,
+        `${res.checks} live check(s)`,
+      );
+      check(
+        'badge settles cleanly on ✓ right after the shortcut rewrite',
+        res.badgeText === '✓' && res.badgeClass.includes('pk-badge--clean'),
+        JSON.stringify({ badgeText: res.badgeText, badgeClass: res.badgeClass }),
+      );
+      check(
+        'corrected words receive a transient in-place highlight flash',
+        res.fixedMarks.length > 0,
+        JSON.stringify(res.fixedMarks),
+      );
+    }
+
+    console.log('\nux — auto-correct does not re-check its own edits and flashes fixed words:');
+    {
+      await page.goto(`${BASE}?field=chat&auto`, { waitUntil: 'load' });
+      await page.waitForSelector('#pk-harness-ready', { timeout: 5000 }).catch(() => {});
+      await page.waitForTimeout(500);
+      await page.evaluate(() => {
+        window.__pkSent.length = 0;
+        const field = document.getElementById('chat');
+        field.focus();
+        field.value = 'The meating is on thursday.';
+        field.setSelectionRange(field.value.length, field.value.length);
+        field.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertFromPaste' }));
+      });
+      await page.waitForTimeout(900);
+      const after = await page.evaluate(() => {
+        const shadow = document.getElementById('proofkey-root')?.shadowRoot;
+        return {
+          value: document.getElementById('chat').value,
+          checks: window.__pkSent.filter((t) => t === 'proofkey:check').length,
+          toast: shadow?.querySelector('.pk-toast__text')?.textContent ?? '',
+          fixedMarks: [...(shadow?.querySelectorAll('.pk-fixed') ?? [])].map((m) => m.textContent),
+        };
+      });
+      check('auto-correct fixed both words', after.value === 'The meeting is on Thursday.', JSON.stringify(after.value));
+      check('only one check request was needed (own writes did not re-trigger checking)', after.checks === 1, `${after.checks} check(s)`);
+      check('toast previews what changed in reading order',
+        after.toast.startsWith('Corrected 2 words') && after.toast.includes('meating') && after.toast.includes('Thursday'),
+        JSON.stringify(after.toast));
+      check('fixed words flash gently in place', after.fixedMarks.length === 2, JSON.stringify(after.fixedMarks));
+    }
+  }
+
 
   check('no uncaught page exceptions', pageErrors.length === 0, pageErrors.join('; ') || 'clean');
 

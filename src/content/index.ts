@@ -8,7 +8,7 @@ import {
 } from '../core/messages';
 import { createFrameWatcher } from './frames';
 import { createShortcuts } from './keys';
-import { createLive, type LiveController } from './live';
+import { createLive, type ExternalEditOutcome, type LiveController } from './live';
 import { noteApplied } from './review';
 import { createResultPanel, type ResultPanel } from './result';
 import { applyToTarget, deepActiveElement, readTarget, targetIsCurrent, type EditTarget } from './target';
@@ -275,6 +275,12 @@ async function invoke(actionId: string, targetLanguage?: string): Promise<void> 
   // A new action supersedes the last answer; it would otherwise stay up beside
   // text that is no longer the selection.
   resultPanel?.hide();
+  // Suspend live checking and auto-correction on this field while the shortcut
+  // runs, so a pause check never races, double-bills, or edits text out from
+  // under the rewrite before it lands.
+  const writableNode = target.kind === 'readonly' ? null : target.node;
+  let editOutcome: ExternalEditOutcome | undefined;
+  if (writableNode) live?.beginExternalEdit(writableNode);
   const dismiss = toast(ui(), { kind: 'busy', text: 'Working…', sticky: true });
 
   try {
@@ -372,6 +378,15 @@ async function invoke(actionId: string, targetLanguage?: string): Promise<void> 
       return;
     }
 
+    editOutcome = {
+      applied: true,
+      actionId,
+      start: target.start,
+      end: target.end,
+      original: target.text,
+      replacement: result.value.text,
+    };
+
     const fallback = result.value.fallbackErrors[0];
     // Counted either way; asked only over a clean result, never over news that
     // a connection failed or had its model moved.
@@ -387,6 +402,7 @@ async function invoke(actionId: string, targetLanguage?: string): Promise<void> 
     dismiss();
     showFailure(error instanceof Error ? error.message : String(error));
   } finally {
+    if (writableNode) live?.endExternalEdit(writableNode, editOutcome);
     running = false;
   }
 }

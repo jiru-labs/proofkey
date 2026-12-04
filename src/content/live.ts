@@ -1,9 +1,9 @@
 import { autoFixable, capitaliseStart, classifyChange, diffWords, type Change } from '../core/diff';
 import { askWorker, type CheckResult, type ContentState } from '../core/messages';
-import { segment, sentenceAt, sentenceKey } from '../core/sentences';
+import { isSentenceComplete, segment, sentenceAt, sentenceKey, type Sentence } from '../core/sentences';
 import type { Suggestion } from '../core/types';
-import { createCard, type SuggestionCard } from './card';
-import { createHighlighter, type FieldRef, type Highlighter } from './highlight';
+import { createCard, type CardNav, type SuggestionCard } from './card';
+import { createHighlighter, type FieldRef, type Highlighter, type TextSpan } from './highlight';
 import { offerNews } from './news';
 import { noteApplied } from './review';
 import { toast } from './toast';
@@ -53,6 +53,9 @@ const UNDO_NOTICE_MS = 8000;
  */
 const MAX_AUTO_FOLLOW_UPS = 3;
 
+/** Short delay before a boundary-shift follow-up pass when the user is already paused. */
+const AUTO_FOLLOW_UP_MS = 250;
+
 /** How often, at most, typing tells the worker to keep the model ready. */
 const WARM_EVERY_MS = 60_000;
 
@@ -76,8 +79,12 @@ interface Session {
   lastText: string;
   /** When the user last typed, pasted or composed in the field. Our own writes do not count. */
   lastUserAt: number;
-  /** True while automatic correction is writing, so its own `input` events are not read as typing. */
+  /** When the current quiet period began (last user edit or attach), for accurate settle waits. */
+  quietSince: number;
+  /** True while automatic correction (or its Undo) is writing, so its own `input` events are not read as typing. */
   autoRunning: boolean;
+  /** True while a shortcut or menu action is running on this field, suspending live checks and auto-correct. */
+  externalRunning: boolean;
   /** Follow-up passes automatic correction has started since the user last typed. */
   autoFollowUps: number;
   /** True during an active IME/dead-key composition; checking and auto-correct stand down. */
@@ -100,11 +107,22 @@ interface Session {
   rejected: Set<string>;
 }
 
+export interface ExternalEditOutcome {
+  applied: boolean;
+  actionId: string;
+  start: number;
+  end: number;
+  original: string;
+  replacement: string;
+}
+
 export interface LiveController {
   isEnabled(): boolean;
   setEnabled(enabled: boolean): void;
   setAutoCorrect(enabled: boolean, englishVarietyPinned: boolean): void;
   updateState(next: ContentState): void;
+  beginExternalEdit(node: Element): void;
+  endExternalEdit(node: Element, outcome?: ExternalEditOutcome): void;
   destroy(): void;
 }
 
@@ -223,7 +241,9 @@ export function createLive(shadow: ShadowRoot, initialState: ContentState): Live
     if (!session) return;
     session.composing = true;
     session.lastUserAt = performance.now();
+    session.quietSince = session.lastUserAt;
     session.autoFollowUps = 0;
+    session.highlighter.clearFlash();
     clearTimeout(session.timer);
     clearTimeout(session.settleTimer);
   };
@@ -232,6 +252,7 @@ export function createLive(shadow: ShadowRoot, initialState: ContentState): Live
     if (!session) return;
     session.composing = false;
     session.lastUserAt = performance.now();
+    session.quietSince = session.lastUserAt;
     session.autoFollowUps = 0;
     session.lastText = fieldText(session.field);
     if (session.inFlight) session.dirtyWhileChecking = true;
@@ -240,6 +261,7 @@ export function createLive(shadow: ShadowRoot, initialState: ContentState): Live
 
   function attach(field: FieldRef): void {
     detach();
+    const now = performance.now();
     const active: Session = {
       field,
       highlighter: createHighlighter(field, shadow),
@@ -250,11 +272,13 @@ export function createLive(shadow: ShadowRoot, initialState: ContentState): Live
       settleTimer: 0,
       inFlight: false,
       dirtyWhileChecking: false,
-      warmedAt: performance.now(),
+      warmedAt: now,
       observer: null,
       lastText: fieldText(field),
       lastUserAt: 0,
+      quietSince: now,
       autoRunning: false,
+      externalRunning: false,
       autoFollowUps: 0,
       composing: false,
       badgeKind: null,
@@ -288,15 +312,17 @@ export function createLive(shadow: ShadowRoot, initialState: ContentState): Live
     // check anything.
     if (field.kind === 'contenteditable') {
       const observer = new MutationObserver(() => {
-        if (session !== active || active.autoRunning || active.composing) return;
+        if (session !== active || active.autoRunning || active.externalRunning || active.composing) return;
         if (!active.field.node.isConnected) {
           detach();
           return;
         }
         const { text, flat } = readField(active.field);
         if (text === active.lastText) return;
+        active.highlighter.clearFlash();
         active.lastText = text;
         active.lastUserAt = performance.now();
+        active.quietSince = active.lastUserAt;
         active.autoFollowUps = 0;
         if (active.inFlight) active.dirtyWhileChecking = true;
         noteTakenBack(active, text, caretOffset(active.field, flat));
@@ -341,18 +367,28 @@ export function createLive(shadow: ShadowRoot, initialState: ContentState): Live
   };
 
   const onUserEdit = () => {
-    if (!session) return;
+    if (!session || session.externalRunning) return;
     session.lastUserAt = performance.now();
+    session.quietSince = session.lastUserAt;
     session.autoFollowUps = 0;
   };
 
   const onInput = (event: Event) => {
     if (!session) return;
     if ((event as InputEvent).isComposing || session.composing) return;
-    if (!session.autoRunning) {
-      session.lastUserAt = performance.now();
-      session.autoFollowUps = 0;
+    // ProofKey's own writes (auto-correct, its Undo, or a shortcut rewrite)
+    // emit `input` too. Keep the observer baseline current, but never treat
+    // them as user typing — otherwise each fix sets `dirtyWhileChecking` and
+    // schedules a pointless follow-up check pass right after it landed.
+    if (session.autoRunning || session.externalRunning) {
+      session.lastText = fieldText(session.field);
+      return;
     }
+    session.highlighter.clearFlash();
+    const now = performance.now();
+    session.lastUserAt = now;
+    session.quietSince = now;
+    session.autoFollowUps = 0;
     // Keeps the observer's baseline current, so an edit that fires `input` is
     // not then re-reported as a mutation the observer has never seen.
     const { text, flat } = readField(session.field);
@@ -361,7 +397,6 @@ export function createLive(shadow: ShadowRoot, initialState: ContentState): Live
     if (session.inFlight) session.dirtyWhileChecking = true;
     // Typing keeps the in-browser model loaded: it is unloaded after a quiet
     // spell, and loading it again stalls the page while it happens.
-    const now = performance.now();
     if (now - session.warmedAt > WARM_EVERY_MS) {
       session.warmedAt = now;
       void askWorker({ type: 'proofkey:warm' }).catch(() => undefined);
@@ -369,13 +404,13 @@ export function createLive(shadow: ShadowRoot, initialState: ContentState): Live
     schedule();
   };
 
-  function schedule(): void {
-    if (!session || session.composing) return;
+  function schedule(delayMs = state.debounceMs): void {
+    if (!session || session.composing || session.externalRunning) return;
     clearTimeout(session.timer);
     // Any keystroke also cancels a pending settle: the sentence just changed,
     // so the pause it was waiting for did not happen.
     clearTimeout(session.settleTimer);
-    session.timer = window.setTimeout(() => void check(false), state.debounceMs);
+    session.timer = window.setTimeout(() => void check(false), delayMs);
   }
 
   /**
@@ -400,7 +435,7 @@ export function createLive(shadow: ShadowRoot, initialState: ContentState): Live
    * a failed one is retried by the next keystroke rather than by a loop.
    */
   function maybeScheduleSettle(precomputed?: { text: string; flat?: FlatText }): void {
-    if (!session || session.composing) return;
+    if (!session || session.composing || session.externalRunning) return;
     const active = session;
     if (!active.field.node.isConnected) {
       detach();
@@ -416,12 +451,13 @@ export function createLive(shadow: ShadowRoot, initialState: ContentState): Live
     if (sentence.text.trim().length < MIN_SENTENCE_LENGTH) return;
     if (active.cache.has(sentenceKey(sentence.text))) return;
 
-    // How long to wait, and why it is not just the debounce: see `settleDelayMs`.
+    // Subtract quiet time already elapsed (e.g. while an earlier sentence was
+    // in flight) so a slow reply does not tack another full settle window on top.
+    const quietTarget = state.debounceMs + state.settleMs;
+    const elapsed = active.quietSince > 0 ? performance.now() - active.quietSince : state.debounceMs;
+    const delay = state.settleMs === 0 ? 0 : Math.max(0, Math.round(quietTarget - elapsed));
     clearTimeout(active.settleTimer);
-    active.settleTimer = window.setTimeout(
-      () => void check(true),
-      state.settleMs,
-    );
+    active.settleTimer = window.setTimeout(() => void check(true), delay);
   }
 
   // ------------------------------------------------------------- the check
@@ -439,7 +475,7 @@ export function createLive(shadow: ShadowRoot, initialState: ContentState): Live
   }
 
   async function check(includeCaret: boolean): Promise<void> {
-    if (!session || session.inFlight || session.composing) return;
+    if (!session || session.inFlight || session.composing || session.externalRunning) return;
     const active = session;
     if (!active.field.node.isConnected || isSensitive(active.field.node)) {
       detach();
@@ -460,9 +496,16 @@ export function createLive(shadow: ShadowRoot, initialState: ContentState): Live
 
     const sentences = segment(text);
     const caret = caretOffset(active.field, flat);
-    // A settle pass is the one that has waited for typing to stop, so it is the
-    // one allowed to send the sentence the caret is in.
-    const skipIndex = includeCaret ? -1 : sentenceAt(sentences, caret);
+    const caretIdx = sentenceAt(sentences, caret);
+    const caretSentence = caretIdx >= 0 ? sentences[caretIdx] : undefined;
+    // A sentence closed with terminal punctuation (`.` / `!` / `?`) with the
+    // caret sitting at its end is finished, so checking it on the first pause
+    // avoids making a writer wait for the settle pass reserved for half-typed text.
+    const caretSentenceReady =
+      !!caretSentence &&
+      isSentenceComplete(caretSentence.text) &&
+      caret >= caretSentence.start + caretSentence.text.trimEnd().length;
+    const skipIndex = includeCaret || caretSentenceReady ? -1 : caretIdx;
 
     // Deduplicate identical uncached sentences so repeated lines in one field
     // are not sent and billed twice in the same batch.
@@ -477,9 +520,13 @@ export function createLive(shadow: ShadowRoot, initialState: ContentState): Live
     });
 
     if (pending.length === 0) {
-      rebuild(snapshot);
-      void autoCorrect(active, startedAt);
-      if (!includeCaret) maybeScheduleSettle(snapshot);
+      computeSuggestions(active, text, sentences);
+      if (canAutoCorrectNow(active, startedAt) && nextAutoFix(active)) {
+        await autoCorrect(active, startedAt);
+      } else {
+        paintSession(active, flat, sentences);
+      }
+      if (!includeCaret && session === active && !active.externalRunning) maybeScheduleSettle(snapshot);
       return;
     }
 
@@ -493,7 +540,7 @@ export function createLive(shadow: ShadowRoot, initialState: ContentState): Live
         sentences: batch.map((sentence) => sentence.text.trim()),
       });
 
-      if (session !== active) return; // focus moved on while we waited
+      if (session !== active || active.externalRunning) return; // focus moved or a shortcut took over
       if (!active.field.node.isConnected) {
         detach();
         return;
@@ -519,31 +566,32 @@ export function createLive(shadow: ShadowRoot, initialState: ContentState): Live
       capMap(active.cache, MAX_CACHE_ENTRIES);
 
       const fresh = readField(active.field);
-      rebuild(fresh);
-      await autoCorrect(active, startedAt);
+      const freshSentences = computeSuggestions(active, fresh.text);
+      // When automatic correction can run right away, skip the intermediate
+      // underline/badge flash and paint once the batch settles.
+      if (canAutoCorrectNow(active, startedAt) && nextAutoFix(active)) {
+        await autoCorrect(active, startedAt);
+      } else {
+        paintSession(active, fresh.flat, freshSentences);
+      }
     } finally {
       if (session === active) {
         active.inFlight = false;
-        if (active.dirtyWhileChecking || pending.length > batch.length) {
-          active.dirtyWhileChecking = false;
-          schedule();
-        } else if (!includeCaret) {
-          maybeScheduleSettle();
+        if (!active.externalRunning) {
+          if (active.dirtyWhileChecking || pending.length > batch.length) {
+            active.dirtyWhileChecking = false;
+            schedule();
+          } else if (!includeCaret) {
+            maybeScheduleSettle();
+          }
         }
       }
     }
   }
 
-  /** Rebuilds suggestions from the cache against the field's current text. */
-  function rebuild(precomputed?: { text: string; flat?: FlatText }): void {
-    if (!session) return;
-    const active = session;
-    if (!active.field.node.isConnected) {
-      detach();
-      return;
-    }
-    const { text, flat } = precomputed ?? readField(active.field);
-    const sentences = segment(text);
+  /** Derives `active.suggestions` from the cache without painting underlines or badge. */
+  function computeSuggestions(active: Session, text: string, preSegmented?: Sentence[]): Sentence[] {
+    const sentences = preSegmented ?? segment(text);
     const suggestions: Suggestion[] = [];
     const keyCounts = new Map<string, number>();
 
@@ -580,6 +628,18 @@ export function createLive(shadow: ShadowRoot, initialState: ContentState): Live
     }
 
     active.suggestions = suggestions.sort((a, b) => a.start - b.start);
+    return sentences;
+  }
+
+  function hasUncheckedSentences(active: Session, sentences: Sentence[]): boolean {
+    return sentences.some(
+      (sentence) =>
+        sentence.text.trim().length >= MIN_SENTENCE_LENGTH &&
+        !active.cache.has(sentenceKey(sentence.text)),
+    );
+  }
+
+  function paintSession(active: Session, flat: FlatText | undefined, sentences: Sentence[]): void {
     active.highlighter.render(active.suggestions, flat);
 
     // An open card outlives nothing it describes. The user can paste, undo, or
@@ -596,7 +656,7 @@ export function createLive(shadow: ShadowRoot, initialState: ContentState): Live
       else card.hide();
     }
 
-    if (suggestions.length > 0) {
+    if (active.suggestions.length > 0) {
       setBadge('issues');
       return;
     }
@@ -605,17 +665,25 @@ export function createLive(shadow: ShadowRoot, initialState: ContentState): Live
     // uncached has not been — the caret's sentence before the settle pass, or a
     // batch too big for one request — and reporting that as clean is how this
     // whole path came to look like it was working when it had done nothing.
-    const unchecked = sentences.some(
-      (sentence) =>
-        sentence.text.trim().length >= MIN_SENTENCE_LENGTH &&
-        !active.cache.has(sentenceKey(sentence.text)),
-    );
-    setBadge(unchecked ? 'waiting' : 'clean');
+    setBadge(hasUncheckedSentences(active, sentences) ? 'waiting' : 'clean');
+  }
+
+  /** Rebuilds suggestions from the cache against the field's current text. */
+  function rebuild(precomputed?: { text: string; flat?: FlatText }): void {
+    if (!session) return;
+    const active = session;
+    if (!active.field.node.isConnected) {
+      detach();
+      return;
+    }
+    const { text, flat } = precomputed ?? readField(active.field);
+    const sentences = computeSuggestions(active, text);
+    paintSession(active, flat, sentences);
   }
 
   // ---------------------------------------------------------------- applying
 
-  async function applySuggestion(suggestion: Suggestion, automatic = false): Promise<boolean> {
+  async function applySuggestion(suggestion: Suggestion, automatic = false, paint = true): Promise<boolean> {
     if (!session) return false;
     const active = session;
 
@@ -641,7 +709,7 @@ export function createLive(shadow: ShadowRoot, initialState: ContentState): Live
       // Either the editor refused the write, or the text moved and it was
       // refused for us. Either way what is on screen no longer matches what was
       // offered, so re-derive from the field and let that close the card.
-      rebuild();
+      if (paint) rebuild();
       return false;
     }
     // A fix nobody clicked is not something the user did, so it does not count
@@ -713,11 +781,32 @@ export function createLive(shadow: ShadowRoot, initialState: ContentState): Live
       capSet(active.dismissed, MAX_CACHE_ENTRIES);
     }
 
-    rebuild(afterSnapshot);
+    if (paint) {
+      rebuild(afterSnapshot);
+      if (!automatic && suggestion.replacement.length > 0) {
+        active.highlighter.flash(
+          [{ start: suggestion.start, end: suggestion.start + suggestion.replacement.length }],
+          afterSnapshot.flat,
+        );
+      }
+    } else {
+      computeSuggestions(active, afterSnapshot.text, sentences);
+    }
     return true;
   }
 
   // ------------------------------------------------------ automatic correction
+
+  function canAutoCorrectNow(active: Session, since: number): boolean {
+    return (
+      session === active &&
+      autoCorrectOn &&
+      !active.autoRunning &&
+      !active.externalRunning &&
+      active.lastUserAt <= since &&
+      userIsIdleIn(active.field)
+    );
+  }
 
   /**
    * Writes the spelling-level findings into the field, on the same pause that
@@ -737,18 +826,25 @@ export function createLive(shadow: ShadowRoot, initialState: ContentState): Live
    * they stay the user's call.
    *
    * It stands down the moment anything says the user is busy: a keystroke since
-   * the pause began, focus somewhere else, or a selection held open.
+   * the pause began, focus somewhere else, an open suggestion card, or a
+   * selection held open.
    */
   async function autoCorrect(active: Session, since: number): Promise<void> {
-    if (!autoCorrectOn || active.autoRunning) return;
+    if (!autoCorrectOn || active.autoRunning || active.externalRunning) return;
 
     const done: Suggestion[] = [];
+    const flashSpans: TextSpan[] = [];
+    let interruptedByUser = false;
     active.autoRunning = true;
     try {
       // Bounded: every pass writes one fix and re-keys its sentence, so a model
       // whose correction is itself "wrong" can never ping-pong forever.
       for (let step = 0; step < MAX_AUTO_FIXES; step++) {
-        if (session !== active || !autoCorrectOn || active.lastUserAt > since) break;
+        if (session !== active || !autoCorrectOn || active.externalRunning) break;
+        if (active.lastUserAt > since) {
+          interruptedByUser = true;
+          break;
+        }
         if (!userIsIdleIn(active.field)) break;
 
         const next = nextAutoFix(active);
@@ -757,25 +853,52 @@ export function createLive(shadow: ShadowRoot, initialState: ContentState): Live
         capSet(active.autoTouched, MAX_CACHE_ENTRIES);
 
         const caret = caretOffset(active.field);
-        if (!(await applySuggestion(next, true))) break;
+        if (!(await applySuggestion(next, true, false))) break;
         if (session !== active) break;
-        placeCaret(active.field, shiftedCaret(caret, next));
+        if (active.lastUserAt <= since) {
+          placeCaret(active.field, shiftedCaret(caret, next));
+        } else {
+          interruptedByUser = true;
+        }
+
+        const delta = next.replacement.length - (next.end - next.start);
+        for (const span of flashSpans) {
+          if (span.start >= next.end) {
+            span.start += delta;
+            span.end += delta;
+          }
+        }
+        if (next.replacement.length > 0) {
+          flashSpans.push({ start: next.start, end: next.start + next.replacement.length });
+        }
         done.push(next);
+        if (interruptedByUser) break;
       }
     } finally {
       active.autoRunning = false;
     }
 
-    if (done.length > 0 && session === active) {
+    if (session !== active || active.externalRunning) return;
+    const finalSnapshot = readField(active.field);
+    const finalSentences = computeSuggestions(active, finalSnapshot.text);
+    paintSession(active, finalSnapshot.flat, finalSentences);
+
+    if (done.length > 0) {
+      if (flashSpans.length > 0) active.highlighter.flash(flashSpans, finalSnapshot.flat);
       announceFixes(active, done);
-      // Writing a fix can move sentence boundaries (a capital after a period
-      // makes a break the segmenter did not see before), and the findings of a
-      // sentence whose key changed are gone from the cache. Without another
-      // pass those sentences stay unchecked until the user types again.
-      if (!active.autoRunning && active.autoFollowUps < MAX_AUTO_FOLLOW_UPS) {
-        active.autoFollowUps++;
-        schedule();
-      }
+    }
+
+    // Two cases that need another pass without waiting for a new keystroke:
+    // 1. A non-editing key (End, Arrow) interrupted a multi-fix batch partway,
+    //    leaving cached auto-fixes unfinished (if the user keeps typing, `onInput`
+    //    resets the timer as usual).
+    // 2. Writing a fix moved a sentence boundary, leaving a piece uncached.
+    if (interruptedByUser && nextAutoFix(active) !== null && active.autoFollowUps < MAX_AUTO_FOLLOW_UPS) {
+      active.autoFollowUps++;
+      schedule();
+    } else if (done.length > 0 && hasUncheckedSentences(active, finalSentences) && active.autoFollowUps < MAX_AUTO_FOLLOW_UPS) {
+      active.autoFollowUps++;
+      schedule(Math.min(state.debounceMs, AUTO_FOLLOW_UP_MS));
     }
   }
 
@@ -822,7 +945,7 @@ export function createLive(shadow: ShadowRoot, initialState: ContentState): Live
   }
 
   function userIsIdleIn(field: FieldRef): boolean {
-    if (session?.composing) return false;
+    if (session?.composing || session?.externalRunning || card.isOpen()) return false;
     const focused = deepActiveElement();
     if (!focused || !(focused === field.node || field.node.contains(focused))) return false;
     if (field.kind === 'input') {
@@ -862,14 +985,38 @@ export function createLive(shadow: ShadowRoot, initialState: ContentState): Live
     selection.addRange(range);
   }
 
+  /** Formats a pair for the toast, trimming identical outer punctuation ("thursday." → "Thursday."). */
+  function formatFixPair(original: string, replacement: string): string {
+    let a = original.trim();
+    let b = replacement.trim();
+    while (a.length > 1 && b.length > 1 && a[0] === b[0] && /[^\p{L}\p{N}]/u.test(a[0]!)) {
+      a = a.slice(1);
+      b = b.slice(1);
+    }
+    while (a.length > 1 && b.length > 1 && a.at(-1) === b.at(-1) && /[^\p{L}\p{N}]/u.test(a.at(-1)!)) {
+      a = a.slice(0, -1);
+      b = b.slice(0, -1);
+    }
+    return `“${a}” → “${b}”`;
+  }
+
   function announceFixes(active: Session, fixes: Suggestion[]): void {
-    const first = fixes[0]!;
+    const ordered = [...fixes].sort((a, b) => a.start - b.start);
+    let text: string;
+    if (ordered.length === 1) {
+      const only = ordered[0]!;
+      text = `Corrected ${formatFixPair(only.original, only.replacement)}`;
+    } else {
+      const preview = ordered
+        .slice(0, 2)
+        .map((fix) => formatFixPair(fix.original, fix.replacement))
+        .join(', ');
+      const extra = ordered.length > 2 ? ` +${ordered.length - 2} more` : '';
+      text = `Corrected ${ordered.length} words: ${preview}${extra}`;
+    }
     toast(shadow, {
       kind: 'ok',
-      text:
-        fixes.length === 1
-          ? `Corrected “${first.original.trim()}” → “${first.replacement.trim()}”`
-          : `Corrected ${fixes.length} words`,
+      text,
       action: { label: 'Undo', run: () => void undoFixes(active, fixes) },
       // The words take a second to read; noticing that something you did not
       // type has changed, and reaching Undo, takes longer.
@@ -879,23 +1026,39 @@ export function createLive(shadow: ShadowRoot, initialState: ContentState): Live
 
   /**
    * Takes the fixes back, last written first, which is what returns each one to
-   * the offsets it was written at. The restored sentences are already in
-   * `autoTouched`, so the next pass underlines them instead of fixing them again.
+   * the offsets it was written at. Each undone pair is recorded directly in
+   * `rejected` so even editors that swallow synthetic input events never have
+   * the fix written back, and the caret is returned to where the user left it.
    */
   async function undoFixes(active: Session, fixes: Suggestion[]): Promise<void> {
     if (session !== active) return;
-    for (const fix of [...fixes].reverse()) {
-      const end = fix.start + fix.replacement.length;
-      const undone = await applyToTarget(
-        active.field.kind === 'input'
-          ? { kind: 'input', node: active.field.node, start: fix.start, end, text: fix.replacement }
-          : { kind: 'contenteditable', node: active.field.node, start: fix.start, end, text: fix.replacement },
-        fix.original,
-      );
-      if (!undone) {
-        toast(shadow, { kind: 'info', text: 'The text has changed since — use Ctrl+Z to undo.' });
-        break;
+    active.highlighter.clearFlash();
+    let caret = caretOffset(active.field);
+    active.autoRunning = true;
+    try {
+      for (const fix of [...fixes].reverse()) {
+        const end = fix.start + fix.replacement.length;
+        const undone = await applyToTarget(
+          active.field.kind === 'input'
+            ? { kind: 'input', node: active.field.node, start: fix.start, end, text: fix.replacement }
+            : { kind: 'contenteditable', node: active.field.node, start: fix.start, end, text: fix.replacement },
+          fix.original,
+        );
+        if (!undone) {
+          toast(shadow, { kind: 'info', text: 'The text has changed since — use Ctrl+Z to undo.' });
+          break;
+        }
+        active.rejected.add(fixPair(fix.original, fix.replacement));
+        capSet(active.rejected, MAX_CACHE_ENTRIES);
+        if (caret >= end) caret += fix.original.length - fix.replacement.length;
+        else if (caret > fix.start) caret = fix.start + fix.original.length;
       }
+      if (session === active) {
+        active.lastText = fieldText(active.field);
+        placeCaret(active.field, caret);
+      }
+    } finally {
+      active.autoRunning = false;
     }
     if (session === active) rebuild();
   }
@@ -910,6 +1073,7 @@ export function createLive(shadow: ShadowRoot, initialState: ContentState): Live
       badge.hidden = true;
       return;
     }
+    const previousKind = session.badgeKind;
     session.badgeKind = kind;
     session.badgeTitle = title;
 
@@ -927,33 +1091,64 @@ export function createLive(shadow: ShadowRoot, initialState: ContentState): Live
     }
 
     const rtl = getComputedStyle(session.field.node).direction === 'rtl';
-    const left = rtl ? Math.max(4, rect.left + 6) : Math.min(window.innerWidth - 26, rect.right - 26);
-    const top = Math.max(4, Math.min(window.innerHeight - 26, rect.bottom - 26));
+    const left = rtl ? Math.max(4, rect.left + 6) : Math.min(window.innerWidth - 28, rect.right - 28);
+    const top = Math.max(4, Math.min(window.innerHeight - 28, rect.bottom - 28));
 
+    const pop = kind === 'clean' && previousKind !== null && previousKind !== 'clean';
     badge.hidden = false;
-    badge.className = `pk-badge pk-badge--${kind}`;
+    badge.className = `pk-badge pk-badge--${kind}${pop ? ' pk-badge--pop' : ''}`;
     badge.style.left = `${left}px`;
     badge.style.top = `${top}px`;
     badge.textContent =
       kind === 'issues' ? String(session.suggestions.length) : kind === 'clean' ? '✓' : '';
     const label =
-      title ||
-      {
-        checking: 'ProofKey is checking…',
-        clean: 'No issues found',
-        error: 'Check failed',
-        waiting: 'Not checked yet — pause for a moment',
-        issues: `${session.suggestions.length} suggestion(s)`,
-      }[kind];
+      title
+        ? kind === 'error'
+          ? `${title} — click to retry`
+          : title
+        : {
+            checking: 'ProofKey is checking…',
+            clean: 'No issues found',
+            error: 'Check failed — click to retry',
+            waiting: 'Not checked yet — pause a moment, or click to check now',
+            issues: `${session.suggestions.length} suggestion${session.suggestions.length === 1 ? '' : 's'} — click to review`,
+          }[kind];
     badge.title = label;
     badge.setAttribute('aria-label', label);
   }
 
+  function cardNavFor(index: number): CardNav | undefined {
+    if (!session || session.suggestions.length <= 1) return undefined;
+    const total = session.suggestions.length;
+    return {
+      index,
+      total,
+      step: (delta) => openSuggestionAt((index + delta + total) % total),
+    };
+  }
+
+  function openSuggestionAt(index: number): void {
+    if (!session) return;
+    const suggestion = session.suggestions[index];
+    if (!suggestion) return;
+    const rect = session.highlighter.rectFor(suggestion.id);
+    if (rect) card.show(suggestion, rect, cardNavFor(index));
+  }
+
   badge.addEventListener('click', () => {
-    const first = session?.suggestions[0];
-    if (!first) return;
-    const rect = session?.highlighter.rectFor(first.id);
-    if (rect) card.show(first, rect);
+    if (!session) return;
+    if (session.suggestions.length > 0) {
+      const openId = card.currentId();
+      const currentIdx = openId ? session.suggestions.findIndex((s) => s.id === openId) : -1;
+      const nextIdx = currentIdx >= 0 ? (currentIdx + 1) % session.suggestions.length : 0;
+      openSuggestionAt(nextIdx);
+      return;
+    }
+    if (session.badgeKind === 'waiting' || session.badgeKind === 'error') {
+      clearTimeout(session.timer);
+      clearTimeout(session.settleTimer);
+      void check(true);
+    }
   });
 
   // ------------------------------------------------------- pointer handling
@@ -1009,7 +1204,8 @@ export function createLive(shadow: ShadowRoot, initialState: ContentState): Live
     const still = Math.abs(event.clientX - down.x) <= slop && Math.abs(event.clientY - down.y) <= slop;
     const hit = still ? suggestionAtPoint(event.clientX, event.clientY) : null;
     if (hit) {
-      card.show(hit.suggestion, hit.rect);
+      const idx = session.suggestions.findIndex((s) => s.id === hit.suggestion.id);
+      card.show(hit.suggestion, hit.rect, idx >= 0 ? cardNavFor(idx) : undefined);
     } else if (card.isOpen()) {
       card.hide();
     }
@@ -1082,6 +1278,53 @@ export function createLive(shadow: ShadowRoot, initialState: ContentState): Live
           rebuild();
         }
       }
+    },
+    beginExternalEdit(node) {
+      if (!session || session.field.node !== node) return;
+      session.externalRunning = true;
+      clearTimeout(session.timer);
+      clearTimeout(session.settleTimer);
+      card.hide();
+      session.highlighter.clearFlash();
+      setBadge('checking');
+    },
+    endExternalEdit(node, outcome) {
+      if (!session || session.field.node !== node) return;
+      const active = session;
+      active.externalRunning = false;
+      active.dirtyWhileChecking = false;
+      const fresh = readField(active.field);
+      active.lastText = fresh.text;
+
+      const flashSpans: TextSpan[] = [];
+      if (outcome?.applied) {
+        const rewrittenEnd = outcome.start + outcome.replacement.length;
+        // Full grammar proofreading already checked the rewritten sentences;
+        // caching them clean avoids immediately spending another live-check
+        // request on text ProofKey just corrected.
+        if (outcome.actionId === 'fix-grammar') {
+          for (const sentence of segment(fresh.text)) {
+            if (sentence.end > outcome.start && sentence.start < rewrittenEnd) {
+              active.cache.set(sentenceKey(sentence.text), []);
+            }
+          }
+          capMap(active.cache, MAX_CACHE_ENTRIES);
+        }
+
+        const changes = diffWords(outcome.original, outcome.replacement);
+        if (changes && changes.length > 0) {
+          let delta = 0;
+          for (const change of changes) {
+            const spanStart = outcome.start + change.start + delta;
+            const spanEnd = spanStart + change.replacement.length;
+            if (spanEnd > spanStart) flashSpans.push({ start: spanStart, end: spanEnd });
+            delta += change.replacement.length - (change.end - change.start);
+          }
+        }
+      }
+
+      rebuild(fresh);
+      if (flashSpans.length > 0) active.highlighter.flash(flashSpans, fresh.flat);
     },
     destroy() {
       document.removeEventListener('focusin', onFocusIn, true);
