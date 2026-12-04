@@ -132,9 +132,39 @@ const MIN_CONFIDENCE = 0.5;
 const MAX_PAIRS = 3;
 const translators = new Map<string, Translator>();
 let sharedDetector: Detector | undefined;
+let cacheEpoch = 0;
 
 /** One retry, after the pause measured to let a just-failed create() succeed. */
 const RETRY_DELAY_MS = 500;
+
+function storeTranslator(key: string, made: Translator, epoch: number): void {
+  if (epoch !== cacheEpoch || translators.has(key)) {
+    made.destroy?.();
+    return;
+  }
+  translators.set(key, made);
+  while (translators.size > MAX_PAIRS) {
+    const [oldest, old] = translators.entries().next().value!;
+    translators.delete(oldest);
+    old.destroy?.();
+  }
+}
+
+async function detectorFor(api: DetectorApi, signal: AbortSignal): Promise<Detector> {
+  if (sharedDetector) return sharedDetector;
+  const myEpoch = cacheEpoch;
+  // Kept like the translators, so no signal to create() for the same reason.
+  const pending = api.create();
+  pending.then(
+    (made) => {
+      if (myEpoch !== cacheEpoch || sharedDetector) made.destroy?.();
+      else sharedDetector = made;
+    },
+    () => {},
+  );
+  const made = await untilAborted(pending, signal);
+  return sharedDetector ?? made;
+}
 
 async function translatorFor(
   api: TranslatorApi,
@@ -150,10 +180,16 @@ async function translatorFor(
     translators.set(key, kept);
     return kept;
   }
+  const myEpoch = cacheEpoch;
   // No signal to create(): the spec ties it to the object's life, so a kept
   // translator would be destroyed when the first run's timeout fired. The run
-  // stops waiting instead, and the translator is kept when it arrives.
-  const create = () => api.create({ sourceLanguage: source, targetLanguage: target });
+  // stops waiting instead, and the translator is kept when it arrives (or
+  // destroyed if another call already filled the slot).
+  const create = () => {
+    const pending = api.create({ sourceLanguage: source, targetLanguage: target });
+    pending.then((made) => storeTranslator(key, made, myEpoch), () => {});
+    return pending;
+  };
   let made: Translator;
   try {
     made = await untilAborted(create(), signal);
@@ -162,18 +198,15 @@ async function translatorFor(
     await untilAborted(new Promise((resolve) => setTimeout(resolve, RETRY_DELAY_MS)), signal);
     made = await untilAborted(create(), signal);
   }
-  translators.set(key, made);
-  while (translators.size > MAX_PAIRS) {
-    const [oldest, old] = translators.entries().next().value!;
-    translators.delete(oldest);
-    old.destroy?.();
-  }
-  return made;
+  return translators.get(key) ?? made;
 }
 
 /** Waits for `work`, or rejects with the signal's reason as soon as it aborts. */
 function untilAborted<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
-  if (signal.aborted) return Promise.reject(signal.reason);
+  if (signal.aborted) {
+    work.catch(() => {});
+    return Promise.reject(signal.reason);
+  }
   return new Promise<T>((resolve, reject) => {
     const onAbort = () => reject(signal.reason);
     signal.addEventListener('abort', onAbort, { once: true });
@@ -183,6 +216,7 @@ function untilAborted<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
 
 /** For the Node checks: forget the kept translators and detector. */
 export function resetTranslators(): void {
+  cacheEpoch++;
   translators.clear();
   sharedDetector = undefined;
 }
@@ -233,9 +267,7 @@ export async function translateText(
   );
   try {
     if ((await detectorApi.availability?.()) === 'unavailable') throw unavailable;
-    // Kept like the translators, so no signal to create() for the same reason.
-    sharedDetector ??= await untilAborted(detectorApi.create(), merged);
-    const detector = sharedDetector;
+    const detector = await detectorFor(detectorApi, merged);
     const best = (await detector.detect(text, { signal: merged }))[0];
     if (!best?.detectedLanguage || best.detectedLanguage === 'und' || best.confidence < MIN_CONFIDENCE) {
       throw fail(

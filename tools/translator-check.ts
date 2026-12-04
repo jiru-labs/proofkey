@@ -207,6 +207,95 @@ reset();
 }
 
 reset();
+fakeApis();
+{
+  // If create() finishes after the caller aborted/timed out, the arrived
+  // translator is kept for the next call instead of leaking a Chrome service.
+  let resolveLate!: (t: { translate: (s: string) => Promise<string>; destroy: () => void }) => void;
+  let onStarted!: () => void;
+  let started = new Promise<void>((r) => { onStarted = r; });
+  const original = (g.Translator as { create: (o: never) => Promise<unknown> }).create;
+  let createCalls = 0;
+  (g.Translator as { create: unknown }).create = async (options: { sourceLanguage: string; targetLanguage: string }) => {
+    createCalls++;
+    created.push({ source: options.sourceLanguage, target: options.targetLanguage });
+    if (createCalls === 1) {
+      onStarted();
+      return new Promise((resolve) => {
+        resolveLate = resolve;
+      });
+    }
+    return {
+      async translate(text: string) { return `[${options.targetLanguage}:2] ${text}`; },
+      destroy() { destroyed++; },
+    };
+  };
+  const controller = new AbortController();
+  const pending = translateText('Hola.', 'English', 'Chrome built-in', controller.signal);
+  await started;
+  controller.abort(new DOMException('Aborted', 'AbortError'));
+  await failure(() => pending);
+  resolveLate({
+    async translate(text: string) { return `[en:late] ${text}`; },
+    destroy() { destroyed++; },
+  });
+  await new Promise((r) => setTimeout(r, 0));
+  const next = await translateText('Hasta mañana.', 'English', 'Chrome built-in');
+  check('late-arriving translator is kept and reused', next === '[en:late] Hasta mañana.' && createCalls === 1 && destroyed === 0,
+    `${createCalls} create(s), ${destroyed} destroyed, out=${JSON.stringify(next)}`);
+
+  // If a second call already filled the slot before the first arrived, the
+  // late duplicate is destroyed instead of leaked.
+  reset();
+  createCalls = 0;
+  started = new Promise<void>((r) => { onStarted = r; });
+  const c2 = new AbortController();
+  const p1 = translateText('Hola.', 'French', 'Chrome built-in', c2.signal);
+  await started;
+  c2.abort(new DOMException('Aborted', 'AbortError'));
+  await failure(() => p1);
+  const second = await translateText('Hola.', 'French', 'Chrome built-in');
+  let lateDestroyed = 0;
+  resolveLate({
+    async translate(text: string) { return `[fr:late] ${text}`; },
+    destroy() { lateDestroyed++; destroyed++; },
+  });
+  await new Promise((r) => setTimeout(r, 0));
+  check('duplicate late-arriving translator is destroyed, not leaked',
+    second === '[fr:2] Hola.' && lateDestroyed === 1,
+    `second=${JSON.stringify(second)}, lateDestroyed=${lateDestroyed}`);
+  (g.Translator as { create: unknown }).create = original;
+}
+
+reset();
+fakeApis();
+{
+  let resolveDet!: (d: { detect: () => Promise<typeof detection>; destroy: () => void }) => void;
+  let onDetStarted!: () => void;
+  const detStarted = new Promise<void>((r) => { onDetStarted = r; });
+  let detCalls = 0;
+  (g.LanguageDetector as { create: unknown }).create = async () => {
+    detCalls++;
+    if (detCalls === 1) {
+      onDetStarted();
+      return new Promise((resolve) => { resolveDet = resolve; });
+    }
+    return { async detect() { return detection; }, destroy() { destroyed++; } };
+  };
+  const controller = new AbortController();
+  const pending = translateText('Hola.', 'English', 'Chrome built-in', controller.signal);
+  await detStarted;
+  controller.abort(new DOMException('Aborted', 'AbortError'));
+  await failure(() => pending);
+  resolveDet({ async detect() { return detection; }, destroy() { destroyed++; } });
+  await new Promise((r) => setTimeout(r, 0));
+  const out = await translateText('Hola.', 'English', 'Chrome built-in');
+  check('late-arriving detector is kept and reused', out === '[en] Hola.' && detCalls === 1 && destroyed === 0,
+    `${detCalls} detect create(s), ${destroyed} destroyed`);
+  fakeApis();
+}
+
+reset();
 {
   const detector = g.LanguageDetector as { availability?: () => Promise<string> };
   detector.availability = async () => 'unavailable';
