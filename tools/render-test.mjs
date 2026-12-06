@@ -203,8 +203,15 @@ const probe = ([id, props]) => {
   }
 };
 
+// HEAD, not GET: a GET whose 67 kB body is never read leaves undici's parser
+// paused, and when the socket closes Node dies on an uncatchable
+// `assert(!this.paused)` (crashed verify on 2026-12-06; 3/3 GET vs 0/3 HEAD in
+// a 400-probe loop).
 const serving = () =>
-  fetch('http://localhost:8777/dist/content.js', { signal: AbortSignal.timeout(700) })
+  fetch('http://localhost:8777/dist/content.js', {
+    method: 'HEAD',
+    signal: AbortSignal.timeout(700),
+  })
     .then((response) => response.ok)
     .catch(() => false);
 
