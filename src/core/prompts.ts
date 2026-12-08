@@ -1,4 +1,4 @@
-import type { LanguagePart } from './borrowed';
+import type { ClauseSegment, LanguagePart } from './borrowed';
 import type { WritingAction, WritingProfile } from './types';
 
 /**
@@ -697,6 +697,119 @@ export const LOST_MIXTURE_NOTE = 'An earlier rewrite of this text put all of it 
  */
 export function askAgainForMixture(systemPrompt: string): string {
   return systemPrompt.replace(MIXTURE_LEAD, `${LOST_MIXTURE_NOTE} ${MIXTURE_LEAD}`);
+}
+
+/**
+ * Single-call numbered-clause prompt for Expand on clause-mixed text (issue #1).
+ *
+ * Asking Expand to rewrite a whole mixed-language sentence in one prose block
+ * caused models to leak the other language beside the original words (14/30
+ * added-language failures on local `gemma4:e4b`). Splitting into numbered
+ * per-language parts with an explicit self-containment rule raised `gemma4:e4b`
+ * from 15/30 to 26/30 (30/35 including the FR+EN mixed fixture) with 0 format
+ * failures and 0 retries in one call.
+ */
+export function composeNumberedExpandPrompt(
+  action: WritingAction,
+  profile: WritingProfile,
+  text: string,
+  borrowed: readonly string[],
+  segments: readonly ClauseSegment[],
+  retry = false,
+): { systemPrompt: string; userText: string } {
+  const base = composeSystemPrompt(action, profile, text, borrowed, []);
+  const retryLead = retry ? `${LOST_MIXTURE_NOTE} ` : '';
+  const contract = [
+    `${retryLead}This text switches language from one numbered part to the next on purpose.`,
+    'Expand each numbered part strictly in its own named language only.',
+    'Keep each part self-contained: develop only what is already in that part, and never borrow, anticipate, repeat, or translate words or ideas from any other numbered part.',
+    "Keep each expanded part concise (roughly double that part's own length) and do not invent details.",
+    'Reply with exactly the same number of lines in the same order, each starting with its number, a full stop and a space ("1. ...").',
+    'Do not repeat the language label in your reply. Output nothing else: no blank lines, no preamble, no code fences.',
+  ].join('\n');
+
+  const userText = segments
+    .map((segment, index) => `${index + 1}. [${segment.language}] ${segment.text.replace(/\s+/g, ' ').trim()}`)
+    .join('\n');
+
+  return { systemPrompt: `${base}\n\n${contract}`, userText };
+}
+
+/**
+ * Parses a reply from `composeNumberedExpandPrompt`. Returns `undefined` when
+ * the model breaks the numbered-line contract so the caller can fall back to
+ * the plain single-text prompt instead of pasting numbered lines into the page.
+ */
+export function parseNumberedExpandReply(reply: string, expected: number): string[] | undefined {
+  const lines = reply
+    .trim()
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0);
+  if (lines.length !== expected) return undefined;
+
+  const parsed: string[] = [];
+  for (let index = 0; index < expected; index++) {
+    const match = lines[index]!.match(new RegExp(`^${index + 1}[.):]\\s*(.+)$`));
+    if (!match) return undefined;
+    // Strip an accidental echoed `[Spanish] ` label if a model copies the input prefix.
+    const cleaned = match[1]!.replace(/^\[[A-Za-z]+\]\s*/, '').trim();
+    if (!cleaned) return undefined;
+    parsed.push(cleaned);
+  }
+  return parsed;
+}
+
+/**
+ * Rejoins expanded numbered clauses using the original text's `lead` and
+ * `trailing` separators while avoiding doubled punctuation or a comma splice
+ * before a capitalised sentence.
+ */
+export function reassembleExpandedClauses(
+  lead: string,
+  segments: readonly ClauseSegment[],
+  expanded: readonly string[],
+): string {
+  let out = lead;
+  for (let index = 0; index < segments.length; index++) {
+    let piece = expanded[index]!;
+    const sep = segments[index]!.trailing;
+    const isLast = index === segments.length - 1;
+
+    if (!isLast) {
+      const trimmedSep = sep.trimStart();
+      const nextPiece = expanded[index + 1] ?? '';
+      const originalNext = segments[index + 1]?.text ?? '';
+
+      if (/^[,;:]/.test(trimmedSep)) {
+        piece = piece.replace(/[,;:]+$/, '');
+        if (/[.!?]$/.test(piece)) {
+          if (/^[\p{Ll}]/u.test(nextPiece)) {
+            piece = piece.slice(0, -1);
+          } else {
+            out += piece + sep.replace(/^(\s*)[,;:]/, '$1');
+            continue;
+          }
+        } else if (
+          /^[\p{Ll}]/u.test(originalNext) &&
+          /^[\p{Lu}]/u.test(nextPiece) &&
+          !/^I(?:\b|['’])/.test(nextPiece)
+        ) {
+          out += piece + sep.replace(/^(\s*)[,;:]/, '$1.');
+          continue;
+        }
+      } else if (/^[.!?]/.test(trimmedSep) && /[.!?]$/.test(piece)) {
+        out += piece + sep.replace(/^(\s*)[.!?]/, '$1');
+        continue;
+      }
+      out += piece + sep;
+    } else if (/^[.!?]$/.test(sep.trim()) && /[.!?]$/.test(piece)) {
+      out += piece;
+    } else {
+      out += piece + sep;
+    }
+  }
+  return out;
 }
 
 /**

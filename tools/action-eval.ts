@@ -59,12 +59,15 @@
 
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
-import { borrowedWords, KEEPS_BORROWED_WORDS, loadLexicon, lostMixture, mixedClauses } from '../src/core/borrowed.ts';
+import { borrowedWords, KEEPS_BORROWED_WORDS, loadLexicon, lostMixture, mixedClauses, splitMixedClauses } from '../src/core/borrowed.ts';
 import {
   askAgainForMixture,
   BUILT_IN_ACTIONS,
+  composeNumberedExpandPrompt,
   composeSystemPrompt,
   emptyProfile,
+  parseNumberedExpandReply,
+  reassembleExpandedClauses,
 } from '../src/core/prompts.ts';
 import type { WritingAction, WritingProfile } from '../src/core/types.ts';
 import {
@@ -177,28 +180,25 @@ async function runOne(
   profile: WritingProfile,
   { base, key, model, reasoning, maxTokens, temperature }: Options,
 ): Promise<Attempt> {
-  const body = {
+  const borrowed = await borrowedFor(action, fixture.input);
+  const parts = KEEPS_BORROWED_WORDS.has(action.id) ? mixedClauses(fixture.input) : [];
+  const numberedExpand =
+    action.id === 'expand' && !isTranslating(action) && parts.length > 0 ? splitMixedClauses(fixture.input) : undefined;
+  const plainSystem = composeSystemPrompt(action, profile, fixture.input, borrowed, parts);
+
+  const makeBody = (system: string, user: string) => ({
     model,
     messages: [
-      {
-        role: 'system',
-        content: composeSystemPrompt(
-          action,
-          profile,
-          fixture.input,
-          await borrowedFor(action, fixture.input),
-          KEEPS_BORROWED_WORDS.has(action.id) ? mixedClauses(fixture.input) : [],
-        ),
-      },
-      { role: 'user', content: fixture.input },
+      { role: 'system', content: system },
+      { role: 'user', content: user },
     ],
     max_tokens: maxTokens,
     stream: false,
     ...(reasoning === 'off' ? {} : { reasoning_effort: reasoning }),
     ...(temperature === undefined ? {} : { temperature }),
-  };
+  });
 
-  const ask = async (sent: typeof body = body) => {
+  const ask = async (sent: ReturnType<typeof makeBody>) => {
     const response = await fetch(`${base}/chat/completions`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', authorization: `Bearer ${key}` },
@@ -217,19 +217,44 @@ async function runOne(
   };
 
   const started = Date.now();
-  let { output, usage } = await ask();
-  // What the worker does (runAction): a text that switches language clause by
-  // clause, rewritten all in one of them, is asked for once more, told so.
+  let output: string;
+  let usage: Record<string, unknown>;
   let retried = false;
-  const firstOk = scoreOutput(action, fixture, output).ok;
-  if (KEEPS_BORROWED_WORDS.has(action.id) && temperature !== 0 && lostMixture(fixture.input, output)) {
-    retried = true;
-    const [system, user] = body.messages;
-    const again = await ask({
-      ...body,
-      messages: [{ ...system!, content: askAgainForMixture(String(system!.content)) }, user!],
-    }).catch(() => undefined);
-    if (again && !lostMixture(fixture.input, again.output)) ({ output, usage } = again);
+  let firstOk: boolean;
+
+  if (numberedExpand) {
+    const firstReq = composeNumberedExpandPrompt(action, profile, fixture.input, borrowed, numberedExpand.segments, false);
+    ({ output, usage } = await ask(makeBody(firstReq.systemPrompt, firstReq.userText)));
+    const parsed = parseNumberedExpandReply(output, numberedExpand.segments.length);
+    if (parsed) {
+      output = reassembleExpandedClauses(numberedExpand.lead, numberedExpand.segments, parsed);
+      firstOk = scoreOutput(action, fixture, output).ok;
+      if (temperature !== 0 && lostMixture(fixture.input, output)) {
+        retried = true;
+        const retryReq = composeNumberedExpandPrompt(action, profile, fixture.input, borrowed, numberedExpand.segments, true);
+        const again = await ask(makeBody(retryReq.systemPrompt, retryReq.userText)).catch(() => undefined);
+        const parsedAgain = again ? parseNumberedExpandReply(again.output, numberedExpand.segments.length) : undefined;
+        if (again && parsedAgain) {
+          const joinedAgain = reassembleExpandedClauses(numberedExpand.lead, numberedExpand.segments, parsedAgain);
+          if (!lostMixture(fixture.input, joinedAgain)) ({ output, usage } = { output: joinedAgain, usage: again.usage });
+        }
+      }
+    } else {
+      firstOk = false;
+      retried = true;
+      ({ output, usage } = await ask(makeBody(plainSystem, fixture.input)));
+    }
+  } else {
+    const body = makeBody(plainSystem, fixture.input);
+    ({ output, usage } = await ask(body));
+    // What the worker does (runAction): a text that switches language clause by
+    // clause, rewritten all in one of them, is asked for once more, told so.
+    firstOk = scoreOutput(action, fixture, output).ok;
+    if (parts.length > 0 && temperature !== 0 && lostMixture(fixture.input, output)) {
+      retried = true;
+      const again = await ask(makeBody(askAgainForMixture(plainSystem), fixture.input)).catch(() => undefined);
+      if (again && !lostMixture(fixture.input, again.output)) ({ output, usage } = again);
+    }
   }
   const ms = Date.now() - started;
 

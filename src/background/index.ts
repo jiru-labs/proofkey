@@ -25,19 +25,22 @@ import {
   changedLanguage,
   composeCheckPrompt,
   composeExplainPrompt,
+  composeNumberedExpandPrompt,
   composeSystemPrompt,
   formatCheckPayload,
   dropAddedFullStops,
   dropAddedTrailingSpaces,
   keepOuterWhitespace,
   parseCheckReply,
+  parseNumberedExpandReply,
+  reassembleExpandedClauses,
   resolveTargetLanguage,
   SAME_LANGUAGE_RETRY_NOTE,
   askAgainForMixture,
   TARGET_LANGUAGE,
 } from '../core/prompts';
 import { runCompletion, validateConnection, type ChainResult } from '../core/providers';
-import { baseLanguage, borrowedWords, foreignWordsInEnglish, isBorrowedBase, KEEPS_BORROWED_WORDS, loadLexicon, lostMixture, mixedClauses, type Lexicon } from '../core/borrowed';
+import { baseLanguage, borrowedWords, foreignWordsInEnglish, isBorrowedBase, KEEPS_BORROWED_WORDS, loadLexicon, lostMixture, mixedClauses, splitMixedClauses, type Lexicon } from '../core/borrowed';
 import { emptyReviewState, recordApplied, reviewUrl, type ReviewState } from '../core/review';
 import { applyNewsAction, emptyNewsState, installedNewsState, NEWS, newsLink, takeNews, type NewsState } from '../core/news';
 import type { Connection, WritingAction } from '../core/types';
@@ -1017,6 +1020,10 @@ async function runAction(
   const keepsMixture = KEEPS_BORROWED_WORDS.has(action.id);
   const borrowed = keepsMixture ? await findBorrowedWords(text) : [];
   const parts = keepsMixture ? mixedClauses(text) : [];
+  const numberedExpand =
+    action.id === 'expand' && !action.systemPrompt.includes(TARGET_LANGUAGE) && parts.length > 0
+      ? splitMixedClauses(text)
+      : undefined;
   const systemPrompt = composeSystemPrompt(action, profile, text, borrowed, parts);
   if (systemPrompt.includes(TARGET_LANGUAGE)) {
     return {
@@ -1050,52 +1057,105 @@ async function runAction(
 
   try {
     let chain = connectionChain(settings);
-    let result = await runCompletion(chain, { systemPrompt, userText: text, signal });
-    const fallbackErrors = [...result.fallbackErrors];
-    let notice = await keepMovedModel(result);
-    chain = withServedConnection(chain, result);
+    let result: ChainResult;
+    const fallbackErrors: ChainResult['fallbackErrors'] = [];
+    let notice: string | undefined;
 
-    // Fix grammar keeps the author's words. A reply that shares almost none of
-    // them is another language — a small model does this on text too broken to
-    // recognise — and writing it over the author's text is the worst outcome.
-    // Asked once more with the rule restated at the end; if it still leaves the
-    // language, the text is left as it was.
-    if (keepsAuthorsWords(action) && changedLanguage(text, result.text)) {
+    if (numberedExpand) {
+      // Expand on clause-mixed text: ask for each same-language part on its own
+      // numbered line in one request so the model does not leak the other
+      // language beside the original words (issue #1).
+      const firstReq = composeNumberedExpandPrompt(action, profile, text, borrowed, numberedExpand.segments, false);
       result = await runCompletion(chain, {
-        systemPrompt: `${systemPrompt}\n\n${SAME_LANGUAGE_RETRY_NOTE}`,
-        userText: text,
+        systemPrompt: firstReq.systemPrompt,
+        userText: firstReq.userText,
         signal,
       });
       fallbackErrors.push(...result.fallbackErrors);
-      notice = (await keepMovedModel(result)) ?? notice;
-      if (changedLanguage(text, result.text)) {
-        return {
-          ok: false,
-          error: `${action.label} came back in a different language from your text, so ProofKey left your text as it was. Try again, or use a provider with a key.`,
-        };
-      }
-    }
+      notice = await keepMovedModel(result);
+      chain = withServedConnection(chain, result);
 
-    // A text that switches language clause by clause, rewritten all in one of
-    // them, is asked for once more, told that the first rewrite did that
-    // (`askAgainForMixture`): on Gemini 2.5 Flash, Expand, that kept the
-    // mixture in 26 of 59 such second requests against 10 of 59 sent
-    // unchanged (MODELS.md). At temperature 0 nothing is sent again.
-    if (parts.length > 0 && result.connection.temperature !== 0 && lostMixture(text, result.text)) {
-      // The first reply is still a rewrite the user can read and refuse, so a
-      // failed second request does not cost them it.
-      const again = await runCompletion(chain, {
-        systemPrompt: askAgainForMixture(systemPrompt),
-        userText: text,
-        signal,
-      }).catch((err: unknown) => {
-        if (err instanceof DOMException && err.name === 'AbortError') throw err;
-        return undefined;
-      });
-      if (again && !lostMixture(text, again.text)) {
-        result = again;
-        fallbackErrors.push(...again.fallbackErrors);
-        notice = (await keepMovedModel(again)) ?? notice;
+      const parsed = parseNumberedExpandReply(result.text, numberedExpand.segments.length);
+      if (parsed) {
+        let joined = reassembleExpandedClauses(numberedExpand.lead, numberedExpand.segments, parsed);
+        if (result.connection.temperature !== 0 && lostMixture(text, joined)) {
+          const retryReq = composeNumberedExpandPrompt(action, profile, text, borrowed, numberedExpand.segments, true);
+          const again = await runCompletion(chain, {
+            systemPrompt: retryReq.systemPrompt,
+            userText: retryReq.userText,
+            signal,
+          }).catch((err: unknown) => {
+            if (err instanceof DOMException && err.name === 'AbortError') throw err;
+            return undefined;
+          });
+          const parsedAgain = again ? parseNumberedExpandReply(again.text, numberedExpand.segments.length) : undefined;
+          if (again && parsedAgain) {
+            const joinedAgain = reassembleExpandedClauses(numberedExpand.lead, numberedExpand.segments, parsedAgain);
+            if (!lostMixture(text, joinedAgain)) {
+              joined = joinedAgain;
+              result = again;
+              fallbackErrors.push(...again.fallbackErrors);
+              notice = (await keepMovedModel(again)) ?? notice;
+            }
+          }
+        }
+        result = { ...result, text: joined };
+      } else {
+        // Model broke the numbered-line contract: fall back cleanly to the plain
+        // single-text prompt rather than returning numbered lines to the page.
+        const plain = await runCompletion(chain, { systemPrompt, userText: text, signal });
+        result = plain;
+        fallbackErrors.push(...plain.fallbackErrors);
+        notice = (await keepMovedModel(plain)) ?? notice;
+      }
+    } else {
+      result = await runCompletion(chain, { systemPrompt, userText: text, signal });
+      fallbackErrors.push(...result.fallbackErrors);
+      notice = await keepMovedModel(result);
+      chain = withServedConnection(chain, result);
+
+      // Fix grammar keeps the author's words. A reply that shares almost none of
+      // them is another language — a small model does this on text too broken to
+      // recognise — and writing it over the author's text is the worst outcome.
+      // Asked once more with the rule restated at the end; if it still leaves the
+      // language, the text is left as it was.
+      if (keepsAuthorsWords(action) && changedLanguage(text, result.text)) {
+        result = await runCompletion(chain, {
+          systemPrompt: `${systemPrompt}\n\n${SAME_LANGUAGE_RETRY_NOTE}`,
+          userText: text,
+          signal,
+        });
+        fallbackErrors.push(...result.fallbackErrors);
+        notice = (await keepMovedModel(result)) ?? notice;
+        if (changedLanguage(text, result.text)) {
+          return {
+            ok: false,
+            error: `${action.label} came back in a different language from your text, so ProofKey left your text as it was. Try again, or use a provider with a key.`,
+          };
+        }
+      }
+
+      // A text that switches language clause by clause, rewritten all in one of
+      // them, is asked for once more, told that the first rewrite did that
+      // (`askAgainForMixture`): on Gemini 2.5 Flash, Expand, that kept the
+      // mixture in 26 of 59 such second requests against 10 of 59 sent
+      // unchanged (MODELS.md). At temperature 0 nothing is sent again.
+      if (parts.length > 0 && result.connection.temperature !== 0 && lostMixture(text, result.text)) {
+        // The first reply is still a rewrite the user can read and refuse, so a
+        // failed second request does not cost them it.
+        const again = await runCompletion(chain, {
+          systemPrompt: askAgainForMixture(systemPrompt),
+          userText: text,
+          signal,
+        }).catch((err: unknown) => {
+          if (err instanceof DOMException && err.name === 'AbortError') throw err;
+          return undefined;
+        });
+        if (again && !lostMixture(text, again.text)) {
+          result = again;
+          fallbackErrors.push(...again.fallbackErrors);
+          notice = (await keepMovedModel(again)) ?? notice;
+        }
       }
     }
 

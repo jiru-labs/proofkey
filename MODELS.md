@@ -2014,6 +2014,33 @@ failures are 9 on the informal Spanish fixture, 5 on Spanish-then-English and
 2 each on German and the longer Spanish. Both runs cost $0.145, read off
 `/api/v1/key`.
 
+**Numbered per-language clauses for Expand, 2026-12-08 (on `main`, not yet in a
+release).** On clause-mixed text, Expand now partitions the text into contiguous
+same-language segments (`splitMixedClauses`, `src/core/borrowed.ts`), asks the
+model in a single request to expand each numbered segment in its own language
+without borrowing words or ideas from the other parts (`composeNumberedExpandPrompt`,
+`src/core/prompts.ts`), and reassembles the segments with the original
+separators (`reassembleExpandedClauses`). If a model breaks the numbered-line
+contract, the worker falls back to the plain single-text prompt; if a valid
+numbered reply still loses one language, it retries once with the same note as
+above. Texts with fenced code, markdown lists, unclassified prose between
+clauses, or more than six segments stay on the plain prompt. The other four
+rewording actions are unchanged.
+
+Measured locally on `gemma4:e4b` (Ollama, `reasoning_effort: "none"`), `expand`
+only — not yet measured on Gemini 2.5 Flash:
+
+| Run (2026-12-08, `gemma4:e4b`) | 6 clause fixtures (`--fixtures clauses`, 5 runs) | + FR+EN mixed #3 (35 checks) | Added-language fails | Retries / format fails |
+|---|---|---|---|---|
+| Control (previous `main`) | 15/30 (13/30 first reply) | 19/35 (17/35 first reply) | 14 / 15 | 5 / 0 |
+| Numbered Expand (refined prompt, B2) | **26/30** (26/30 first reply) | **30/35** (30/35 first reply) | 2 / 3 | 0 / 0 |
+| Shipped code via `tools/action-eval.ts` | **21/30** (21/30 first reply) | — | 6 | 0 / 0 |
+
+Regression checks via `tools/action-eval.ts` on the same `gemma4:e4b`:
+`--fixtures mixed --actions expand --runs 3` scored 17/24 with the FR+EN
+clause-mixed fixture 3/3; `--fixtures monolingual --actions expand --runs 2`
+scored 8/8. Issue #1 stays open until measured on Gemini 2.5 Flash.
+
 **German needed nothing.** The German fixture, with English `feature flag` and
 `release` in it, kept them without any list: 50/50 and 49/50 on Gemini
 (2026-10-15, two runs of the same prompt) and 14/15 on `Qwen3-4B`

@@ -110,6 +110,18 @@ export interface LanguagePart {
   language: string;
 }
 
+/**
+ * One contiguous same-language segment of a clause-mixed text, together with
+ * the exact punctuation/whitespace (`trailing`) that separates it from the
+ * next segment (or closes the text). Partition invariant:
+ * `lead + segments.map((s) => s.text + s.trailing).join('') === text`.
+ */
+export interface ClauseSegment {
+  text: string;
+  language: string;
+  trailing: string;
+}
+
 const LANGUAGE_NAMES: Record<string, string> = {
   en: 'English',
   es: 'Spanish',
@@ -188,6 +200,66 @@ export function mixedClauses(text: string): LanguagePart[] {
     }
   }
   return capped.map(({ passage, language }) => ({ passage, language: LANGUAGE_NAMES[language]! }));
+}
+
+/**
+ * Partitions a clause-mixed text into contiguous same-language segments with
+ * exact surrounding separators, so Expand can ask the model to expand each
+ * numbered part in its own language in a single request without cross-clause
+ * translation or added-language leakage (issue #1).
+ *
+ * Returns `undefined` when the text is not a two-language English + other
+ * mixture, contains fenced code or markdown bullet lists, or splits into more
+ * than `MAX_PARTS` segments (callers then fall back to the single-text prompt).
+ */
+export function splitMixedClauses(text: string): { lead: string; segments: ClauseSegment[] } | undefined {
+  if (/^```/m.test(text) || /^\s*[-*•]\s/m.test(text)) return undefined;
+
+  const located: Array<{ start: number; end: number; language: string }> = [];
+  for (const match of text.matchAll(CLAUSE)) {
+    const raw = match[0];
+    const startOffset = raw.search(/\S/);
+    if (startOffset === -1) continue;
+    const passage = raw.trim();
+    const language = clauseLanguage(passage);
+    if (!language || passage.length > MAX_PART_LENGTH) continue;
+    const start = (match.index ?? 0) + startOffset;
+    located.push({ start, end: start + passage.length, language });
+  }
+
+  const languages = new Set(located.map((item) => item.language));
+  if (languages.size !== 2 || !languages.has('en')) return undefined;
+
+  // Merge adjacent clauses of the same language only within a single line so
+  // paragraph breaks stay intact in `trailing` and no numbered line has `\n`.
+  const merged: Array<{ start: number; end: number; language: string }> = [];
+  for (const item of located) {
+    const prev = merged[merged.length - 1];
+    if (prev && prev.language === item.language && !text.slice(prev.end, item.start).includes('\n')) {
+      prev.end = item.end;
+    } else {
+      merged.push({ ...item });
+    }
+  }
+
+  if (merged.length < 2 || merged.length > MAX_PARTS) return undefined;
+
+  const lead = text.slice(0, merged[0]!.start);
+  if (/\p{L}/u.test(lead)) return undefined;
+
+  const segments: ClauseSegment[] = merged.map((span, index) => {
+    const nextStart = index + 1 < merged.length ? merged[index + 1]!.start : text.length;
+    return {
+      text: text.slice(span.start, span.end),
+      language: LANGUAGE_NAMES[span.language]!,
+      trailing: text.slice(span.end, nextStart),
+    };
+  });
+  // Never leave unclassified prose sitting verbatim inside a separator where
+  // numbered Expand would skip expanding it.
+  if (segments.some((segment) => /\p{L}/u.test(segment.trailing))) return undefined;
+
+  return { lead, segments };
 }
 
 /**

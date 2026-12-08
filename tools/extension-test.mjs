@@ -152,6 +152,30 @@ function startStubProvider() {
         return;
       }
 
+      // Numbered Expand on clause-mixed text: "1. [Spanish] ...\n2. [English] ..."
+      if (/^1\. \[Spanish\]/.test(askedUser)) {
+        const key = askedUser;
+        const firstTime = !mixAsked.has(key);
+        mixAsked.add(key);
+        let content = '1. Ya terminé el informe completo.\n2. I just need to send it to Laura before lunch.';
+        if (askedUser.includes('num-once') && firstTime) {
+          content = '1. Ya terminé el informe completo.\n2. Solo necesito enviárselo a Laura antes del almuerzo.';
+        } else if (askedUser.includes('num-badfmt')) {
+          content = 'Unnumbered prose response that broke the contract.';
+        }
+        response.end(JSON.stringify({ model: 'stub-openai', choices: [{ message: { content }, finish_reason: 'stop' }] }));
+        return;
+      }
+      if (askedUser.includes('num-badfmt')) {
+        response.end(
+          JSON.stringify({
+            model: 'stub-openai',
+            choices: [{ message: { content: 'Ya terminé el informe entero, I just need to send it to Laura soon.' }, finish_reason: 'stop' }],
+          }),
+        );
+        return;
+      }
+
       // Reply in whichever shape the caller asked for.
       if (request.url.includes('/responses')) {
         response.end(
@@ -1860,7 +1884,7 @@ async function run() {
   // A rewrite of it that comes back all in one language is asked for once more.
   const rewrite = async (marker) => {
     seen.length = 0;
-    return page.evaluate((t) => chrome.runtime.sendMessage({ type: 'proofkey:run', actionId: 'expand', text: t }), `${clauses} ${marker}`);
+    return page.evaluate((t) => chrome.runtime.sendMessage({ type: 'proofkey:run', actionId: 'improve-writing', text: t }), `${clauses} ${marker}`);
   };
   const mixKept = await rewrite('mix-kept');
   check('a rewrite that keeps both languages costs one request', mixKept?.ok === true && seen.length === 1, `${seen.length} request(s)`);
@@ -1885,6 +1909,50 @@ async function run() {
   check('at temperature 0, where the same request gives the same reply, it is not asked again',
     mixCold?.ok === true && seen.length === 1, `${seen.length} request(s)`);
   await page.evaluate((value) => chrome.storage.local.set({ 'proofkey:settings': value }), beforeCold);
+
+  // Expand on clause-mixed text sends numbered per-language parts, reassembles cleanly,
+  // retries if the mixture was lost, and falls back to the plain prompt on broken format.
+  seen.length = 0;
+  const numOk = await page.evaluate(
+    (t) => chrome.runtime.sendMessage({ type: 'proofkey:run', actionId: 'expand', text: t }),
+    clauses,
+  );
+  check(
+    'Expand on clause-mixed text sends numbered language parts and reassembles cleanly in one call',
+    numOk?.ok === true &&
+      seen.length === 1 &&
+      /^1\. \[Spanish\] /.test(seen[0]?.body?.messages?.[1]?.content ?? '') &&
+      numOk.value.text === 'Ya terminé el informe completo. I just need to send it to Laura before lunch.',
+    JSON.stringify(numOk),
+  );
+
+  seen.length = 0;
+  const numOnce = await page.evaluate(
+    (t) => chrome.runtime.sendMessage({ type: 'proofkey:run', actionId: 'expand', text: t }),
+    'Ya terminé el informe, I just need to send it to Laura num-once.',
+  );
+  check(
+    'numbered Expand retries once when the first reply drops one language',
+    numOnce?.ok === true &&
+      seen.length === 2 &&
+      (seen[1]?.body?.messages?.[0]?.content ?? '').includes('An earlier rewrite of this text put all of it in one language') &&
+      numOnce.value.text.includes('I just need to send it'),
+    JSON.stringify(numOnce),
+  );
+
+  seen.length = 0;
+  const numBadFmt = await page.evaluate(
+    (t) => chrome.runtime.sendMessage({ type: 'proofkey:run', actionId: 'expand', text: t }),
+    'Ya terminé el informe, I just need to send it to Laura num-badfmt.',
+  );
+  check(
+    'numbered Expand falls back to the plain prompt when a model breaks the numbered format',
+    numBadFmt?.ok === true &&
+      seen.length === 2 &&
+      seen[1]?.body?.messages?.[1]?.content === 'Ya terminé el informe, I just need to send it to Laura num-badfmt.' &&
+      numBadFmt.value.text.includes('Ya terminé el informe entero'),
+    JSON.stringify(numBadFmt),
+  );
 
   // The setting is only worth having if it is visible and says what it did.
   await page.reload();

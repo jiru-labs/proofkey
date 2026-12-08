@@ -21,6 +21,7 @@ import {
   loadLexicon,
   lostMixture,
   mixedClauses,
+  splitMixedClauses,
 } from '../src/core/borrowed.ts';
 import { BUILT_IN_ACTIONS, composeSystemPrompt, emptyProfile, keptPassages } from '../src/core/prompts.ts';
 
@@ -169,6 +170,53 @@ check('nothing to lose in a text in one language',
   !lostMixture('Ich schicke dir die Unterlagen morgen früh, dann koennen wir am Freitag darüber sprechen.', 'Ich schicke dir die Unterlagen morgen.'));
 check('nor in one with borrowed words only',
   !lostMixture('El deadline es mañana pero todavia no tengo el draft.', 'El plazo es mañana pero todavía no tengo el borrador.'));
+
+console.log('\nsplitMixedClauses — exact partitioning for numbered Expand:');
+{
+  const rejoin = (split: NonNullable<ReturnType<typeof splitMixedClauses>>) =>
+    split.lead + split.segments.map((s) => s.text + s.trailing).join('');
+
+  const samples = [
+    'Ya terminé el informe, I just need to send it to Laura before lunch.',
+    "I'll call you tonight, mais je ne sais pas encore à quelle heure.",
+    'Ich schicke dir die Datei morgen, but please do not share it with the client yet.',
+    'Te mando las fotos ahora, they are from the trip we took last summer.',
+    'We can meet on Friday, se você ainda estiver na cidade.',
+    'El cliente ya aprobó el diseño que le mandamos, so we can start building the new version next week.',
+    "Je t'envoie le rapport après le standup, but I still need to review the numbers first.",
+    'Ya terminé el informe, que era muy largo, I just need to send it to Laura before lunch.',
+    'Ya terminé el informe.\n\nI just need to send it to Laura before lunch.',
+  ];
+  for (const sample of samples) {
+    const split = splitMixedClauses(sample);
+    check(
+      `exact partition: ${sample.slice(0, 40)}`,
+      split !== undefined && split.segments.length >= 2 && rejoin(split) === sample && split.segments.every((s) => !s.text.includes('\n')),
+      split ? `segments=${split.segments.length}` : 'undefined',
+    );
+  }
+  const merged = splitMixedClauses('Ya terminé el informe, que era muy largo, I just need to send it to Laura before lunch.');
+  equal(
+    'adjacent same-language clauses on one line merge into one segment',
+    merged?.segments.map((s) => s.language),
+    ['Spanish', 'English'],
+  );
+  const paraText = 'Ya terminé el informe.\n\nPero no tengo el tiempo para revisar eso.\n\nI just need to send it to Laura before lunch.';
+  const para = splitMixedClauses(paraText);
+  check(
+    'same-language paragraphs separated by newlines do not merge across newlines',
+    para !== undefined && para.segments.length === 3 && rejoin(para) === paraText,
+    para ? `segments=${para.segments.length}` : 'undefined',
+  );
+  check(
+    'unclassified prose left in a separator returns undefined rather than skipping it',
+    splitMixedClauses('Ya terminé el informe.\n\nTodavía falta revisar.\n\nI just need to send it to Laura before lunch.') === undefined,
+  );
+  check('monolingual text returns undefined', splitMixedClauses('This is only English, with two clauses.') === undefined);
+  check('borrowed words only returns undefined', splitMixedClauses('El deadline es mañana pero todavia no tengo el draft.') === undefined);
+  check('fenced code block returns undefined', splitMixedClauses('Ya terminé el informe:\n```ts\nconst x = 1;\n```\nI just need to send it.') === undefined);
+  check('markdown bullet list returns undefined', splitMixedClauses('- Ya terminé el informe\n- I just need to send it to Laura before lunch.') === undefined);
+}
 
 console.log(failures === 0 ? '\nBorrowed-word checks passed.' : `\n${failures} check(s) FAILED`);
 process.exit(failures === 0 ? 0 : 1);

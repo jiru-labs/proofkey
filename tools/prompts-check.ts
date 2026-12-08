@@ -55,6 +55,7 @@ import {
   actionTitle,
   keptWordShare,
   BUILT_IN_ACTIONS,
+  composeNumberedExpandPrompt,
   composeSystemPrompt,
   dropAddedFullStops,
   dropAddedTrailingSpaces,
@@ -62,7 +63,10 @@ import {
   emptyProfile,
   keepOuterWhitespace,
   keptPassages,
+  LOST_MIXTURE_NOTE,
   parseCheckReply,
+  parseNumberedExpandReply,
+  reassembleExpandedClauses,
   resolveTargetLanguage,
   TARGET_LANGUAGE,
   VARIETIES,
@@ -492,6 +496,99 @@ check(
   composeCheckPrompt(emptyProfile(), 1) === composeCheckPrompt(emptyProfile(), 8) &&
     composeCheckPrompt(emptyProfile(), 1) === composeCheckPrompt(emptyProfile(), 14),
 );
+
+console.log('\nNumbered Expand — clause-mixed expansion contract:');
+{
+  const expandAction = BUILT_IN_ACTIONS.find((a) => a.id === 'expand')!;
+  const segments = [
+    { text: 'Ya terminé el informe', language: 'Spanish', trailing: ', ' },
+    { text: 'I just need to send it to Laura before lunch', language: 'English', trailing: '.' },
+  ];
+  const text = 'Ya terminé el informe, I just need to send it to Laura before lunch.';
+  const first = composeNumberedExpandPrompt(expandAction, emptyProfile(), text, [], segments, false);
+  equal(
+    'userText formats numbered segments with their language labels',
+    first.userText,
+    '1. [Spanish] Ya terminé el informe\n2. [English] I just need to send it to Laura before lunch',
+  );
+  check(
+    'systemPrompt instructs self-contained per-part expansion without cross-part borrowing',
+    first.systemPrompt.includes('never borrow') && !first.systemPrompt.includes(LOST_MIXTURE_NOTE),
+  );
+  const retry = composeNumberedExpandPrompt(expandAction, emptyProfile(), text, [], segments, true);
+  check('retry systemPrompt adds LOST_MIXTURE_NOTE', retry.systemPrompt.includes(LOST_MIXTURE_NOTE));
+
+  equal(
+    'parseNumberedExpandReply strips numbers and accidental language tags',
+    parseNumberedExpandReply('1. [Spanish] Ya terminé todo el informe.\n2. I just need to email Laura.', 2),
+    ['Ya terminé todo el informe.', 'I just need to email Laura.'],
+  );
+  equal(
+    'parseNumberedExpandReply tolerates blank lines between numbered parts',
+    parseNumberedExpandReply('1. Parte uno\n\n2. Part two\n', 2),
+    ['Parte uno', 'Part two'],
+  );
+  check(
+    'parseNumberedExpandReply returns undefined on wrong line count or unnumbered text',
+    parseNumberedExpandReply('1. Solo una línea.', 2) === undefined &&
+      parseNumberedExpandReply('Unnumbered paragraph.', 2) === undefined,
+  );
+
+  equal(
+    'reassembleExpandedClauses drops trailing period before comma + lowercase continuation',
+    reassembleExpandedClauses(
+      '',
+      [
+        { text: 'Ich schicke dir die Datei morgen', language: 'German', trailing: ', ' },
+        { text: 'but please do not share it yet', language: 'English', trailing: '.' },
+      ],
+      ['Ich schicke dir die Datei morgen früh.', 'but please do not share it with anyone yet.'],
+    ),
+    'Ich schicke dir die Datei morgen früh, but please do not share it with anyone yet.',
+  );
+  equal(
+    'reassembleExpandedClauses keeps period and drops comma before capitalised continuation',
+    reassembleExpandedClauses(
+      '',
+      segments,
+      ['Ya terminé todo el informe detallado.', 'I just need to send it over to Laura before lunch.'],
+    ),
+    'Ya terminé todo el informe detallado. I just need to send it over to Laura before lunch.',
+  );
+  equal(
+    'reassembleExpandedClauses turns comma into period when lowercase second clause becomes capitalised',
+    reassembleExpandedClauses(
+      '',
+      [
+        { text: 'Te mando las fotos ahora', language: 'Spanish', trailing: ', ' },
+        { text: 'they are from the trip we took last summer', language: 'English', trailing: '.' },
+      ],
+      ['Te mando todas las fotos ahora mismo', 'These pictures are from the trip we took last summer.'],
+    ),
+    'Te mando todas las fotos ahora mismo. These pictures are from the trip we took last summer.',
+  );
+  equal(
+    'reassembleExpandedClauses keeps comma before English pronoun I when first clause has no period',
+    reassembleExpandedClauses(
+      '',
+      segments,
+      ['Ya terminé todo el informe', 'I just need to send it to Laura before lunch.'],
+    ),
+    'Ya terminé todo el informe, I just need to send it to Laura before lunch.',
+  );
+  equal(
+    'reassembleExpandedClauses preserves paragraph breaks and avoids double final period',
+    reassembleExpandedClauses(
+      '',
+      [
+        { text: 'Ya terminé el informe', language: 'Spanish', trailing: '.\n\n' },
+        { text: 'I just need to send it', language: 'English', trailing: '.' },
+      ],
+      ['Ya terminé todo el informe detallado.', 'I just need to send it right away.'],
+    ),
+    'Ya terminé todo el informe detallado.\n\nI just need to send it right away.',
+  );
+}
 
 console.log(failures === 0 ? '\nPrompt checks passed.' : `\n${failures} FAILED`);
 process.exit(failures === 0 ? 0 : 1);
