@@ -14,10 +14,17 @@
 // Publishing is the maintainer's: like `npm run release`, `publish` sends a build
 // to a public store and is never run by an assistant on its own.
 import { execFileSync } from 'node:child_process'
+import { setDefaultResultOrder } from 'node:dns'
 import { existsSync, readFileSync } from 'node:fs'
+import { setDefaultAutoSelectFamily } from 'node:net'
 import { createInterface } from 'node:readline'
 import { fileURLToPath } from 'node:url'
 import { readEnv, writeEnvValue, requireKeys } from './env.ts'
+
+// IPv4 first, one family at a time: Node's 250 ms happy-eyeballs turned a slow
+// IPv6 route into fetch ETIMEDOUT from ct/108 (see tools/release.ts).
+setDefaultAutoSelectFamily(false)
+setDefaultResultOrder('ipv4first')
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url)).replace(/\/$/, '')
 const API = 'https://api.addons.microsoftedge.microsoft.com'

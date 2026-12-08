@@ -8,9 +8,17 @@
 // published one, so the bump is the first thing checked and the first thing done.
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
+import { setDefaultResultOrder } from 'node:dns'
+import { setDefaultAutoSelectFamily } from 'node:net'
 import { existsSync, readFileSync, writeFileSync, rmSync, statSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { readEnv, requireKeys } from './env.ts'
+
+// Node's happy-eyeballs tries IPv6 first and gives each family 250 ms; on a host
+// whose IPv6 route is slow, fetch then dies with ETIMEDOUT halfway through a
+// release (seen from ct/108). IPv4 first, one family at a time.
+setDefaultAutoSelectFamily(false)
+setDefaultResultOrder('ipv4first')
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url)).replace(/\/$/, '')
 const MANIFEST = `${ROOT}/public/manifest.json`
@@ -156,8 +164,13 @@ if (missing.length > 0) {
 }
 requireKeys(env, ['CWS_CLIENT_ID', 'CWS_CLIENT_SECRET', 'CWS_REFRESH_TOKEN', 'CWS_ITEM_ID'])
 
+// A network error throws instead of returning a response, and an uncaught throw
+// would skip rollBack and leave the version bumped.
+const send = (what: string, url: string, init: RequestInit): Promise<Response> =>
+  fetch(url, init).catch((e: unknown) => rollBack(`network error while ${what} (${String(e)})`))
+
 step('Getting an access token')
-const tokenResponse = await fetch('https://oauth2.googleapis.com/token', {
+const tokenResponse = await send('getting the access token', 'https://oauth2.googleapis.com/token', {
   method: 'POST',
   headers: { 'content-type': 'application/x-www-form-urlencoded' },
   body: new URLSearchParams({
@@ -177,7 +190,8 @@ const accessToken = tokenBody.access_token
 const auth = { Authorization: `Bearer ${accessToken}`, 'x-goog-api-version': '2' }
 
 step('Uploading the package')
-const uploadResponse = await fetch(
+const uploadResponse = await send(
+  'uploading the package',
   `https://www.googleapis.com/upload/chromewebstore/v1.1/items/${env.CWS_ITEM_ID}`,
   { method: 'PUT', headers: auth, body: readFileSync(zipPath) },
 )
