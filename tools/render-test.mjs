@@ -1183,6 +1183,58 @@ async function run() {
     await page.evaluate(() => { window.__pkFrameNeeded = false; });
   }
 
+  // A busy toast with an action button switches from flex to grid; without a
+  // column of its own, the spinner auto-placed into 1/2 right on top of text.
+  {
+    console.log('\nbusy toast with action button:');
+    await page.setViewportSize({ width: 700, height: 820 });
+    await page.goto(`${BASE}?field=plain`, { waitUntil: 'load' });
+    await page.waitForSelector('#pk-harness-ready', { timeout: 5000 }).catch(() => {});
+
+    const layout = await page.evaluate(() => {
+      const shadow = document.getElementById('proofkey-root')?.shadowRoot;
+      if (!shadow) return null;
+      const node = document.createElement('div');
+      node.className = 'pk-toast pk-toast--busy pk-toast--with-action';
+      const spinner = document.createElement('span');
+      spinner.className = 'pk-spinner';
+      const text = document.createElement('span');
+      text.className = 'pk-toast__text';
+      text.textContent = 'Working… Fix grammar';
+      const action = document.createElement('button');
+      action.className = 'pk-toast__action';
+      action.textContent = 'Cancel';
+      const close = document.createElement('button');
+      close.className = 'pk-toast__close';
+      close.textContent = '×';
+      node.append(spinner, text, action, close);
+      shadow.append(node);
+      const box = (el) => {
+        const r = el.getBoundingClientRect();
+        return { x: r.x, y: r.y, w: r.width, h: r.height, right: r.right, bottom: r.bottom };
+      };
+      const measured = {
+        toast: box(node),
+        spinner: box(spinner),
+        text: box(text),
+        action: box(action),
+        close: box(close),
+      };
+      node.remove();
+      return measured;
+    });
+
+    check('spinner sits to the left of the text without overlapping it',
+      !!layout && layout.spinner.right <= layout.text.x,
+      layout ? `spinner ${Math.round(layout.spinner.x)}..${Math.round(layout.spinner.right)}, text ${Math.round(layout.text.x)}..${Math.round(layout.text.right)}` : 'no shadow root');
+    check('close button stays to the right of the text',
+      !!layout && layout.text.right <= layout.close.x,
+      layout ? `text right ${Math.round(layout.text.right)}, close x ${Math.round(layout.close.x)}` : 'no shadow root');
+    check('action button sits below the first row',
+      !!layout && layout.action.y >= layout.text.bottom,
+      layout ? `text bottom ${Math.round(layout.text.bottom)}, action y ${Math.round(layout.action.y)}` : 'no shadow root');
+  }
+
   // The one rating question. The worker decides when (tools/review-check.ts);
   // this is the content script's half: the plain "Applied" until told otherwise,
   // the question in its place the one time it is, and a button that asks the

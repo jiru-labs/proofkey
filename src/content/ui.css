@@ -103,6 +103,28 @@
   text-align: left;
 }
 
+/* Give the spinner its own column so it never shares or overflows into text. */
+.pk-toast--busy.pk-toast--with-action {
+  grid-template-columns: 3px auto minmax(0, 1fr) auto;
+}
+
+.pk-toast--busy.pk-toast--with-action .pk-spinner {
+  grid-area: 1 / 2;
+  align-self: center;
+}
+
+.pk-toast--busy.pk-toast--with-action .pk-toast__text {
+  grid-area: 1 / 3;
+}
+
+.pk-toast--busy.pk-toast--with-action .pk-toast__close {
+  grid-area: 1 / 4;
+}
+
+.pk-toast--busy.pk-toast--with-action .pk-toast__action {
+  grid-area: 2 / 2 / 3 / 5;
+}
+
 .pk-toast__action {
   flex: none;
   padding: 4px 11px;
