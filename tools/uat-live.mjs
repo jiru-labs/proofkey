@@ -7,6 +7,7 @@
  *
  *   npm run build
  *   xvfb-run -a node tools/uat-live.mjs            # Playwright's Chromium
+ *   xvfb-run -a node tools/uat-live.mjs --stub     # deterministic stub server (no Ollama needed)
  *   PROOFKEY_BROWSER=/usr/bin/brave-origin-stable xvfb-run -a node tools/uat-live.mjs
  *   UAT_ONLY=S3,S6 …                               # some scenarios only (S1–S8)
  *   UAT_DEBUG=1 …                                  # S7 prints each request and reply
@@ -32,7 +33,8 @@ const TAG = (process.env.PROOFKEY_BROWSER ?? 'chromium').split('/').pop();
 const EXT = `${WORK}ext`;
 const PROFILE = `${WORK}profile-${TAG}`;
 const UPSTREAM = new URL(process.env.PROOFKEY_UAT_OLLAMA ?? 'http://127.0.0.1:11434');
-const MODEL = process.env.PROOFKEY_UAT_MODEL ?? 'gemma4:e4b';
+const STUB = process.argv.includes('--stub') || process.env.UAT_STUB === '1';
+const MODEL = STUB ? 'stub-uat' : (process.env.PROOFKEY_UAT_MODEL ?? 'gemma4:e4b');
 const PAGE_PORT = 8790;
 const PROXY_PORT = 11435;
 const LOCAL = `http://127.0.0.1:${PAGE_PORT}`;
@@ -69,6 +71,47 @@ const pageServer = http.createServer(async (req, res) => {
   }
 });
 
+/** Deterministic OpenAI-compatible reply for `--stub` (editor/UI checks without a model server). */
+function stubCompletion(rawBody) {
+  let system = '';
+  let user = '';
+  try {
+    const parsed = JSON.parse(rawBody);
+    const msgs = Array.isArray(parsed.messages) ? parsed.messages : [];
+    system = String(msgs.find((m) => m.role === 'system')?.content ?? '');
+    user = String([...msgs].reverse().find((m) => m.role === 'user')?.content ?? '');
+  } catch {
+    // leave empty
+  }
+  let content = user;
+  if (/Translate the user's text into/i.test(system)) {
+    const lang = system.match(/into(?:\s|\n)+([A-Za-z]+)/)?.[1] ?? 'French';
+    content = lang === 'German' ? 'Das ist eine Beispielübersetzung.' : 'Ceci est une traduction exemple.';
+  } else {
+    const fixes = [
+      [/\bShe dont know where is the keys, and they was late to the meeting\./g, "She doesn't know where the keys are, and they were late to the meeting."],
+      [/\bhas send\b/g, 'has sent'],
+      [/\bshe dont\b/g, "she doesn't"],
+      [/\bhave a error\b/g, 'have an error'],
+      [/\bTheir going\b/g, "They're going"],
+      [/\btomorow\b/g, 'tomorrow'],
+      [/\bwonderfull\b/g, 'wonderful'],
+      [/\bbeatiful\b/g, 'beautiful'],
+      [/\bdefinately\b/g, 'definitely'],
+      [/\bfreind\b/g, 'friend'],
+      [/\bsandwhiches\b/g, 'sandwiches'],
+      [/(^|[.!?]\s+|\d+\.\s+)([a-z])/g, (_, p, c) => `${p}${c.toUpperCase()}`],
+    ];
+    for (const [pattern, replacement] of fixes) content = content.replace(pattern, replacement);
+  }
+  return JSON.stringify({
+    id: 'chatcmpl-stub',
+    object: 'chat.completion',
+    model: MODEL,
+    choices: [{ index: 0, message: { role: 'assistant', content }, finish_reason: 'stop' }],
+  });
+}
+
 const proxy = http.createServer((req, res) => {
   const chunks = [];
   req.on('data', (c) => chunks.push(c));
@@ -76,6 +119,26 @@ const proxy = http.createServer((req, res) => {
     const body = Buffer.concat(chunks);
     const entry = req.method === 'POST' ? { url: req.url, body: body.toString(), reply: '', done: false } : null;
     if (entry) sent.push(entry);
+    if (STUB) {
+      if (req.url === '/api/tags') {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ models: [{ name: MODEL }] }));
+        return;
+      }
+      if (req.method === 'POST' && req.url?.endsWith('/chat/completions')) {
+        const payload = stubCompletion(body.toString());
+        if (entry) {
+          entry.reply = payload;
+          entry.done = true;
+        }
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(payload);
+        return;
+      }
+      res.writeHead(404);
+      res.end('not found');
+      return;
+    }
     const upstream = http.request(
       { host: UPSTREAM.hostname, port: UPSTREAM.port || 80, path: req.url, method: req.method, headers: { ...req.headers, host: UPSTREAM.host } },
       (up) => {
@@ -294,8 +357,8 @@ for (const ed of EDITORS.filter(() => want('S5'))) {
     await page.keyboard.press('Alt+KeyG');
     const t = await waitToast();
     let text = (await box.innerText()).trim();
-    console.log(`  toast: ${t}\n  text: ${JSON.stringify(text.slice(-200))}`);
-    check(`S5 ${ed.name}: the fix is written`, !/she dont|they was/i.test(text) && /keys/.test(text));
+    console.log(`  toast: ${t}\n  text: ${JSON.stringify(text.length > 240 ? `${text.slice(0, 120)} … ${text.slice(-120)}` : text)}`);
+    check(`S5 ${ed.name}: the fix is written`, !/she dont|they was/i.test(text) && /late to the meeting/i.test(text) && /keys/i.test(text));
     await page.keyboard.press('Control+End');
     await page.keyboard.type(' ZZ');
     await page.waitForTimeout(400);

@@ -32,6 +32,7 @@
     "test:provider": "node tools/provider-test.mjs",
     "test:upgrade": "node tools/upgrade-test.mjs",
     "uat": "node tools/uat-live.mjs",
+    "test:editors": "UAT_ONLY=S5 node tools/uat-live.mjs --stub",
     "shots": "node tools/store-shots.mjs",
     "gif": "node tools/demo-gif.mjs",
     "token": "node --experimental-strip-types tools/get-refresh-token.ts",
