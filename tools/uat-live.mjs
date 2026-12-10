@@ -44,6 +44,8 @@ const EDITORS = [
   // quilljs.com's own editors did not take a click (2026-11-29); the library itself does.
   { name: 'Quill', url: `${LOCAL}/quill.html`, sel: '.ql-editor' },
   { name: 'CKEditor 5', url: 'https://ckeditor.com/ckeditor-5/demo/feature-rich/', sel: '.ck-editor__editable' },
+  // Classic TinyMCE renders its editable body inside a same-origin about:srcdoc iframe.
+  { name: 'TinyMCE', url: `${LOCAL}/tinymce.html`, frame: 'iframe.tox-edit-area__iframe', sel: 'body#tinymce' },
 ];
 const ORIGINS = [LOCAL, ...new Set(EDITORS.map((e) => new URL(e.url).origin))];
 
@@ -215,11 +217,18 @@ const page = context.pages()[0] ?? (await context.newPage());
 const errors = [];
 page.on('pageerror', (e) => errors.push(e.message));
 
-const toast = () => page.evaluate(() => document.getElementById('proofkey-root')?.shadowRoot?.querySelector('.pk-toast')?.textContent?.trim() ?? '');
-const waitToast = async (ms = 90000) => {
+const toast = (frameSel) =>
+  frameSel
+    ? page.evaluate(
+        (sel) =>
+          document.querySelector(sel)?.contentDocument?.getElementById('proofkey-root')?.shadowRoot?.querySelector('.pk-toast')?.textContent?.trim() ?? '',
+        frameSel,
+      )
+    : page.evaluate(() => document.getElementById('proofkey-root')?.shadowRoot?.querySelector('.pk-toast')?.textContent?.trim() ?? '');
+const waitToast = async (ms = 90000, frameSel) => {
   const until = Date.now() + ms;
   while (Date.now() < until) {
-    const t = await toast().catch(() => '');
+    const t = await toast(frameSel).catch(() => '');
     if (t && !/^(Checking|Working|Thinking|Fixing)/i.test(t)) return t;
     await page.waitForTimeout(250);
   }
@@ -345,7 +354,7 @@ for (const ed of EDITORS.filter(() => want('S5'))) {
   console.log(`\nS5 ${ed.name}:`);
   try {
     await page.goto(ed.url, { waitUntil: 'domcontentloaded', timeout: 45000 });
-    const box = page.locator(ed.sel).first();
+    const box = (ed.frame ? page.frameLocator(ed.frame) : page).locator(ed.sel).first();
     await box.waitFor({ timeout: 30000 });
     await page.waitForTimeout(1500);
     await box.click();
@@ -355,7 +364,7 @@ for (const ed of EDITORS.filter(() => want('S5'))) {
     await page.waitForTimeout(400);
     await page.keyboard.press('Control+KeyA');
     await page.keyboard.press('Alt+KeyG');
-    const t = await waitToast();
+    const t = await waitToast(90000, ed.frame);
     let text = (await box.innerText()).trim();
     console.log(`  toast: ${t}\n  text: ${JSON.stringify(text.length > 240 ? `${text.slice(0, 120)} … ${text.slice(-120)}` : text)}`);
     check(`S5 ${ed.name}: the fix is written`, !/she dont|they was/i.test(text) && /late to the meeting/i.test(text) && /keys/i.test(text));

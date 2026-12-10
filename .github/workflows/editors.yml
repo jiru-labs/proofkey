@@ -1,0 +1,40 @@
+# Weekly check of the built extension against real rich-text editor engines
+# (ProseMirror, Lexical, Quill, CKEditor 5, TinyMCE) using the deterministic
+# local stub server (--stub). No secrets, no provider keys. Kept out of
+# verify.yml because it loads public editor demos and CDNs.
+name: editors
+
+on:
+  schedule:
+    - cron: '0 7 * * 1'
+  workflow_dispatch:
+
+concurrency:
+  group: editors
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  editors:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - uses: actions/cache@v4
+        id: playwright-cache
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
+      - run: npx playwright install --with-deps chromium
+        if: steps.playwright-cache.outputs.cache-hit != 'true'
+      - run: npx playwright install-deps chromium
+        if: steps.playwright-cache.outputs.cache-hit == 'true'
+      - run: npm run build
+      - run: xvfb-run -a npm run test:editors

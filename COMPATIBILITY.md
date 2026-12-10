@@ -69,6 +69,8 @@ editors; engines are what the code branches on (`src/content/target.ts`).
 | **ProseMirror** (Notion-like, many CMSes) | Same path as Lexical | `Verified` on the public demo | 2026-09-16, prosemirror.net/examples/basic: as the editor-demo run below |
 | **Slate** (Discord) | Same path as Lexical | `Verified` on the public demo | 2026-09-16, slatejs.org/examples/richtext: as the editor-demo run below |
 | **Draft.js** (older X/Twitter) | Same path as Lexical | `Verified` on the public demo | 2026-09-16, draftjs.org: as the editor-demo run below |
+| **CKEditor 5** | Same path as Lexical | `Tested` (weekly `test:editors`) | `npm run test:editors` (`tools/uat-live.mjs --stub`), ckeditor.com/ckeditor-5/demo/feature-rich, Chromium 159: Fix grammar via shortcut writes cleanly and typing afterwards lands at the end |
+| **TinyMCE 7** (classic `about:srcdoc` iframe) | Same path inside an `about:srcdoc` iframe (`matchOriginAsFallback` + `senderOrigin`, on `main`, not yet in a release) | `Tested` (weekly `test:editors`) | 2026-12-10, `tools/uat-pages/tinymce.html` (TinyMCE 7.9.1 GPL via jsDelivr), Chromium 159, `289a52d`: Fix grammar via shortcut applies inside `iframe.tox-edit-area__iframe` (`Applied.`) and typing afterwards lands at the end. Live checking and real CMS wrappers (e.g. WordPress) are not measured here |
 | CodeMirror / Monaco (code editors) | Out of scope; ProofKey is not a code assistant | `Untested` | — |
 | Canvas-rendered text (Google Docs) | There is no DOM text to underline or replace | `Not supported` | Docs paints text to a canvas |
 
@@ -254,6 +256,19 @@ Once granted, the frame origin follows the page: the toolbar toggle on
 `www.icloud.com` switches `www-mail.icloud-sandbox.com` with it, so a frame the
 user switched off does not keep spending the key. That is `frameOrigins` in the
 settings, page origin to frame origins.
+
+**Same-origin `about:srcdoc` / `about:blank` iframes (on `main`, not yet in a
+release, 2026-12-10).** Classic iframe editors such as TinyMCE render their
+editable `<body>` inside an `<iframe srcdoc="…">` whose URL is `about:srcdoc`
+while inheriting the host page's origin. Before `289a52d`, `allFrames: true`
+alone did not inject into `about:srcdoc` frames and `originOf(sender.url)`
+returned `null` for them. `registerContentScripts` now sets
+`matchOriginAsFallback: true` and the worker resolves the frame's origin via
+`senderOrigin` (`sender.url`, then Chrome's inherited `sender.origin`, keeping
+sandboxed opaque frames at `null`). Covered in `test:ext` (same-origin `srcdoc`
+shortcut works; sandboxed `srcdoc` stays inactive) and in `npm run test:editors`
+on real TinyMCE 7.9.1 (11/0 across ProseMirror, Lexical, Quill, CKEditor 5 and
+TinyMCE, run weekly in `.github/workflows/editors.yml`).
 
 The fixture is the same shape as the real sites; it is not them, so both rows kept
 `requires a manual origin grant` until the published 0.1.7 build was run on each,
