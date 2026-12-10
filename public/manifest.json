@@ -1,9 +1,9 @@
 {
   "manifest_version": 3,
-  "name": "ProofKey: AI Grammar Checker & Writing Assistant with Your Own API Key",
+  "name": "ProofKey: AI Grammar Checker & Translator (Local or Own API Key)",
   "short_name": "ProofKey",
   "version": "0.1.31",
-  "description": "Grammar checker that can run free on your computer, or with your own AI key. Private, open source: no account, no telemetry.",
+  "description": "Check grammar and translate in any language, free on your computer or with your own AI key. Private, open source, no account.",
   "minimum_chrome_version": "116",
   "permissions": ["storage", "contextMenus", "activeTab", "scripting", "offscreen"],
   "optional_host_permissions": ["http://*/*", "https://*/*"],
