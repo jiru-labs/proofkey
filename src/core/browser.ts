@@ -105,6 +105,40 @@ export function originMatchPattern(origin: string): string | null {
   }
 }
 
+/**
+ * The HTTP(S) origin of a URL, or null for opaque/non-web schemes
+ * (`file://`, `about:blank`, `about:srcdoc`, `data:`, `"null"`).
+ */
+export function httpOrigin(url: string | undefined): string | null {
+  if (!url) return null;
+  try {
+    const parsed = new URL(url);
+    // Reject opaque origins (file://, about:blank, data:) whose `.origin` is the truthy string "null".
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+    return parsed.origin;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Origin of a message sender frame.
+ *
+ * A same-origin `about:blank` or `about:srcdoc` subframe (classic iframe
+ * editors like TinyMCE) reports `sender.url === 'about:srcdoc'` while Chrome
+ * sets `sender.origin` to the inherited host origin. A sandboxed opaque
+ * subframe reports `sender.origin === 'null'` and stays null — we only fall
+ * back to `sender.tab.url` when `sender.url` is absent altogether, never to
+ * override an opaque or cross-origin frame.
+ */
+export function senderOrigin(sender: {
+  url?: string;
+  origin?: string;
+  tab?: { url?: string };
+}): string | null {
+  return httpOrigin(sender.url) ?? httpOrigin(sender.origin) ?? (!sender.url ? httpOrigin(sender.tab?.url) : null);
+}
+
 /** Injectable pages exclude extension stores and browser-internal schemes. */
 export function isInjectableUrl(url: string | undefined): boolean {
   if (!url) return false;

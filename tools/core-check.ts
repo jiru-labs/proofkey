@@ -7,7 +7,7 @@
  */
 
 import { exportBackup, parseBackup } from '../src/core/backup.ts';
-import { isInjectableUrl, normalizeOrigin, originMatchPattern } from '../src/core/browser.ts';
+import { httpOrigin, isInjectableUrl, normalizeOrigin, originMatchPattern, senderOrigin } from '../src/core/browser.ts';
 import { getPreset, keepLoadedBody, liveModel, replacementModel } from '../src/core/presets.ts';
 import { complete as anthropicComplete } from '../src/core/providers/anthropic.ts';
 import { complete as chatComplete, warmUp } from '../src/core/providers/chatCompletions.ts';
@@ -142,6 +142,28 @@ console.log('\nbrowser:');
   check('isInjectableUrl rejects chrome://', !isInjectableUrl('chrome://settings'));
   check('isInjectableUrl allows https://', isInjectableUrl('https://mail.google.com'));
   check('originMatchPattern rejects file://', originMatchPattern('file:///tmp/a.html') === null);
+  check('httpOrigin rejects about:srcdoc', httpOrigin('about:srcdoc') === null);
+  check('httpOrigin rejects "null"', httpOrigin('null') === null);
+  check(
+    'senderOrigin uses sender.url for normal pages',
+    senderOrigin({ url: 'https://a.test/page', origin: 'https://a.test', tab: { url: 'https://a.test/page' } }) === 'https://a.test',
+  );
+  check(
+    'senderOrigin keeps cross-origin iframe on its own origin',
+    senderOrigin({ url: 'https://frame.test/ed', origin: 'https://frame.test', tab: { url: 'https://host.test/' } }) === 'https://frame.test',
+  );
+  check(
+    'senderOrigin resolves about:srcdoc via inherited sender.origin (TinyMCE shape)',
+    senderOrigin({ url: 'about:srcdoc', origin: 'https://host.test', tab: { url: 'https://host.test/post' } }) === 'https://host.test',
+  );
+  check(
+    'senderOrigin rejects sandboxed about:srcdoc with opaque origin instead of leaking tab url',
+    senderOrigin({ url: 'about:srcdoc', origin: 'null', tab: { url: 'https://host.test/post' } }) === null,
+  );
+  check(
+    'senderOrigin falls back to tab.url only when sender.url is absent',
+    senderOrigin({ tab: { url: 'https://host.test/post' } }) === 'https://host.test',
+  );
 }
 
 console.log('\nstorage & presets:');

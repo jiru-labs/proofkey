@@ -65,12 +65,18 @@ function startStubProvider() {
           '<!doctype html><title>host</title>'
           + `<iframe id="listed-nowhere" src="http://localhost:${ALT_PORT}/frame-child"></iframe>`
           + `<iframe id="never-granted" src="http://127.0.0.1:${PORT}/frame-child"></iframe>`;
+        const srcdocHost =
+          '<!doctype html><title>srcdoc-host</title>'
+          + '<iframe id="srcdoc-ed" srcdoc="<!doctype html><body contenteditable=&quot;true&quot;>Their is a lot to do.</body>"></iframe>'
+          + '<iframe id="sandbox-ed" sandbox="allow-scripts" srcdoc="<!doctype html><body contenteditable=&quot;true&quot;>sandboxed</body>"></iframe>';
         response.end(
-          request.url.startsWith('/frame-host-x')
-            ? crossHost
-            : request.url.startsWith('/frame-host')
-              ? '<!doctype html><title>host</title><iframe src="/frame-child"></iframe>'
-              : '<!doctype html><title>child</title><textarea>i has an eror</textarea>',
+          request.url.startsWith('/frame-host-srcdoc')
+            ? srcdocHost
+            : request.url.startsWith('/frame-host-x')
+              ? crossHost
+              : request.url.startsWith('/frame-host')
+                ? '<!doctype html><title>host</title><iframe src="/frame-child"></iframe>'
+                : '<!doctype html><title>child</title><textarea>i has an eror</textarea>',
         );
         return;
       }
@@ -1302,6 +1308,11 @@ async function run() {
       'without allFrames the script reaches the top frame only, so any site whose '
         + 'editor lives in an iframe gets no underlines, no badge and no error',
     );
+    check(
+      'and for about:blank / srcdoc subframes inheriting a granted origin',
+      script?.matchOriginAsFallback === true,
+      'without matchOriginAsFallback, classic iframe editors like TinyMCE (about:srcdoc) get nothing',
+    );
 
     // The registration object can say the right thing and the script still not
     // arrive, so this walks a real frame tree. A page serving a same-origin
@@ -1321,6 +1332,93 @@ async function run() {
       'granted origin, matching pattern — if this fails the frame gets nothing at all',
     );
     await framePage.close();
+
+    // Same-origin srcdoc iframe (TinyMCE's shape): URL is about:srcdoc while
+    // the inherited origin matches the granted host; a sandboxed srcdoc iframe
+    // has an opaque origin ("null") and must get no shortcuts even though
+    // Chrome's matchOriginAsFallback injects into precursor-matched frames.
+    {
+      const prevSettings = await page.evaluate(async (stubOrigin) => {
+        const all = await chrome.storage.local.get('proofkey:settings');
+        const prev = all['proofkey:settings'] ?? {};
+        const stubConn = {
+          id: 'srcdoc-stub',
+          label: 'Stub',
+          presetId: 'custom',
+          transport: 'chat_completions',
+          baseUrl: `${stubOrigin}/v1`,
+          apiKey: '',
+          model: 'stub-openai',
+          authStyle: 'none',
+          extraHeaders: {},
+          extraBody: {},
+          extraQuery: {},
+          maxOutputTokens: 256,
+        };
+        const next = {
+          ...prev,
+          connections: [stubConn, ...(prev.connections ?? [])],
+          activeConnectionId: 'srcdoc-stub',
+          builtInOverrides: {
+            ...(prev.builtInOverrides ?? {}),
+            'fix-grammar': { ...(prev.builtInOverrides?.['fix-grammar'] ?? {}), shortcut: 'Alt+KeyG' },
+          },
+          shortcutOrigins: [stubOrigin],
+        };
+        await chrome.storage.local.set({ 'proofkey:settings': next });
+        return prev;
+      }, origin);
+      await page.waitForTimeout(500);
+
+      const srcdocPage = await context.newPage();
+      await srcdocPage.goto(`${origin}/frame-host-srcdoc`);
+      await srcdocPage.waitForTimeout(1200);
+      const srcdocFrame = await srcdocPage.locator('#srcdoc-ed').elementHandle().then((h) => h?.contentFrame() ?? null);
+      const sandboxFrame = await srcdocPage.locator('#sandbox-ed').elementHandle().then((h) => h?.contentFrame() ?? null);
+      const inSrcdoc = srcdocFrame ? await marker(srcdocFrame) : false;
+      check(
+        'the content script lands in a same-origin srcdoc subframe',
+        inSrcdoc,
+        'about:srcdoc inheriting a granted origin (TinyMCE shape)',
+      );
+
+      let srcdocText = 'Their is a lot to do.';
+      if (srcdocFrame && inSrcdoc) {
+        await srcdocFrame.locator('body').click();
+        await srcdocPage.keyboard.press('Control+KeyA');
+        await srcdocPage.keyboard.press('Alt+KeyG');
+        for (const until = Date.now() + 8000; Date.now() < until; ) {
+          srcdocText = (await srcdocFrame.locator('body').innerText()).trim();
+          if (srcdocText !== 'Their is a lot to do.') break;
+          await srcdocPage.waitForTimeout(200);
+        }
+      }
+      check(
+        'a shortcut fixes text inside the same-origin srcdoc subframe',
+        srcdocText === 'There is a lot to do.',
+        JSON.stringify(srcdocText),
+      );
+
+      const seenBeforeSandbox = seen.length;
+      if (sandboxFrame) {
+        await sandboxFrame.locator('body').click();
+        await srcdocPage.keyboard.press('Control+KeyA');
+        await srcdocPage.keyboard.press('Alt+KeyG');
+        await srcdocPage.waitForTimeout(800);
+      }
+      const sandboxText = sandboxFrame ? (await sandboxFrame.locator('body').innerText()).trim() : '';
+      check(
+        'a sandboxed srcdoc subframe (opaque origin) gets no shortcuts',
+        seen.length === seenBeforeSandbox && sandboxText === 'sandboxed',
+        `${seen.length - seenBeforeSandbox} request(s), text=${JSON.stringify(sandboxText)}`,
+      );
+      await srcdocPage.close();
+
+      await page.evaluate(async (prev) => {
+        await chrome.storage.local.set({ 'proofkey:settings': prev });
+      }, prevSettings);
+      await page.waitForTimeout(500);
+    }
 
     // A frame on another origin. The registration above cannot reach it, and
     // neither can a grant on its own: the origin has to be granted, listed and

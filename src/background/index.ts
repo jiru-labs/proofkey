@@ -1,9 +1,11 @@
 import {
   hasDynamicContentScripts,
   hasScriptingApi,
+  httpOrigin,
   injectFiles,
   isInjectableUrl,
   originMatchPattern,
+  senderOrigin,
 } from '../core/browser';
 import type {
   AppliedResult,
@@ -269,6 +271,11 @@ async function syncRegistrationPass(): Promise<void> {
       // moment focus lands in a frame this registration does not reach.
       // See COMPATIBILITY.md, "Editors in iframes".
       allFrames: true,
+      // Classic iframe editors (TinyMCE, etc.) render in `about:srcdoc` or
+      // `about:blank` frames inheriting the host page's origin. Chrome matches
+      // only frames whose precursor origin is in `granted`, leaving sandboxed
+      // opaque frames and cross-origin frames untouched.
+      matchOriginAsFallback: true,
     };
 
     if (existing) await chrome.scripting.updateContentScripts([script]);
@@ -609,7 +616,7 @@ async function newsAct(id: string): Promise<Result<string>> {
  * registration cannot cover it and nothing loads the script there.
  */
 async function siteOffer(sender: chrome.runtime.MessageSender): Promise<Result<SiteOffer>> {
-  const origin = originOf(sender.url ?? sender.tab?.url);
+  const origin = senderOrigin(sender);
   const pattern = origin ? originMatchPattern(origin) : null;
   if (!origin || !pattern) return { ok: true, value: { needed: false } };
 
@@ -629,7 +636,7 @@ async function siteOffer(sender: chrome.runtime.MessageSender): Promise<Result<S
  * checking — already on for the origin — loads with the page from then on.
  */
 async function siteGrant(sender: chrome.runtime.MessageSender): Promise<Result<SiteGrant>> {
-  const origin = originOf(sender.url ?? sender.tab?.url);
+  const origin = senderOrigin(sender);
   const pattern = origin ? originMatchPattern(origin) : null;
   if (!origin || !pattern) {
     return { ok: false, error: 'This page has no address ProofKey can be allowed on.' };
@@ -663,9 +670,9 @@ async function frameOffer(
   sender: chrome.runtime.MessageSender,
   rawOrigin: string,
 ): Promise<Result<FrameOffer>> {
-  const origin = originOf(rawOrigin);
+  const origin = httpOrigin(rawOrigin);
   const pattern = origin ? originMatchPattern(origin) : null;
-  const parent = originOf(sender.url ?? sender.tab?.url);
+  const parent = senderOrigin(sender);
   if (!origin || !pattern || !parent || origin === parent) return { ok: true, value: { needed: false } };
 
   const settings = await loadSettings();
@@ -691,9 +698,9 @@ async function frameGrant(
   sender: chrome.runtime.MessageSender,
   rawOrigin: string,
 ): Promise<Result<FrameGrant>> {
-  const origin = originOf(rawOrigin);
+  const origin = httpOrigin(rawOrigin);
   const pattern = origin ? originMatchPattern(origin) : null;
-  const parent = originOf(sender.url ?? sender.tab?.url);
+  const parent = senderOrigin(sender);
   if (!origin || !pattern || !parent) {
     return { ok: false, error: `"${rawOrigin}" is not an address ProofKey can be allowed on.` };
   }
@@ -935,7 +942,7 @@ async function setLive(
   sender: chrome.runtime.MessageSender,
   enabled: boolean,
 ): Promise<Result<boolean>> {
-  const origin = originOf(sender.url ?? sender.tab?.url);
+  const origin = senderOrigin(sender);
   if (!origin) return { ok: false, error: 'This page has no origin ProofKey can remember.' };
 
   await updateSettings((settings) => {
@@ -1227,7 +1234,7 @@ async function explain(
 
 async function buildContentState(sender: chrome.runtime.MessageSender): Promise<ContentState> {
   const settings = await loadSettings();
-  const origin = originOf(sender.url ?? sender.tab?.url);
+  const origin = senderOrigin(sender);
   const liveTarget = liveChain(settings)[0];
 
   return {
@@ -1260,18 +1267,6 @@ async function buildContentState(sender: chrome.runtime.MessageSender): Promise<
       },
     }),
   };
-}
-
-function originOf(url: string | undefined): string | null {
-  if (!url) return null;
-  try {
-    const parsed = new URL(url);
-    // Reject opaque origins (file://, about:blank, data:) whose `.origin` is the truthy string "null".
-    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
-    return parsed.origin;
-  } catch {
-    return null;
-  }
 }
 
 let badgeTimer: ReturnType<typeof setTimeout> | undefined;
