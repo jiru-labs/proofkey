@@ -370,7 +370,7 @@ visible", which is [weaker than it sounds](#caveats):
 |---|---|---|
 | **Live check** | `gemini-2.5-flash-lite` + `reasoning_effort: "none"` | 14/14 on every run, no false alarms, and the cheapest model on the page at $0.14 per 1,000 checks. Both the best and the cheapest, which is not how this usually goes. |
 | **If latency matters more** | `gemini-3.1-flash-lite` | 250ms faster (918ms vs 1173ms), 13/14 and equally stable, at 3× the price. For as-you-type underlines that trade is worth considering. |
-| **Quick actions** | `gemini-3.5-flash-lite` | The preset's default since 0.1.21 (0.1.20 and earlier default to `gemini-2.5-flash`, which Google routes to this model on 2026-12-01). Measured 2026-11-09, see the table below. The quick-action prompts were measured on `gemini-2.5-flash` and **not** re-run on this model. |
+| **Quick actions** | `gemini-3.5-flash-lite` | The preset's default since 0.1.21 (0.1.20 and earlier default to `gemini-2.5-flash`, retired on 2026-12-01). Measured 2026-11-09 on live check and 2026-12-10 on `expand` (mixed and clause-mixed sets); the other quick actions were measured on `gemini-2.5-flash` and **not** re-run on this model. |
 | **Avoid for live check** | 3.5-flash, 3.6-flash, 2.5-pro | 4–20× the cost on a task a flash-lite model does perfectly. |
 
 **Caveat on the quick-actions row.** `npm run eval` exercises the live-check
@@ -2028,7 +2028,7 @@ clauses, or more than six segments stay on the plain prompt. The other four
 rewording actions are unchanged.
 
 Measured locally on `gemma4:e4b` (Ollama, `reasoning_effort: "none"`), `expand`
-only — not yet measured on Gemini 2.5 Flash:
+only:
 
 | Run (2026-12-08, `gemma4:e4b`) | 6 clause fixtures (`--fixtures clauses`, 5 runs) | + FR+EN mixed #3 (35 checks) | Added-language fails | Retries / format fails |
 |---|---|---|---|---|
@@ -2039,7 +2039,28 @@ only — not yet measured on Gemini 2.5 Flash:
 Regression checks via `tools/action-eval.ts` on the same `gemma4:e4b`:
 `--fixtures mixed --actions expand --runs 3` scored 17/24 with the FR+EN
 clause-mixed fixture 3/3; `--fixtures monolingual --actions expand --runs 2`
-scored 8/8. Issue #1 stays open until measured on Gemini 2.5 Flash.
+scored 8/8.
+
+Measured on Gemini on 2026-12-10 through OpenRouter (served by Google).
+`google/gemini-2.5-flash` returned HTTP 404 on OpenRouter (retired by Google on
+2026-12-01), so the shipped code was measured on its replacement and current
+Gemini preset default, `google/gemini-3.5-flash-lite` (`--reasoning off`,
+because OpenRouter rejects `reasoning_effort: "none"` on this model):
+
+| Fixture set (2026-12-10, `google/gemini-3.5-flash-lite` via OpenRouter) | Kept mixture (scorer) | Added-language fails | Lost-language / replaced fails | Retries | Cost (`/api/v1/key`) |
+|---|---|---|---|---|---|
+| `--fixtures clauses --actions expand --runs 10` (60 checks) | **54/60** | 6 | **0** | 0 | $0.0147 |
+| `--fixtures mixed --actions expand --runs 5` (40 checks) | **36/40** (FR+EN 5/5) | 4 | **0** | 0 | $0.0163 |
+
+Reading all 100 outputs: every single failure kept every original clause and
+borrowed word intact and only used an overlapping word in the newly added prose
+(on `clauses`: 1 `yet` in the English expansion while French kept `encore`, and
+5 `semana`, `design` or `approved` on the longer Spanish/English fixture while
+both original clauses stayed verbatim; on `mixed`: 1 `Funktion` in German, 2
+`tomorrow` in English, 1 `中止` in Japanese). Both runs together cost $0.031,
+read off `/api/v1/key`. There is no paired control on `gemini-3.5-flash-lite`
+itself (the paired A/B above is on local `gemma4:e4b`, and `gemini-2.5-flash` is
+no longer served).
 
 **German needed nothing.** The German fixture, with English `feature flag` and
 `release` in it, kept them without any list: 50/50 and 49/50 on Gemini
