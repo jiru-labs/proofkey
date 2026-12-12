@@ -2181,9 +2181,10 @@ async function run() {
   // key without apiKeysLocal is a cleared one and its copy goes; with the mark
   // it is kept. Sync is written the way another computer's would be, so the
   // worker has to notice it on its own.
-  // Settings left sync in 0.1.27. The first read after the update copies them
-  // to storage.local, once; sync stays as it was for computers that have not
-  // updated. Keys keep their own local record, as since 0.1.19.
+  // Settings left sync in 0.1.27. The first read copies any settings still in
+  // sync to storage.local and removes the synced copy; an already-local profile
+  // with a leftover synced copy removes it once as well. Keys keep their own
+  // local record, as since 0.1.19.
   console.log('\nsettings move from sync to this computer:');
   {
     const localKeys = () => page.evaluate(async () => (await chrome.storage.local.get('proofkey:apiKeys'))['proofkey:apiKeys']);
@@ -2197,7 +2198,8 @@ async function run() {
         await chrome.storage.sync.set({ 'proofkey:settings': syncValue });
         if (keys) await chrome.storage.local.set({ 'proofkey:apiKeys': keys });
         else await chrome.storage.local.remove('proofkey:apiKeys');
-        await chrome.storage.local.remove('proofkey:settings');
+        await chrome.storage.session.remove('proofkey:migratedFromSync');
+        await chrome.storage.local.remove(['proofkey:settings', 'proofkey:syncCleared']);
       }, { syncValue, keys });
       await page.reload();
       await page.waitForTimeout(600);
@@ -2218,7 +2220,7 @@ async function run() {
         && !/test-key|second-key/.test(JSON.stringify(moved)),
       JSON.stringify(keys));
     const syncAfter = await syncSettings();
-    check('sync keeps the settings, for computers not yet updated, without the keys',
+    check('sync keeps the settings during the update session, without the keys',
       syncAfter?.connections?.length === 2 && !/test-key|second-key/.test(JSON.stringify(syncAfter)),
       JSON.stringify(syncAfter?.connections?.map((c) => c.apiKey)));
 
@@ -2230,7 +2232,20 @@ async function run() {
       reply?.ok === true && seen[0]?.headers['authorization'] === 'Bearer test-key-123',
       reply?.ok ? seen[0]?.headers['authorization'] : reply?.error);
 
-    // Once moved, sync is no longer read: another computer's change stays there.
+    // Next browser session (fresh chrome.storage.session): already-local profile removes the leftover sync copy once.
+    await page.evaluate(() => Promise.all([
+      chrome.storage.session.remove('proofkey:migratedFromSync'),
+      chrome.storage.local.remove('proofkey:syncCleared'),
+    ]));
+    await page.reload();
+    await page.waitForTimeout(600);
+    const stillLocal = await localSettings();
+    check('next session keeps local settings and removes the leftover sync copy',
+      stillLocal?.connections?.length === 2 && stillLocal.activeConnectionId === settings.activeConnectionId
+        && (await syncSettings()) === undefined,
+      JSON.stringify({ local: stillLocal?.activeConnectionId, sync: await syncSettings() }));
+
+    // Once moved and cleared, sync is no longer read: another computer's change stays there.
     await page.evaluate(
       (value) => chrome.storage.sync.set({ 'proofkey:settings': value }),
       { ...settings, activeConnectionId: 'second-connection', connections: [{ ...second, apiKey: '' }] },
@@ -2283,7 +2298,8 @@ async function run() {
 
     await page.evaluate(() => Promise.all([
       chrome.storage.sync.clear(),
-      chrome.storage.local.remove(['proofkey:settings', 'proofkey:apiKeys']),
+      chrome.storage.session.remove('proofkey:migratedFromSync'),
+      chrome.storage.local.remove(['proofkey:settings', 'proofkey:apiKeys', 'proofkey:syncCleared']),
     ]));
     check('no settings, no key record left behind', (await localKeys()) === undefined && (await localSettings()) === undefined);
   }

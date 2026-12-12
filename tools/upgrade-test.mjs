@@ -302,7 +302,8 @@ async function run() {
   const before = await storage(page);
   const was = before.sync['proofkey:settings'] ?? before.local['proofkey:settings'];
   check(`${oldVersion} saved the setup`, JSON.stringify(was ?? {}).includes('UPGRADE-MARKER')
-    && was.connections.some((c) => c.label === 'Spare') && was.fallbackConnectionIds?.length === 1);
+    && was.connections.some((c) => c.label === 'Spare') && was.fallbackConnectionIds?.length === 1,
+    JSON.stringify({ localKeys: before.local['proofkey:apiKeys'] }));
   await context.close();
 
   const fresh = await newBuild(oldVersion);
@@ -320,11 +321,18 @@ async function run() {
     JSON.stringify(now?.fallbackConnectionIds));
   check('both keys kept, in the key record and not in the settings',
     keys[byLabel('Work key')?.id] === 'sk-upgrade-work-0001' && keys[byLabel('Spare')?.id] === 'sk-upgrade-spare-0002'
-      && !JSON.stringify(now).includes('sk-upgrade'));
+      && !JSON.stringify(now).includes('sk-upgrade'),
+    JSON.stringify({
+      beforeKeys: before.local['proofkey:apiKeys'],
+      afterKeys: keys,
+      beforeSyncApiKeysLocal: before.sync['proofkey:settings']?.apiKeysLocal,
+      afterLocalKeys: Object.keys(after.local),
+      workId: byLabel('Work key')?.id,
+      spareId: byLabel('Spare')?.id,
+    }));
   check('the extra header kept', byLabel('Work key')?.extraHeaders?.['X-Org-Secret'] === 'header-secret-42',
     JSON.stringify(byLabel('Work key')?.extraHeaders));
   check('the writing rules kept', JSON.stringify(now).includes('UPGRADE-MARKER'));
-  check('sync left as it was, for computers not yet updated', JSON.stringify(after.sync['proofkey:settings']) === JSON.stringify(before.sync['proofkey:settings']));
   check('no key in sync', !JSON.stringify(after.sync).includes('sk-upgrade'));
 
   await page.reload();
@@ -347,6 +355,8 @@ async function run() {
   const again = await storage(page);
   check('an edit after the update survives a restart, not overwritten from sync',
     JSON.stringify(again.local['proofkey:settings']).includes('AFTER-MARKER'));
+  check('old synced copy is removed after restart',
+    again.sync['proofkey:settings'] === undefined, JSON.stringify(again.sync['proofkey:settings']));
   check('and it is not written to sync', !JSON.stringify(again.sync).includes('AFTER-MARKER'));
   await context.close();
 

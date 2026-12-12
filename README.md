@@ -217,7 +217,7 @@ Reports that it *worked* matter as much as bug reports. Nothing else moves a row
 
 ## Privacy
 
-- Your settings and API keys stay in `chrome.storage.local`, on this computer only (since 0.1.27; up to 0.1.26 settings other than the keys were in `chrome.storage.sync`, and keys have been local since 0.1.19). There is no ProofKey server to send either to. `test:ext` checks the one-time copy out of sync, that Save leaves sync alone, and that a style guide over sync's 8 KB per-item limit now saves.
+- Your settings and API keys stay in `chrome.storage.local`, on this computer only (since 0.1.27; up to 0.1.26 settings other than the keys were in `chrome.storage.sync`, and keys have been local since 0.1.19). There is no ProofKey server to send either to. `test:ext` checks the one-time copy out of sync, that the old synced copy is removed (on `main`, not in 0.1.32), that Save leaves sync alone, and that a style guide over sync's 8 KB per-item limit now saves.
 - **Back up your settings** (since 0.1.27): Export writes everything on the settings page to a JSON file on your own disk, and Import reads it back; nothing goes over the network. The file holds no API key and none of the header, query or body fields you added (gateways take tokens there) unless you tick the box that includes them. Import refuses a file that is not ProofKey's, is damaged, or comes from a newer version, and stores nothing until you click Save. `tools/backup-check.ts` and `test:ext` check this, the latter through the real download and file picker.
 - Requests go directly from your browser to the provider's endpoint. With Chrome's built-in model there is no request at all: the check runs on your computer.
 - No analytics, no error reporting, no remote logging.

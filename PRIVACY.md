@@ -74,9 +74,12 @@ copies of the same browser: Chrome through your Google account, Brave through
 Brave Sync, and other browsers through their own. That is the browser's
 mechanism and its provider's policy; ProofKey neither operates nor can read
 that channel. The first time 0.1.27 runs, it copies the settings from there to
-`chrome.storage.local` and from then on reads and writes only there. It leaves
-the synced copy in place for your computers that have not updated yet; a later
-version removes it.
+`chrome.storage.local` and from then on reads and writes only there. Versions
+0.1.27 through 0.1.32 left the synced copy in place for computers that had not
+updated yet; the code on `main` (not yet in 0.1.32) removes that synced copy
+once settings are settled in `chrome.storage.local` (immediately for profiles
+already on 0.1.27–0.1.32, and on the next browser session for profiles updating
+directly from 0.1.26 or earlier).
 
 Up to 0.1.18, the keys were also kept in `chrome.storage.sync` and travelled
 with the rest. From 0.1.19, each key found there moves into
@@ -135,7 +138,8 @@ What ProofKey protects you from, and what it does not, in the terms
 - **Your browser's own sync, up to 0.1.26.** Settings travelled through your
   browser's sync service (Google's, Brave's or another's) if its sync was on for
   extensions (see above); API keys did not from 0.1.19. From 0.1.27 nothing new
-  is written there, and the old copy stays until a later version removes it.
+  is written there; the old copy stays through 0.1.32 and is removed in the code
+  on `main` (not yet in a store release).
 - **A settings file you export.** It is an ordinary file on your disk. If you
   ticked the box that includes API keys, anyone who gets the file can use them.
 - **The browser and the page.** Chrome's built-in model is Chrome's code; the

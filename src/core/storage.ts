@@ -166,6 +166,19 @@ export async function saveSettings(settings: Settings): Promise<void> {
 /** API keys by connection id, in `chrome.storage.local`, which never syncs. */
 const KEY_API_KEYS = 'proofkey:apiKeys';
 
+/** Marks that any pre-0.1.27 settings copy in `chrome.storage.sync` has been removed. */
+const KEY_SYNC_CLEARED = 'proofkey:syncCleared';
+
+/**
+ * Set in `chrome.storage.session` when settings moved out of `sync` during the
+ * current browser session. Versions 0.1.19–0.1.26 ran `mirrorApiKeys` on
+ * `storage.onChanged` for `sync` and deleted `proofkey:apiKeys` whenever `sync`
+ * became empty; during an in-place update Chromium can still execute the
+ * previous cached service worker, so clearing `sync` waits for the next session
+ * when this session performed the initial move.
+ */
+const KEY_MIGRATED_THIS_SESSION = 'proofkey:migratedFromSync';
+
 async function localApiKeys(): Promise<Record<string, string>> {
   return ((await chrome.storage.local.get(KEY_API_KEYS))[KEY_API_KEYS] ?? {}) as Record<string, string>;
 }
@@ -189,16 +202,21 @@ export const SETTINGS_STORAGE_KEY = KEY_SETTINGS;
 
 /**
  * Moves settings from `chrome.storage.sync`, where every version up to 0.1.26
- * kept them, to `chrome.storage.local`, once. Returns what local holds after.
+ * kept them, to `chrome.storage.local`, once, and removes the old synced copy
+ * once it is safe to do so. Returns what local holds after.
  *
- * Sync is copied, not cleared: a computer that has not updated yet still reads
- * it, and an empty sync would put that computer back on the defaults. A later
- * release clears it.
+ * Profiles that already moved to `storage.local` on 0.1.27–0.1.32 remove the
+ * leftover synced copy immediately and record `KEY_SYNC_CLEARED` so later reads
+ * do not touch `chrome.storage.sync`. Profiles jumping straight from 0.1.26 or
+ * earlier keep the synced copy (with any pre-0.1.19 API keys stripped) for the
+ * remainder of the update session so an outgoing cached 0.1.19–0.1.26 service
+ * worker's `mirrorApiKeys` listener cannot wipe `proofkey:apiKeys`, and remove
+ * it on the next browser session.
  *
  * Keys come along. Since 0.1.19 sync holds none and each computer already has
  * its own record, which is kept. A copy written by 0.1.18 or older still holds
  * them; they move to the record, as `mirrorApiKeys` did, and sync is rewritten
- * without them so they stop travelling.
+ * without them so they stop travelling immediately.
  */
 let migratingToLocal: Promise<Partial<Settings> | undefined> | null = null;
 
@@ -209,10 +227,45 @@ export function migrateSettingsToLocal(): Promise<Partial<Settings> | undefined>
   return migratingToLocal;
 }
 
+async function migratedThisSession(): Promise<boolean> {
+  try {
+    return (await chrome.storage.session?.get(KEY_MIGRATED_THIS_SESSION))?.[KEY_MIGRATED_THIS_SESSION] === true;
+  } catch {
+    return false;
+  }
+}
+
+async function markMigratedThisSession(): Promise<void> {
+  try {
+    await chrome.storage.session?.set({ [KEY_MIGRATED_THIS_SESSION]: true });
+  } catch {
+    // Ignore if session storage is unavailable; local already holds the settings.
+  }
+}
+
+async function clearSyncedSettingsOnce(): Promise<void> {
+  if (await migratedThisSession()) return;
+  try {
+    await chrome.storage.sync.remove(KEY_SETTINGS);
+    await chrome.storage.local.set({ [KEY_SYNC_CLEARED]: true });
+  } catch {
+    // Local already holds the settings; retry sync cleanup on the next read.
+  }
+}
+
 async function runMigrateSettingsToLocal(): Promise<Partial<Settings> | undefined> {
-  const readLocal = async () => (await chrome.storage.local.get(KEY_SETTINGS))[KEY_SETTINGS] as Partial<Settings> | undefined;
+  const readLocal = async () => {
+    const stored = await chrome.storage.local.get([KEY_SETTINGS, KEY_SYNC_CLEARED]);
+    return {
+      settings: stored[KEY_SETTINGS] as Partial<Settings> | undefined,
+      syncCleared: stored[KEY_SYNC_CLEARED] === true,
+    };
+  };
   const local = await readLocal();
-  if (local) return local;
+  if (local.settings) {
+    if (!local.syncCleared) await clearSyncedSettingsOnce();
+    return local.settings;
+  }
   const raw = (await chrome.storage.sync.get(KEY_SETTINGS))[KEY_SETTINGS] as Partial<Settings> | undefined;
   if (!raw) return undefined;
 
@@ -225,7 +278,11 @@ async function runMigrateSettingsToLocal(): Promise<Partial<Settings> | undefine
   }
   // Another context may have finished the move, or the user saved, meanwhile.
   const now = await readLocal();
-  if (now) return now;
+  if (now.settings) {
+    if (!now.syncCleared) await clearSyncedSettingsOnce();
+    return now.settings;
+  }
+  await markMigratedThisSession();
   await writeLocalApiKeys(stored, keys);
   await chrome.storage.local.set({ [KEY_SETTINGS]: withoutApiKeys(raw) });
   if (raw.connections?.some((connection) => connection.apiKey)) {
