@@ -79,7 +79,16 @@ async function launch(from) {
   let [worker] = context.serviceWorkers();
   if (!worker) worker = await context.waitForEvent('serviceworker');
   const page = await context.newPage();
-  await page.goto(`chrome-extension://${new URL(worker.url()).host}/options/index.html`);
+  const optionsUrl = `chrome-extension://${new URL(worker.url()).host}/options/index.html`;
+  // Restarting a persistent profile with an unpacked extension can trigger a
+  // same-URL navigation while Chromium finishes settling the extension tab.
+  try {
+    await page.goto(optionsUrl);
+  } catch (error) {
+    if (!String(error).includes('is interrupted by another navigation')) throw error;
+    await page.waitForLoadState('domcontentloaded');
+    if (page.url() !== optionsUrl) await page.goto(optionsUrl);
+  }
   await page.getByRole('button', { name: '+ Add provider' }).waitFor();
   return { context, page };
 }
