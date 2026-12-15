@@ -91,9 +91,11 @@ function stubCompletion(rawBody) {
     content = lang === 'German' ? 'Das ist eine Beispielübersetzung.' : 'Ceci est une traduction exemple.';
   } else {
     const fixes = [
-      [/\bShe dont know where is the keys, and they was late to the meeting\./g, "She doesn't know where the keys are, and they were late to the meeting."],
+      // Some editor demos (e.g. CKEditor 5 with WProofreader) auto-insert the
+      // apostrophe in "dont" while Playwright types, before Alt+G fires.
+      [/\bShe don['’]?t know where is the keys, and they was late to the meeting\./g, "She doesn't know where the keys are, and they were late to the meeting."],
       [/\bhas send\b/g, 'has sent'],
-      [/\bshe dont\b/g, "she doesn't"],
+      [/\bshe don['’]?t\b/g, "she doesn't"],
       [/\bhave a error\b/g, 'have an error'],
       [/\bTheir going\b/g, "They're going"],
       [/\btomorow\b/g, 'tomorrow'],
@@ -367,7 +369,7 @@ for (const ed of EDITORS.filter(() => want('S5'))) {
     const t = await waitToast(90000, ed.frame);
     let text = (await box.innerText()).trim();
     console.log(`  toast: ${t}\n  text: ${JSON.stringify(text.length > 240 ? `${text.slice(0, 120)} … ${text.slice(-120)}` : text)}`);
-    check(`S5 ${ed.name}: the fix is written`, !/she dont|they was/i.test(text) && /late to the meeting/i.test(text) && /keys/i.test(text));
+    check(`S5 ${ed.name}: the fix is written`, !/she don['’]?t|they was/i.test(text) && /late to the meeting/i.test(text) && /keys/i.test(text));
     await page.keyboard.press('Control+End');
     await page.keyboard.type(' ZZ');
     await page.waitForTimeout(400);
