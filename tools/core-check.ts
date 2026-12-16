@@ -461,106 +461,41 @@ console.log('\nproviders — URL, headers, validation, abort:');
   check('extra headers: null is still refused', parseStringRecord('{"X-Org": null}') === null);
 }
 
-console.log('\nmigrateSettingsToLocal (sync cleanup):');
+console.log('\nsettings in sync stay for computers not yet updated:');
 {
-  const prevChrome = (globalThis as { chrome?: unknown }).chrome;
-  const makeArea = () => {
-    const store = new Map<string, unknown>();
-    let gets = 0;
-    let removes = 0;
-    let failRemove = false;
+  // A removal in sync reaches the user's other computers, and one still on
+  // 0.1.19 to 0.1.26 deletes its own API keys when it sees sync empty.
+  const area = (initial: Record<string, unknown>) => {
+    const data = structuredClone(initial);
     return {
-      store,
-      get gets() { return gets; },
-      get removes() { return removes; },
-      setFailRemove(v: boolean) { failRemove = v; },
-      api: {
-        async get(keys?: string | string[] | null) {
-          gets++;
-          const out: Record<string, unknown> = {};
-          if (keys == null) {
-            for (const [k, v] of store) out[k] = v;
-            return out;
-          }
-          for (const k of Array.isArray(keys) ? keys : [keys]) {
-            if (store.has(k)) out[k] = store.get(k);
-          }
-          return out;
-        },
-        async set(items: Record<string, unknown>) {
-          for (const [k, v] of Object.entries(items)) store.set(k, v);
-        },
-        async remove(keys: string | string[]) {
-          removes++;
-          if (failRemove) throw new Error('sync unavailable');
-          for (const k of Array.isArray(keys) ? keys : [keys]) store.delete(k);
-        },
+      data,
+      get: async (keys: string | string[]) =>
+        Object.fromEntries([keys].flat().filter((key) => key in data).map((key) => [key, structuredClone(data[key])])),
+      set: async (items: Record<string, unknown>) => void Object.assign(data, structuredClone(items)),
+      remove: async (keys: string | string[]) => {
+        for (const key of [keys].flat()) delete data[key];
       },
     };
   };
-
-  try {
-    // 1. Pre-0.1.27 user: settings move to local, keys stripped from sync during
-    // the update session (so an outgoing cached 0.1.26 worker cannot wipe keys),
-    // and sync is removed on the next browser session.
-    const local1 = makeArea();
-    const sync1 = makeArea();
-    const session1 = makeArea();
-    const seeded = { ...defaultSettings(), connections: [makeConn({ apiKey: 'sk-old-sync' })] };
-    sync1.store.set(SETTINGS_STORAGE_KEY, seeded);
-    (globalThis as { chrome?: unknown }).chrome = { storage: { local: local1.api, sync: sync1.api, session: session1.api } };
-    const moved = await migrateSettingsToLocal();
-    check('sync -> local: settings moved to local', moved?.connections?.length === 1 && local1.store.has(SETTINGS_STORAGE_KEY));
-    const syncInUpdateSession = sync1.store.get(SETTINGS_STORAGE_KEY) as { connections?: Array<{ apiKey?: string }> } | undefined;
-    check('sync -> local: keys stripped from sync during update session, copy kept until next session',
-      Boolean(syncInUpdateSession) && !JSON.stringify(syncInUpdateSession).includes('sk-old-sync'),
-      JSON.stringify(syncInUpdateSession));
-    await migrateSettingsToLocal();
-    check('sync -> local: same session does not delete sync yet', sync1.store.has(SETTINGS_STORAGE_KEY));
-
-    // Next browser session (fresh chrome.storage.session): old sync copy is removed once.
-    const session1Next = makeArea();
-    (globalThis as { chrome?: unknown }).chrome = { storage: { local: local1.api, sync: sync1.api, session: session1Next.api } };
-    await migrateSettingsToLocal();
-    check('sync -> local: next session removes synced copy', !sync1.store.has(SETTINGS_STORAGE_KEY), JSON.stringify(sync1.store.get(SETTINGS_STORAGE_KEY)));
-    const syncGetsAfter = sync1.gets;
-    const syncRemovesAfter = sync1.removes;
-    await migrateSettingsToLocal();
-    check('sync -> local: subsequent reads do not touch sync', sync1.gets === syncGetsAfter && sync1.removes === syncRemovesAfter, `gets=${sync1.gets - syncGetsAfter} removes=${sync1.removes - syncRemovesAfter}`);
-
-    // 2. 0.1.27..0.1.32 user: local already exists, leftover sync copy is removed immediately.
-    const local2 = makeArea();
-    const sync2 = makeArea();
-    const session2 = makeArea();
-    const localSettings = { ...defaultSettings(), apiKeysLocal: true, connections: [makeConn({ apiKey: '' })] };
-    local2.store.set(SETTINGS_STORAGE_KEY, localSettings);
-    sync2.store.set(SETTINGS_STORAGE_KEY, { ...defaultSettings(), activeConnectionId: 'stale-id' });
-    (globalThis as { chrome?: unknown }).chrome = { storage: { local: local2.api, sync: sync2.api, session: session2.api } };
-    const kept = await migrateSettingsToLocal();
-    check('already local: local settings stay intact', kept?.activeConnectionId === localSettings.activeConnectionId);
-    check('already local: leftover sync copy removed', !sync2.store.has(SETTINGS_STORAGE_KEY));
-    const gets2 = sync2.gets;
-    const removes2 = sync2.removes;
-    await migrateSettingsToLocal();
-    check('already local: subsequent reads do not touch sync again', sync2.gets === gets2 && sync2.removes === removes2, `gets=${sync2.gets - gets2} removes=${sync2.removes - removes2}`);
-
-    // 3. Transient sync.remove failure must not break loading local settings, and retries next time.
-    const local3 = makeArea();
-    const sync3 = makeArea();
-    const session3 = makeArea();
-    local3.store.set(SETTINGS_STORAGE_KEY, localSettings);
-    sync3.store.set(SETTINGS_STORAGE_KEY, { ...defaultSettings(), activeConnectionId: 'stale-id' });
-    sync3.setFailRemove(true);
-    (globalThis as { chrome?: unknown }).chrome = { storage: { local: local3.api, sync: sync3.api, session: session3.api } };
-    const resilient = await migrateSettingsToLocal();
-    check('sync.remove failure: local settings still returned', resilient?.activeConnectionId === localSettings.activeConnectionId);
-    sync3.setFailRemove(false);
-    await migrateSettingsToLocal();
-    check('sync.remove failure: retries and removes sync copy on next read', !sync3.store.has(SETTINGS_STORAGE_KEY));
-  } finally {
-    if (prevChrome === undefined) delete (globalThis as { chrome?: unknown }).chrome;
-    else (globalThis as { chrome?: unknown }).chrome = prevChrome;
+  const globals = globalThis as { chrome?: unknown };
+  const before = globals.chrome;
+  const synced = { ...defaultSettings(), apiKeysLocal: true, connections: [makeConn({ apiKey: '' })] };
+  for (const [name, inLocal] of [
+    ['first run after the update', {}],
+    ['already moved by an earlier version', { [SETTINGS_STORAGE_KEY]: synced }],
+  ] as const) {
+    const sync = area({ [SETTINGS_STORAGE_KEY]: synced });
+    const local = area(inLocal);
+    // Twice, with a new session between: a removal put off to the next start counts too.
+    for (let start = 0; start < 2; start++) {
+      globals.chrome = { storage: { sync, local, session: area({}) } };
+      await migrateSettingsToLocal();
+    }
+    check(`${name}: settings are in local`, SETTINGS_STORAGE_KEY in local.data);
+    check(`${name}: the synced copy is untouched`,
+      JSON.stringify(sync.data[SETTINGS_STORAGE_KEY]) === JSON.stringify(synced), JSON.stringify(sync.data));
   }
+  globals.chrome = before;
 }
 
 console.log(failures === 0 ? '\nCore checks passed.' : `\n${failures} core check(s) FAILED.`);
