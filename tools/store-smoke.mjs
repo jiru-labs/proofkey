@@ -75,22 +75,33 @@ async function run() {
   execFileSync('unzip', ['-q', join(WORK, 'store.zip'), '-d', join(WORK, 'store')]);
 
   const manifest = JSON.parse(await readFile(join(WORK, 'store', 'manifest.json'), 'utf8'));
-  check(`the package is ${version}`, manifest.version === version, manifest.version);
+  const versionMatch = manifest.version === version;
+  check(
+    `the package is ${version}`,
+    versionMatch,
+    versionMatch
+      ? ''
+      : store === 'edge'
+        ? `${manifest.version} (Edge CRX CDN can lag 1-2 h behind the store listing)`
+        : manifest.version,
+  );
 
-  execFileSync('gh', ['release', 'download', `v${version}`, '--pattern', '*.zip', '--dir', WORK], { cwd: ROOT });
-  const released = (await readdir(WORK)).find((name) => name !== 'store.zip' && name.endsWith('.zip'));
-  execFileSync('unzip', ['-q', join(WORK, released), '-d', join(WORK, 'release')]);
+  if (versionMatch) {
+    execFileSync('gh', ['release', 'download', `v${version}`, '--pattern', '*.zip', '--dir', WORK], { cwd: ROOT });
+    const released = (await readdir(WORK)).find((name) => name !== 'store.zip' && name.endsWith('.zip'));
+    execFileSync('unzip', ['-q', join(WORK, released), '-d', join(WORK, 'release')]);
 
-  // The stores add update_url to the manifest and sign into _metadata/; nothing else may move.
-  const a = await files(join(WORK, 'store'));
-  const b = await files(join(WORK, 'release'));
-  const differ = [...new Set([...a.keys(), ...b.keys()])]
-    .filter((path) => !path.startsWith('_metadata/') && path !== 'manifest.json')
-    .filter((path) => a.get(path) !== b.get(path));
-  check('every file but the manifest matches the GitHub release', differ.length === 0, differ.slice(0, 5).join(', '));
-  const releasedManifest = JSON.parse(await readFile(join(WORK, 'release', 'manifest.json'), 'utf8'));
-  const { update_url: _ignored, ...storeRest } = manifest;
-  check('the manifest differs only in update_url', JSON.stringify(storeRest) === JSON.stringify(releasedManifest));
+    // The stores add update_url to the manifest and sign into _metadata/; nothing else may move.
+    const a = await files(join(WORK, 'store'));
+    const b = await files(join(WORK, 'release'));
+    const differ = [...new Set([...a.keys(), ...b.keys()])]
+      .filter((path) => !path.startsWith('_metadata/') && path !== 'manifest.json')
+      .filter((path) => a.get(path) !== b.get(path));
+    check('every file but the manifest matches the GitHub release', differ.length === 0, differ.slice(0, 5).join(', '));
+    const releasedManifest = JSON.parse(await readFile(join(WORK, 'release', 'manifest.json'), 'utf8'));
+    const { update_url: _ignored, ...storeRest } = manifest;
+    check('the manifest differs only in update_url', JSON.stringify(storeRest) === JSON.stringify(releasedManifest));
+  }
 
   // _metadata holds the store's signatures; Chromium refuses to load it unpacked.
   await rm(join(WORK, 'store', '_metadata'), { recursive: true, force: true });
