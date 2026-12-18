@@ -1556,6 +1556,28 @@ async function run() {
     );
   }
 
+  // The badge's own display rule once beat the [hidden] attribute, so it stayed on screen after its field left the view.
+  {
+    console.log('\nbadge leaves with its field:');
+    await page.goto(`${BASE}?field=plain`, { waitUntil: 'load' });
+    await page.waitForSelector('#pk-harness-ready', { timeout: 5000 }).catch(() => {});
+    await page.evaluate(paste, ['plain', 'The meating is thursday. Please dont be late. ']);
+    await page.waitForTimeout(1500);
+    const shown = () => page.evaluate(() => {
+      const badge = document.getElementById('proofkey-root')?.shadowRoot?.querySelector('.pk-badge');
+      return !!badge && !badge.hidden && getComputedStyle(badge).display !== 'none';
+    });
+    check('badge shown for a visible field', await shown());
+    await page.evaluate(() => {
+      const spacer = document.createElement('div');
+      spacer.style.height = '5000px';
+      document.body.prepend(spacer);
+      window.dispatchEvent(new Event('scroll')); // the layout change alone fires nothing
+    });
+    await page.waitForTimeout(300);
+    check('badge is not displayed once the field is off screen', !(await shown()));
+  }
+
   // A read-only selection shows its result in the panel; nothing is copied until asked.
   {
     console.log('\nread-only selection — shows the result, copies nothing:');
