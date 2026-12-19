@@ -97,6 +97,7 @@ function stubCompletion(rawBody) {
       [/\bhas send\b/g, 'has sent'],
       [/\bshe don['’]?t\b/g, "she doesn't"],
       [/\bhave a error\b/g, 'have an error'],
+      [/\bthey was\b/g, 'they were'],
       [/\bTheir going\b/g, "They're going"],
       [/\btomorow\b/g, 'tomorrow'],
       [/\bwonderfull\b/g, 'wonderful'],

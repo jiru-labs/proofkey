@@ -1,6 +1,6 @@
 # Privacy Policy
 
-**Last updated: 1 December 2026**
+**Last updated: 19 December 2026**
 
 ProofKey is a browser extension published by Jiru Labs. This policy describes
 what it does with your data. It is short because the extension does very little.
@@ -100,12 +100,20 @@ One note points to the report forms: its **Report** button opens GitHub's site
 report form in a new tab, with only the ProofKey version filled in — not the
 page you were on. Nothing is sent unless you submit that form yourself.
 
+Also in `chrome.storage.local` (since 0.1.33): local request and token counts
+per connection (today and all time) and the most recent live-check error
+message (`src/core/usage.ts`). They exist only to be shown inside the toolbar
+popup so you can see what your own key is spending and why live checking
+stopped; **Reset** in the popup clears them, and they are never synced or sent
+anywhere.
+
 Nothing is stored anywhere else. Uninstalling the extension removes it.
 
 ## What ProofKey does not do
 
-- No telemetry, analytics, crash reporting, or usage statistics. The one count
-  described above stays on your device and is only read by ProofKey itself.
+- No telemetry, analytics, crash reporting, or usage statistics sent anywhere.
+  The local counts described above stay on your device and are only read by
+  ProofKey itself.
 - No advertising, and no data sold, rented, or shared with third parties.
 - No reading of pages you have not enabled it on.
 - No collection of browsing history, credentials, or form data.
