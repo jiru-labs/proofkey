@@ -8,6 +8,11 @@
   all: initial;
 }
 
+/* Author `display` rules beat the browser's [hidden] default, so without this a "hidden" badge stays on screen. */
+[hidden] {
+  display: none !important;
+}
+
 .pk-toast {
   position: fixed;
   right: 20px;
