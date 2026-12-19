@@ -1563,11 +1563,12 @@ async function run() {
     await page.waitForSelector('#pk-harness-ready', { timeout: 5000 }).catch(() => {});
     await page.evaluate(paste, ['plain', 'The meating is thursday. Please dont be late. ']);
     await page.waitForTimeout(1500);
-    const shown = () => page.evaluate(() => {
+    const badgeState = () => page.evaluate(() => {
       const badge = document.getElementById('proofkey-root')?.shadowRoot?.querySelector('.pk-badge');
-      return !!badge && !badge.hidden && getComputedStyle(badge).display !== 'none';
+      return badge ? { hidden: badge.hidden, display: getComputedStyle(badge).display } : null;
     });
-    check('badge shown for a visible field', await shown());
+    const before = await badgeState();
+    check('badge shown for a visible field', !!before && !before.hidden && before.display !== 'none', JSON.stringify(before));
     await page.evaluate(() => {
       const spacer = document.createElement('div');
       spacer.style.height = '5000px';
@@ -1575,7 +1576,10 @@ async function run() {
       window.dispatchEvent(new Event('scroll')); // the layout change alone fires nothing
     });
     await page.waitForTimeout(300);
-    check('badge is not displayed once the field is off screen', !(await shown()));
+    const after = await badgeState();
+    // Must check computed `display` directly: negating `!hidden && display !== 'none'`
+    // falsely passed on the old code because `hidden` was true while `display` stayed `flex`.
+    check('badge is not displayed once the field is off screen', !!after && after.hidden && after.display === 'none', JSON.stringify(after));
   }
 
   // A read-only selection shows its result in the panel; nothing is copied until asked.
