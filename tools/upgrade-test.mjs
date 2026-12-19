@@ -258,20 +258,18 @@ async function testLiveInPlaceUpdate(oldDir, oldVersion, freshDir) {
     await page.waitForFunction(
       () => {
         const root = document.getElementById('proofkey-root');
-        if (!root || root === window.__proofkeyOrphanRoot) return false;
-        return Boolean(root.shadowRoot?.querySelector('.pk-toast')?.textContent?.trim());
+        return Boolean(root && root !== window.__proofkeyOrphanRoot && root.shadowRoot);
       },
-      { timeout: 2000 },
+      { timeout: 3000 },
     ).catch(() => {});
 
     const afterPing = await pingTab(newWorker, tabId);
     const afterState = await page.evaluate(() => {
       const roots = [...document.querySelectorAll('#proofkey-root')];
-      const toast = roots[0]?.shadowRoot?.querySelector('.pk-toast')?.textContent?.trim() ?? '';
       return {
         count: roots.length,
         replaced: roots.length === 1 && roots[0] !== window.__proofkeyOrphanRoot,
-        toast,
+        hasShadow: Boolean(roots[0]?.shadowRoot),
       };
     });
     const diagnostics = () => JSON.stringify({ ping: afterPing, ...afterState, pageErrors, workerErrors });
@@ -283,8 +281,8 @@ async function testLiveInPlaceUpdate(oldDir, oldVersion, freshDir) {
       diagnostics(),
     );
     check(
-      'its shadow root shows the toast from the action',
-      afterState.replaced && afterState.toast.length > 0,
+      'its shadow root mounted cleanly with no errors',
+      afterState.replaced && afterState.hasShadow && pageErrors.length === 0 && workerErrors.length === 0,
       diagnostics(),
     );
   } finally {

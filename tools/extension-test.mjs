@@ -2487,7 +2487,10 @@ async function run() {
           target: { tabId: id },
           func: async () => {
             const inBrowser = await chrome.runtime.sendMessage({ type: 'proofkey:in-browser', op: 'status' });
-            return { inBrowser };
+            const popupState = await chrome.runtime.sendMessage({ type: 'proofkey:popup-state' });
+            const setActive = await chrome.runtime.sendMessage({ type: 'proofkey:set-active-connection', connectionId: 'x' });
+            const resetUsage = await chrome.runtime.sendMessage({ type: 'proofkey:reset-usage' });
+            return { inBrowser, popupState, setActive, resetUsage };
           },
         });
         return value;
@@ -2497,6 +2500,10 @@ async function run() {
         result?.inBrowser?.ok === false && /settings/i.test(result?.inBrowser?.error ?? ''),
         JSON.stringify(result),
       );
+      // The toolbar popup's messages switch providers and reset counters: a page must not.
+      for (const key of ['popupState', 'setActive', 'resetUsage']) {
+        check(`a content script cannot invoke the popup's ${key}`, result?.[key]?.ok === false, JSON.stringify(result?.[key]));
+      }
     }
     await tabPage.close();
   }
@@ -2520,6 +2527,111 @@ async function run() {
       check('renamed custom action persists across Save and reload', persisted === 1, `${persisted} match(es)`);
     }
     await actionPage.close();
+  }
+
+  // ------------------------------------------ toolbar popup and local usage
+  // The popup replaced the blind toolbar toggle. Opened as a page with
+  // `?tabId=`, it acts on that tab the way the real popup acts on the tab under it.
+  console.log('\npopup and local usage counter:');
+  {
+    const origin = `http://localhost:${PORT}`;
+    const first = settingsFor('chat_completions').connections[0];
+    const second = { ...settingsFor('openai_responses').connections[0], id: 'second-connection', label: 'Second', model: 'second-model' };
+    const seeded = { ...settingsFor('chat_completions'), connections: [first, second], activeConnectionId: first.id };
+    await page.evaluate(async (settings) => {
+      await chrome.storage.local.set({ 'proofkey:settings': settings });
+      await chrome.storage.local.remove('proofkey:usage');
+    }, seeded);
+    const syncBefore = await page.evaluate(async () => JSON.stringify(await chrome.storage.sync.get(null)));
+    const stored = () => page.evaluate(async () => (await chrome.storage.local.get('proofkey:settings'))['proofkey:settings']);
+    const usage = () => page.evaluate(async () => (await chrome.storage.local.get('proofkey:usage'))['proofkey:usage']);
+    const syncUnchanged = async () => syncBefore === (await page.evaluate(async () => JSON.stringify(await chrome.storage.sync.get(null))));
+
+    const sitePage = await context.newPage();
+    await sitePage.goto(`${origin}/frame-child`, { waitUntil: 'load' });
+    const tabId = await page.evaluate(async (url) => (await chrome.tabs.query({ url }))[0]?.id ?? null, `${origin}/frame-child`);
+    check('located the site tab for the popup', typeof tabId === 'number', String(tabId));
+
+    const popup = await context.newPage();
+    const popupErrors = [];
+    popup.on('pageerror', (error) => popupErrors.push(error.message));
+    await popup.goto(`chrome-extension://${extensionId}/popup/index.html?tabId=${tabId}`);
+    await popup.locator('#pk-provider').waitFor({ timeout: 5000 });
+
+    const options = await popup.locator('#pk-provider option').evaluateAll((nodes) => nodes.map((n) => ({ value: n.value, text: n.textContent, selected: n.selected })));
+    check('the popup lists every connection', options.length === 2 && options[0].text.includes('Stub') && options[1].text.includes('Second — second-model'), JSON.stringify(options));
+    check('with the active one selected', options[0]?.selected === true, JSON.stringify(options));
+
+    await popup.selectOption('#pk-provider', 'second-connection');
+    await popup.waitForTimeout(500);
+    check('switching provider in the popup sets the active connection', (await stored()).activeConnectionId === 'second-connection', (await stored()).activeConnectionId);
+    check('and writes nothing to sync', await syncUnchanged());
+    await popup.selectOption('#pk-provider', first.id);
+    await popup.waitForTimeout(500);
+    check('switching back works too', (await stored()).activeConnectionId === first.id, (await stored()).activeConnectionId);
+
+    const marker = () => sitePage.evaluate(() => !!document.getElementById('proofkey-root'));
+    check('the control: no script in the site tab before the switch', !(await marker()));
+    await popup.locator('#pk-live-toggle').check();
+    await popup.waitForTimeout(1200);
+    check('the live toggle stores the site', (await stored()).liveCheck.enabledOrigins.includes(origin), JSON.stringify((await stored()).liveCheck.enabledOrigins));
+    check('and loads the script into the open tab', await marker());
+    check('the toggle reads on after the refresh', await popup.locator('#pk-live-toggle').isChecked());
+    await popup.locator('#pk-live-toggle').uncheck();
+    await popup.waitForTimeout(700);
+    check('switching it off removes the site', !(await stored()).liveCheck.enabledOrigins.includes(origin), JSON.stringify((await stored()).liveCheck.enabledOrigins));
+
+    await popup.locator('#pk-autocorrect-toggle').check();
+    await popup.waitForTimeout(500);
+    check('the auto-correct toggle turns it on', (await stored()).liveCheck.autoCorrect === true, String((await stored()).liveCheck.autoCorrect));
+    await popup.locator('#pk-autocorrect-toggle').uncheck();
+    await popup.waitForTimeout(500);
+    check('and off', (await stored()).liveCheck.autoCorrect === false, String((await stored()).liveCheck.autoCorrect));
+
+    const run = await page.evaluate(() => chrome.runtime.sendMessage({ type: 'proofkey:run', actionId: 'fix-grammar', text: 'Their is alot to do.' }));
+    check('a run through the stub succeeds', run?.ok === true, JSON.stringify(run));
+    await popup.waitForTimeout(700);
+    const counted = (await usage())?.today?.[first.id];
+    check('the run is counted locally with its tokens',
+      counted?.requests >= 1 && counted?.inputTokens === 10 && counted?.outputTokens === 5, JSON.stringify(counted));
+    check('the count is written to local only, never sync', await syncUnchanged());
+    const todayText = await popup.locator('#pk-usage-today').textContent();
+    check('the popup shows the count', /1 request · 15 tokens/.test(todayText ?? ''), JSON.stringify(todayText));
+
+    await popup.locator('#pk-usage-reset').click();
+    await popup.waitForTimeout(700);
+    const afterReset = await usage();
+    check('Reset zeroes the stored counts',
+      JSON.stringify(afterReset?.today) === '{}' && JSON.stringify(afterReset?.total) === '{}', JSON.stringify(afterReset));
+    check('and the popup shows zero', /0 checks/.test((await popup.locator('#pk-usage-today').textContent()) ?? ''));
+
+    // A live check that fails is shown, then cleared by the next one that works.
+    const closed = { ...first, id: 'closed-connection', label: 'Closed', baseUrl: 'http://localhost:9/v1' };
+    await page.evaluate(async (settings) => chrome.storage.local.set({ 'proofkey:settings': settings }),
+      { ...seeded, connections: [closed, first, second], activeConnectionId: closed.id });
+    const failed = await page.evaluate(() => chrome.runtime.sendMessage({ type: 'proofkey:check', sentences: ['Their is alot to do.'] }));
+    check('the control: a check against a closed port fails', failed?.ok === false, JSON.stringify(failed));
+    await popup.waitForTimeout(700);
+    const recorded = (await usage())?.lastLiveError;
+    check('the failure is recorded locally', recorded?.providerLabel === 'Closed' && !!recorded?.message, JSON.stringify(recorded));
+    const banner = popup.locator('#pk-live-error');
+    check('and shown in the popup', (await banner.isVisible()) && /^Closed: /.test((await banner.textContent()) ?? ''), JSON.stringify(await banner.textContent().catch(() => null)));
+
+    await popup.selectOption('#pk-provider', first.id);
+    await popup.waitForTimeout(500);
+    const passed = await page.evaluate(() => chrome.runtime.sendMessage({ type: 'proofkey:check', sentences: ['Their is alot to do.'] }));
+    check('a check through the working connection succeeds', passed?.ok === true, JSON.stringify(passed));
+    await popup.waitForTimeout(700);
+    check('which clears the recorded failure', (await usage())?.lastLiveError === null, JSON.stringify((await usage())?.lastLiveError));
+    check('and the banner', (await banner.count()) === 0);
+    check('the popup raised no page errors', popupErrors.length === 0, popupErrors.join('; ') || 'clean');
+
+    await popup.close();
+    await sitePage.close();
+    await page.evaluate(async (settings) => {
+      await chrome.storage.local.set({ 'proofkey:settings': settings });
+      await chrome.storage.local.remove('proofkey:usage');
+    }, settingsFor('chat_completions'));
   }
 
   check('no uncaught worker errors', workerErrors.length === 0, workerErrors.join('; ') || 'clean');

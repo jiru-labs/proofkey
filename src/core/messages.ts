@@ -8,6 +8,8 @@
  */
 
 import type { ShortcutBinding } from './shortcuts';
+import type { PresetId, Transport } from './types';
+import type { LiveErrorRecord, UsageEntry } from './usage';
 
 /** Content script → service worker. */
 export type ContentRequest =
@@ -41,7 +43,16 @@ export type ContentRequest =
   /** The note's button was pressed. The worker looks the action up by id; the page does not name it. */
   | { type: 'proofkey:news-act'; id: string }
   /** Options page: the in-browser model's state, its one download, or removing it. */
-  | { type: 'proofkey:in-browser'; op: 'status' | 'download' | 'delete' | 'test' };
+  | { type: 'proofkey:in-browser'; op: 'status' | 'download' | 'delete' | 'test' }
+  /** Toolbar popup: everything it shows, for the tab it was opened on (or the active one). */
+  | { type: 'proofkey:popup-state'; tabId?: number }
+  /** Toolbar popup: make another configured connection the active one. */
+  | { type: 'proofkey:set-active-connection'; connectionId: string }
+  | { type: 'proofkey:set-autocorrect'; enabled: boolean }
+  /** Toolbar popup: live checking on or off for that tab's origin; on also loads the script into the tab now. */
+  | { type: 'proofkey:set-tab-live'; tabId: number; enabled: boolean }
+  /** Toolbar popup: zero the local request and token counts. */
+  | { type: 'proofkey:reset-usage' };
 
 /** Service worker → content script. */
 export type WorkerRequest =
@@ -142,6 +153,51 @@ export interface ContentState {
   configured: boolean;
   /** Opaque signature of the live-check model and writing profile; a change invalidates cached checks. */
   checkSignature?: string;
+}
+
+/** One configured connection as the toolbar popup lists it. */
+export interface PopupConnection {
+  id: string;
+  label: string;
+  model: string;
+  presetId: PresetId;
+  transport: Transport;
+  /** False when `problem` says what is missing (a key, a model, a URL). */
+  usable: boolean;
+  problem: string | null;
+  /** True when the browser has not granted the endpoint's origin yet. */
+  needsHostPermission: boolean;
+  hostPattern: string | null;
+}
+
+/** The tab the popup was opened on. */
+export interface PopupSiteState {
+  /** False on pages no extension may script (chrome://, the Web Store) or that have no http(s) origin. */
+  injectable: boolean;
+  origin: string | null;
+  host: string | null;
+  liveEnabled: boolean;
+  /** On the never-run list in settings. */
+  blocked: boolean;
+  /** Granted, so the script is registered there and live checking survives a reload. */
+  permissionGranted: boolean;
+  hostPattern: string | null;
+}
+
+export interface PopupState {
+  connections: PopupConnection[];
+  activeConnectionId: string;
+  /** Set when live checking is pinned to a connection other than the active one may be. */
+  liveConnectionId: string | null;
+  autoCorrect: boolean;
+  site: PopupSiteState;
+  /** Counted on this computer only (`chrome.storage.local`). */
+  usage: { today: UsageEntry; total: UsageEntry; lastLiveError: LiveErrorRecord | null };
+}
+
+export interface TabLiveResult {
+  liveEnabled: boolean;
+  permissionGranted: boolean;
 }
 
 /** Typed wrapper around `chrome.runtime.sendMessage` for the content script. */

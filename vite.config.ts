@@ -5,8 +5,8 @@ const at = (path: string) => fileURLToPath(new URL(path, import.meta.url));
 
 /**
  * Builds everything that is allowed to be an ES module: the MV3 service worker
- * (declared with `"type": "module"`), the options page, and the offscreen
- * document for the in-browser model.
+ * (declared with `"type": "module"`), the options page, the toolbar popup, and
+ * the offscreen document for the in-browser model.
  *
  * Content scripts cannot be ES modules, so they are built separately by
  * `vite.content.config.ts` into a single IIFE bundle.
@@ -24,6 +24,7 @@ export default defineConfig({
         background: at('./src/background/index.ts'),
         options: at('./src/options/index.html'),
         offscreen: at('./src/offscreen/index.html'),
+        popup: at('./src/popup/index.html'),
       },
       output: {
         // The service worker path is referenced verbatim by manifest.json, so

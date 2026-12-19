@@ -274,6 +274,13 @@ export function mergeOnSave(
   if (liveCheck.capitaliseSentences === loaded.liveCheck.capitaliseSentences) {
     liveCheck.capitaliseSentences = stored.liveCheck.capitaliseSentences;
   }
+  // The toolbar popup switches the active connection; a Settings tab opened before that must not switch it back.
+  if (
+    edited.activeConnectionId === loaded.activeConnectionId &&
+    edited.connections.some((c) => c.id === stored.activeConnectionId)
+  ) {
+    edited.activeConnectionId = stored.activeConnectionId;
+  }
   const loadedById = new Map(loaded.connections.map((c) => [c.id, c]));
   const storedById = new Map(stored.connections.map((c) => [c.id, c]));
   for (const conn of edited.connections) {

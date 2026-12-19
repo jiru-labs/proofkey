@@ -20,6 +20,7 @@
   },
   "action": {
     "default_title": "ProofKey",
+    "default_popup": "popup/index.html",
     "default_icon": {
       "16": "icons/icon16.png",
       "32": "icons/icon32.png",

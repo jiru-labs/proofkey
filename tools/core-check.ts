@@ -243,6 +243,26 @@ console.log('\nstorage & presets:');
   mergeOnSave(capEdited, capLoaded, capStored);
   check('mergeOnSave preserves worker-written capitaliseSentences when untouched', capEdited.liveCheck.capitaliseSentences === false, String(capEdited.liveCheck.capitaliseSentences));
 
+  // The toolbar popup switches the active connection while a Settings tab may still be open on the old one.
+  const actBase = defaultSettings();
+  actBase.connections = [makeConn({ id: 'c1' }), makeConn({ id: 'c2' })];
+  actBase.activeConnectionId = 'c1';
+  const actLoaded = structuredClone(actBase);
+  const actStored = structuredClone(actBase);
+  actStored.activeConnectionId = 'c2';
+  const actUntouched = structuredClone(actBase);
+  mergeOnSave(actUntouched, actLoaded, actStored);
+  check('mergeOnSave preserves popup-switched activeConnectionId when untouched', actUntouched.activeConnectionId === 'c2', actUntouched.activeConnectionId);
+  const actChanged = structuredClone(actBase);
+  actChanged.connections.push(makeConn({ id: 'c3' }));
+  actChanged.activeConnectionId = 'c3';
+  mergeOnSave(actChanged, actLoaded, actStored);
+  check('mergeOnSave keeps activeConnectionId chosen on the options page', actChanged.activeConnectionId === 'c3', actChanged.activeConnectionId);
+  const actGone = structuredClone(actBase);
+  actGone.connections = [actGone.connections[0]!];
+  mergeOnSave(actGone, actLoaded, actStored);
+  check('mergeOnSave ignores a stored activeConnectionId the edit deleted', actGone.activeConnectionId === 'c1', actGone.activeConnectionId);
+
   const exportedOff = structuredClone(defaultSettings());
   exportedOff.liveCheck.capitaliseSentences = false;
   const backupOff = exportBackup(exportedOff, { includeSecrets: false, presetDefaults: () => undefined, extensionVersion: '0.1.29', now: new Date(Date.UTC(2026, 10, 29)) });

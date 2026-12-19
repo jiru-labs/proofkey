@@ -15,10 +15,14 @@ import type {
   ContentState,
   FrameGrant,
   FrameOffer,
+  PopupConnection,
+  PopupSiteState,
+  PopupState,
   Result,
   RunResult,
   SiteGrant,
   SiteOffer,
+  TabLiveResult,
   WorkerRequest,
 } from '../core/messages';
 import {
@@ -41,9 +45,19 @@ import {
   askAgainForMixture,
   TARGET_LANGUAGE,
 } from '../core/prompts';
-import { runCompletion, validateConnection, type ChainResult } from '../core/providers';
+import { originPattern, runCompletion, validateConnection, type ChainResult } from '../core/providers';
 import { baseLanguage, borrowedWords, foreignWordsInEnglish, isBorrowedBase, KEEPS_BORROWED_WORDS, loadLexicon, lostMixture, mixedClauses, splitMixedClauses, type Lexicon } from '../core/borrowed';
 import { emptyReviewState, recordApplied, reviewUrl, type ReviewState } from '../core/review';
+import {
+  clearLiveError,
+  emptyUsageState,
+  normalizeUsageState,
+  recordLiveError,
+  recordUsage,
+  summarizeUsage,
+  USAGE_STORAGE_KEY,
+  type UsageState,
+} from '../core/usage';
 import { applyNewsAction, emptyNewsState, installedNewsState, NEWS, newsLink, takeNews, type NewsState } from '../core/news';
 import type { Connection, WritingAction } from '../core/types';
 import { askOffscreen, warmLiveCheck } from '../core/providers/inBrowser';
@@ -174,16 +188,8 @@ chrome.commands.onCommand.addListener((command, tab) => {
   })();
 });
 
-chrome.action.onClicked.addListener((tab) => {
-  void (async () => {
-    const reached = await ensureContentScript(tab, 0);
-    if (!reached) {
-      await chrome.runtime.openOptionsPage();
-      return;
-    }
-    await sendToTab(tab!.id!, { type: 'proofkey:toggle-live', injected: reached === 'injected' }, 0);
-  })();
-});
+// The toolbar button opens the popup (`action.default_popup`), so there is no
+// `chrome.action.onClicked`: Chrome does not fire it while a popup is set.
 
 /**
  * Hands the action to the content script rather than reading the selection
@@ -517,13 +523,7 @@ async function handle(
       return frameGrant(sender, message.origin);
 
     case 'proofkey:in-browser': {
-      // Only ProofKey's own extension pages (Options) may manage the in-browser
-      // model; content scripts in web tabs have a non-extension `sender.url`.
-      const extensionOrigin = chrome.runtime.getURL('');
-      const fromExtension =
-        sender.id === chrome.runtime.id &&
-        (!sender.tab || !!sender.url?.startsWith(extensionOrigin));
-      if (!fromExtension) {
+      if (!isFromExtensionPage(sender)) {
         return { ok: false, error: 'Only ProofKey settings can manage the in-browser model.' };
       }
       if (!VALID_IN_BROWSER_OPS.has(message.op)) return { ok: false, error: 'Unknown in-browser operation.' };
@@ -540,9 +540,29 @@ async function handle(
       return { ok: true, value: await askOffscreen({ target: 'proofkey-offscreen', op: message.op }) };
     }
 
+    case 'proofkey:popup-state':
+    case 'proofkey:set-active-connection':
+    case 'proofkey:set-autocorrect':
+    case 'proofkey:set-tab-live':
+    case 'proofkey:reset-usage':
+      if (!isFromExtensionPage(sender)) {
+        return { ok: false, error: 'Only ProofKey settings can perform this action.' };
+      }
+      return handlePopup(message);
+
     default:
       return { ok: false, error: 'Unknown message type.' };
   }
+}
+
+/**
+ * ProofKey's own pages (Options, the toolbar popup), never a content script:
+ * a content script runs in a web tab whose `sender.url` is the page's, so a
+ * page cannot switch providers, reset counters or turn on checking elsewhere.
+ */
+function isFromExtensionPage(sender: chrome.runtime.MessageSender): boolean {
+  const extensionOrigin = chrome.runtime.getURL('');
+  return sender.id === chrome.runtime.id && (!sender.tab || !!sender.url?.startsWith(extensionOrigin));
 }
 
 // ------------------------------------------------------------------ rating
@@ -797,13 +817,18 @@ async function check(sentences: string[], signal?: AbortSignal): Promise<Result<
       liveCheck: true,
       signal,
     });
+    void noteUsage(result.connection.id, result);
     const notice = await keepMovedModel(result);
     chain = withServedConnection(chain, result);
 
     const parsed = parseCheckReply(result.text, sentences.length);
-    if (parsed) return { ok: true, value: { corrections: dropAddedFullStops(sentences, parsed), notice } };
+    if (parsed) {
+      void noteLiveSuccess();
+      return { ok: true, value: { corrections: dropAddedFullStops(sentences, parsed), notice } };
+    }
 
     if (sentences.length === 1) {
+      void noteLiveSuccess();
       // Nothing to fall back to; treat the reply as the correction itself.
       return {
         ok: true,
@@ -823,12 +848,19 @@ async function check(sentences: string[], signal?: AbortSignal): Promise<Result<
         liveCheck: true,
         signal,
       });
+      void noteUsage(single.connection.id, single);
       const reply = parseCheckReply(single.text, 1)?.[0];
       return reply === undefined ? sentence : dropAddedFullStops([sentence], [reply])[0]!;
     });
+    void noteLiveSuccess();
     return { ok: true, value: { corrections: individually, notice } };
   } catch (error) {
-    return { ok: false, error: error instanceof Error ? error.message : String(error) };
+    const message = error instanceof Error ? error.message : String(error);
+    // A check superseded by newer typing, or a closed tab, is not a failure worth showing.
+    if (!(error instanceof DOMException && error.name === 'AbortError')) {
+      void noteLiveError(chain[0]?.label ?? 'Provider', message);
+    }
+    return { ok: false, error: message };
   }
 }
 
@@ -1047,6 +1079,7 @@ async function runAction(
   if (active?.transport === 'chrome_builtin' && action.id === 'translate') {
     try {
       const translated = await translateText(text, resolveTargetLanguage(profile), active.label, signal);
+      void noteUsage(active.id, {});
       if (chosen.language) await rememberLanguage(chosen.language, resolveTargetLanguage(settings.profile));
       return {
         ok: true,
@@ -1078,6 +1111,7 @@ async function runAction(
         userText: firstReq.userText,
         signal,
       });
+      void noteUsage(result.connection.id, result);
       fallbackErrors.push(...result.fallbackErrors);
       notice = await keepMovedModel(result);
       chain = withServedConnection(chain, result);
@@ -1095,6 +1129,7 @@ async function runAction(
             if (err instanceof DOMException && err.name === 'AbortError') throw err;
             return undefined;
           });
+          if (again) void noteUsage(again.connection.id, again);
           const parsedAgain = again ? parseNumberedExpandReply(again.text, numberedExpand.segments.length) : undefined;
           if (again && parsedAgain) {
             const joinedAgain = reassembleExpandedClauses(numberedExpand.lead, numberedExpand.segments, parsedAgain);
@@ -1111,12 +1146,14 @@ async function runAction(
         // Model broke the numbered-line contract: fall back cleanly to the plain
         // single-text prompt rather than returning numbered lines to the page.
         const plain = await runCompletion(chain, { systemPrompt, userText: text, signal });
+        void noteUsage(plain.connection.id, plain);
         result = plain;
         fallbackErrors.push(...plain.fallbackErrors);
         notice = (await keepMovedModel(plain)) ?? notice;
       }
     } else {
       result = await runCompletion(chain, { systemPrompt, userText: text, signal });
+      void noteUsage(result.connection.id, result);
       fallbackErrors.push(...result.fallbackErrors);
       notice = await keepMovedModel(result);
       chain = withServedConnection(chain, result);
@@ -1132,6 +1169,7 @@ async function runAction(
           userText: text,
           signal,
         });
+        void noteUsage(result.connection.id, result);
         fallbackErrors.push(...result.fallbackErrors);
         notice = (await keepMovedModel(result)) ?? notice;
         if (changedLanguage(text, result.text)) {
@@ -1158,6 +1196,7 @@ async function runAction(
           if (err instanceof DOMException && err.name === 'AbortError') throw err;
           return undefined;
         });
+        if (again) void noteUsage(again.connection.id, again);
         if (again && !lostMixture(text, again.text)) {
           result = again;
           fallbackErrors.push(...again.fallbackErrors);
@@ -1217,6 +1256,7 @@ async function explain(
       userText: `Written: ${original}\nSuggested: ${replacement}`,
       signal,
     });
+    void noteUsage(result.connection.id, result);
     const notice = await keepMovedModel(result);
     return {
       ok: true,
@@ -1278,4 +1318,201 @@ async function flashBadge(text: string, color: string, tabId?: number): Promise<
   await chrome.action.setBadgeBackgroundColor({ ...target, color });
   await chrome.action.setBadgeText({ ...target, text });
   badgeTimer = setTimeout(() => void chrome.action.setBadgeText({ ...target, text: '' }), 4000);
+}
+
+// ------------------------------------------------------------ local usage
+
+/**
+ * Local only, like the rating state: request and token counts per connection
+ * and the last live-check failure, for the toolbar popup. Serialised, because
+ * a batch check and its per-sentence fallbacks finish together and each would
+ * otherwise overwrite the others' count.
+ */
+let usageQueue: Promise<unknown> = Promise.resolve();
+
+function updateUsage(mutate: (state: UsageState) => UsageState | null): Promise<UsageState> {
+  const next = usageQueue.then(async () => {
+    const state = normalizeUsageState((await chrome.storage.local.get(USAGE_STORAGE_KEY))[USAGE_STORAGE_KEY]);
+    const changed = mutate(state);
+    if (changed) await chrome.storage.local.set({ [USAGE_STORAGE_KEY]: changed });
+    return changed ?? state;
+  });
+  usageQueue = next.catch(() => undefined);
+  return next;
+}
+
+/** Never throws: a counter that cannot be written must not cost the user the result. */
+async function noteUsage(connectionId: string, tokens: { inputTokens?: number; outputTokens?: number }): Promise<void> {
+  try {
+    await updateUsage((state) => recordUsage(state, connectionId, tokens));
+  } catch (error) {
+    console.warn('[ProofKey] could not count usage', error);
+  }
+}
+
+async function noteLiveError(providerLabel: string, message: string): Promise<void> {
+  try {
+    await updateUsage((state) => recordLiveError(state, providerLabel, message));
+  } catch (error) {
+    console.warn('[ProofKey] could not record the live-check error', error);
+  }
+}
+
+async function noteLiveSuccess(): Promise<void> {
+  try {
+    // Most checks succeed with nothing to clear; only write when there is.
+    await updateUsage((state) => (state.lastLiveError ? clearLiveError(state) : null));
+  } catch (error) {
+    console.warn('[ProofKey] could not clear the live-check error', error);
+  }
+}
+
+function resetUsage(): Promise<UsageState> {
+  return updateUsage(() => emptyUsageState());
+}
+
+// ------------------------------------------------------------ toolbar popup
+
+type PopupRequest = Extract<
+  ContentRequest,
+  {
+    type:
+      | 'proofkey:popup-state'
+      | 'proofkey:set-active-connection'
+      | 'proofkey:set-autocorrect'
+      | 'proofkey:set-tab-live'
+      | 'proofkey:reset-usage';
+  }
+>;
+
+async function hasOrigin(pattern: string | null): Promise<boolean> {
+  if (!pattern) return false;
+  return chrome.permissions.contains({ origins: [pattern] }).catch(() => false);
+}
+
+async function handlePopup(message: PopupRequest): Promise<Result<unknown>> {
+  switch (message.type) {
+    case 'proofkey:popup-state':
+      return { ok: true, value: await buildPopupState(message.tabId) };
+
+    case 'proofkey:set-active-connection': {
+      const connectionId = String(message.connectionId);
+      const found = await updateSettings(
+        (settings) => {
+          if (!settings.connections.some((c) => c.id === connectionId)) return false;
+          settings.activeConnectionId = connectionId;
+          return true;
+        },
+        (ok) => ok,
+      );
+      return found ? { ok: true, value: connectionId } : { ok: false, error: 'That provider is no longer in settings.' };
+    }
+
+    case 'proofkey:set-autocorrect': {
+      const enabled = Boolean(message.enabled);
+      await updateSettings((settings) => {
+        settings.liveCheck.autoCorrect = enabled;
+      });
+      return { ok: true, value: enabled };
+    }
+
+    case 'proofkey:set-tab-live':
+      return setTabLive(message.tabId, Boolean(message.enabled));
+
+    case 'proofkey:reset-usage':
+      await resetUsage();
+      return { ok: true, value: null };
+  }
+}
+
+async function buildPopupState(tabId?: number): Promise<PopupState> {
+  const settings = await loadSettings();
+  const usage = normalizeUsageState((await chrome.storage.local.get(USAGE_STORAGE_KEY))[USAGE_STORAGE_KEY]);
+
+  const connections: PopupConnection[] = await Promise.all(
+    settings.connections.map(async (conn) => {
+      const problem = validateConnection(conn);
+      const hostPattern = originPattern(conn);
+      return {
+        id: conn.id,
+        label: conn.label,
+        model: conn.model,
+        presetId: conn.presetId,
+        transport: conn.transport,
+        usable: problem === null,
+        problem,
+        needsHostPermission: hostPattern ? !(await hasOrigin(hostPattern)) : false,
+        hostPattern,
+      };
+    }),
+  );
+
+  const tab =
+    typeof tabId === 'number'
+      ? await chrome.tabs.get(tabId).catch(() => undefined)
+      : (await chrome.tabs.query({ active: true, currentWindow: true }))[0];
+  // A file:// page is injectable but has no origin to remember a switch for.
+  const origin = tab?.id && isInjectableUrl(tab.url) ? httpOrigin(tab.url) : null;
+  const hostPattern = origin ? originMatchPattern(origin) : null;
+  const blocked = !!origin && settings.liveCheck.blockedOrigins.includes(origin);
+  const site: PopupSiteState = {
+    injectable: origin !== null,
+    origin,
+    host: origin ? new URL(origin).host : null,
+    liveEnabled: !!origin && settings.liveCheck.enabledOrigins.includes(origin) && !blocked,
+    blocked,
+    permissionGranted: await hasOrigin(hostPattern),
+    hostPattern,
+  };
+
+  // Opening the popup grants `activeTab` for this tab. If live checking is
+  // already switched on for this site, heal a tab whose script was orphaned
+  // across an in-place extension update (or opened before enabling).
+  if (site.liveEnabled && tab?.id) {
+    await ensureContentScript(tab, 0);
+  }
+
+  const pinned = settings.liveCheck.connectionId;
+  return {
+    connections,
+    activeConnectionId: activeConnection(settings)?.id ?? settings.activeConnectionId,
+    liveConnectionId: pinned && settings.connections.some((c) => c.id === pinned) ? pinned : null,
+    autoCorrect: settings.liveCheck.autoCorrect,
+    site,
+    usage: {
+      today: summarizeUsage(usage.today),
+      total: summarizeUsage(usage.total),
+      lastLiveError: usage.lastLiveError,
+    },
+  };
+}
+
+/**
+ * The popup's switch: the same stored change as the in-page one (`setLive`),
+ * for the tab the popup was opened on. Turning it on also brings the script
+ * into the tab now — it reads the switch when it mounts and on every storage
+ * change, so nothing needs sending to it afterwards.
+ */
+async function setTabLive(tabId: number, enabled: boolean): Promise<Result<TabLiveResult>> {
+  const tab = typeof tabId === 'number' ? await chrome.tabs.get(tabId).catch(() => undefined) : undefined;
+  const origin = httpOrigin(tab?.url);
+  const pattern = origin ? originMatchPattern(origin) : null;
+  if (!tab?.id || !origin || !isInjectableUrl(tab.url)) {
+    return { ok: false, error: 'Live checking cannot run on this page.' };
+  }
+
+  await updateSettings((settings) => {
+    const enabledOrigins = new Set(settings.liveCheck.enabledOrigins);
+    // Frame origins allowed from this page follow it, as with the in-page switch.
+    for (const each of [origin, ...(settings.frameOrigins[origin] ?? [])]) {
+      if (enabled) enabledOrigins.add(each);
+      else enabledOrigins.delete(each);
+    }
+    settings.liveCheck.enabledOrigins = [...enabledOrigins];
+    // Switching it on from the toolbar is a clearer request than an old "never here".
+    if (enabled) settings.liveCheck.blockedOrigins = settings.liveCheck.blockedOrigins.filter((o) => o !== origin);
+  });
+  if (enabled) await ensureContentScript(tab, 0);
+
+  return { ok: true, value: { liveEnabled: enabled, permissionGranted: await hasOrigin(pattern) } };
 }
