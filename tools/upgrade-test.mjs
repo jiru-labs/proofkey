@@ -4,6 +4,7 @@
  *
  *     npm run build && npm run test:upgrade            # the latest GitHub release
  *     npm run build && npm run test:upgrade -- v0.1.26
+ *     npm run build && npm run test:upgrade -- --self  # dist -> dist+1 (catches self-breakage before release)
  *
  * The extension test seeds storage by hand in the shape an earlier version is
  * believed to leave. This does not believe anything: the old release is set up
@@ -38,10 +39,15 @@ const check = (name, ok, detail = '') => {
 };
 
 const gh = (...args) => execFileSync('gh', args, { cwd: ROOT, encoding: 'utf8' }).trim();
-const tag = process.argv[2] ?? gh('release', 'view', '--json', 'tagName', '--jq', '.tagName');
+const selfMode = process.argv[2] === '--self';
+const tag = selfMode ? 'dist (self)' : (process.argv[2] ?? gh('release', 'view', '--json', 'tagName', '--jq', '.tagName'));
 
 /** The release's own zip, unpacked: what the store hands an installed user. */
 async function fetchRelease() {
+  if (selfMode) {
+    await cp(DIST, join(WORK, 'old'), { recursive: true });
+    return join(WORK, 'old');
+  }
   gh('release', 'download', tag, '--pattern', '*.zip', '--dir', WORK);
   const zip = execFileSync('sh', ['-c', `ls "${WORK}"/*.zip`], { encoding: 'utf8' }).trim();
   execFileSync('unzip', ['-q', zip, '-d', join(WORK, 'old')]);
@@ -131,6 +137,7 @@ const rulesField = (page) => page.locator('section.card', { hasText: 'Your writi
 async function testLiveInPlaceUpdate(oldDir, oldVersion, freshDir) {
   const extLive = join(WORK, 'ext-live');
   const profileLive = join(WORK, 'profile-live');
+  const oldHasPopup = Boolean(JSON.parse(await readFile(join(oldDir, 'manifest.json'), 'utf8')).action?.default_popup);
   const freshVersion = JSON.parse(await readFile(join(freshDir, 'manifest.json'), 'utf8')).version;
 
   const server = createServer((_req, res) => {
@@ -204,7 +211,6 @@ async function testLiveInPlaceUpdate(oldDir, oldVersion, freshDir) {
       }, id);
 
     await triggerAction();
-    await page.locator('#proofkey-root').waitFor({ state: 'attached', timeout: 2000 }).catch(() => {});
 
     // Read tabId while activeTab exposes tab.url; reload revokes activeTab so
     // tab.url becomes undefined afterwards, while the numeric tabId stays fixed.
@@ -213,6 +219,21 @@ async function testLiveInPlaceUpdate(oldDir, oldVersion, freshDir) {
       return tab?.id ?? null;
     }, url);
     if (tabId === null) throw new Error(`no tab id found for ${url}`);
+
+    if (oldHasPopup) {
+      // From 0.1.33 the toolbar button opens the popup instead of toggling the
+      // site directly; switch live checking on through the popup UI so the tab
+      // holds a live content script before the in-place reload.
+      const popupPage = await context.newPage();
+      await popupPage.goto(`chrome-extension://${extId}/popup/index.html?tabId=${tabId}`);
+      const liveToggle = popupPage.locator('#pk-live-toggle');
+      await liveToggle.waitFor({ timeout: 3000 });
+      await liveToggle.check();
+      await page.locator('#proofkey-root').waitFor({ state: 'attached', timeout: 3000 }).catch(() => {});
+      await popupPage.close();
+    } else {
+      await page.locator('#proofkey-root').waitFor({ state: 'attached', timeout: 2000 }).catch(() => {});
+    }
 
     const beforeRoots = await page.evaluate(() => document.querySelectorAll('#proofkey-root').length);
     const beforePing = await pingTab(worker, tabId);

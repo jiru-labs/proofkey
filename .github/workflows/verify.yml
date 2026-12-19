@@ -45,12 +45,13 @@ jobs:
       # bundled library is the pinned one is skipped and nothing says so.
       - run: node tools/fetch-webllm-lib.mjs
       - run: xvfb-run -a npm run verify
-      # In-place update from the latest release and from v0.1.26 (the last
-      # storage.sync release with mirrorApiKeys). Catches cached-worker and
-      # storage migration regressions that fresh-profile extension tests miss.
-      - name: Upgrade test (latest release and v0.1.26)
+      # In-place update from the latest release, v0.1.26 (the last storage.sync
+      # release with mirrorApiKeys), and dist itself (catches regressions that
+      # would otherwise surface only once this build becomes the latest release).
+      - name: Upgrade test (latest release, v0.1.26, and self)
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           xvfb-run -a npm run test:upgrade
           xvfb-run -a npm run test:upgrade -- v0.1.26
+          xvfb-run -a npm run test:upgrade -- --self
