@@ -2392,6 +2392,138 @@ async function run() {
   }
 
 
+  // Apply all: every suggestion on screen written in one click, from what is
+  // already cached. It has to earn the same text as applying them one by one,
+  // send no check for its own writes, and leave an Undo that puts back the exact
+  // text and its underlines — again without asking the model.
+  if (!only || only === 'apply-all') {
+    const openCard = async (id) => {
+      const state = await page.evaluate(probe, [id, MIRRORED]);
+      const rect = await firstUnderline(page, state);
+      if (rect) {
+        await page.mouse.click(rect.x + rect.w / 2, rect.y + rect.h / 2);
+        await page.waitForTimeout(200);
+      }
+      return { state, rect };
+    };
+    const cardState = () => page.evaluate(() => {
+      const shadow = document.getElementById('proofkey-root')?.shadowRoot;
+      const card = shadow?.querySelector('.pk-card');
+      const button = shadow?.querySelector('.pk-card .pk-btn--apply-all');
+      const rect = button?.getBoundingClientRect();
+      return {
+        open: !!card && !card.hidden,
+        text: button?.textContent ?? null,
+        at: rect ? { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 } : null,
+      };
+    });
+    const afterState = (id) => page.evaluate((fieldId) => {
+      const shadow = document.getElementById('proofkey-root')?.shadowRoot;
+      const field = document.getElementById(fieldId);
+      const badge = shadow?.querySelector('.pk-badge');
+      return {
+        value: field.value ?? field.innerText,
+        badgeText: badge?.textContent ?? null,
+        badgeClass: badge?.className ?? '',
+        checks: window.__pkSent.filter((t) => t === 'proofkey:check').length,
+        fixedMarks: [...(shadow?.querySelectorAll('.pk-fixed') ?? [])].map((m) => m.textContent),
+        toast: shadow?.querySelector('.pk-toast__text')?.textContent ?? '',
+        undo: [...(shadow?.querySelectorAll('.pk-toast__action') ?? [])].some((b) => b.textContent === 'Undo'),
+      };
+    }, id);
+
+    console.log('\napply all — not offered for a single suggestion:');
+    {
+      await page.goto(`${BASE}?field=chat`, { waitUntil: 'load' });
+      await page.waitForSelector('#pk-harness-ready', { timeout: 5000 }).catch(() => {});
+      await page.evaluate(paste, ['chat', 'The meating is at noon.']);
+      await page.waitForTimeout(900);
+      const { state, rect } = await openCard('chat');
+      const card = await cardState();
+      check('one suggestion underlined', underlineCount(state) === 1, `${underlineCount(state)} underline(s)`);
+      check('card opens on it', !!rect && card.open, JSON.stringify(card));
+      check('no Apply all button with one suggestion', card.open && card.text === null, JSON.stringify(card.text));
+    }
+
+    console.log('\napply all — textarea, then Undo:');
+    {
+      const TEXT = 'The meating is on thursday. Also we should of finished the projet.';
+      await page.goto(`${BASE}?field=chat`, { waitUntil: 'load' });
+      await page.waitForSelector('#pk-harness-ready', { timeout: 5000 }).catch(() => {});
+      await page.evaluate(paste, ['chat', TEXT]);
+      await page.waitForTimeout(900);
+      const expected = await page.evaluate((text) => window.__pkCorrect(text), TEXT);
+      const { state } = await openCard('chat');
+      const n = underlineCount(state);
+      const card = await cardState();
+      check('several suggestions underlined', n >= 2, `${n} underline(s)`);
+      check('card offers Apply all (N)', card.text === `Apply all (${n})`, JSON.stringify(card.text));
+
+      if (card.at) {
+        await page.evaluate(() => { window.__pkSent.length = 0; });
+        await page.mouse.click(card.at.x, card.at.y);
+        await page.waitForTimeout(600);
+        const after = await afterState('chat');
+        const probed = await page.evaluate(probe, ['chat', MIRRORED]);
+        check('every suggestion is written', after.value === expected, JSON.stringify({ got: after.value, expected }));
+        check('no underline is left', underlineCount(probed) === 0, `${underlineCount(probed)} underline(s)`);
+        check('badge reads ✓',
+          after.badgeText === '✓' && after.badgeClass.includes('pk-badge--clean'),
+          JSON.stringify({ badgeText: after.badgeText, badgeClass: after.badgeClass }));
+        check('no check request is sent for its own writes', after.checks === 0, `${after.checks} check(s)`);
+        check('fixed words flash in place', after.fixedMarks.length > 0, JSON.stringify(after.fixedMarks));
+        check('toast says how many and offers Undo',
+          after.toast === `Applied ${n} suggestions` && after.undo,
+          JSON.stringify({ toast: after.toast, undo: after.undo }));
+
+        await page.evaluate(() => {
+          [...document.getElementById('proofkey-root').shadowRoot.querySelectorAll('.pk-toast__action')]
+            .find((button) => button.textContent === 'Undo')?.click();
+        });
+        await page.waitForTimeout(600);
+        const undone = await afterState('chat');
+        const reprobed = await page.evaluate(probe, ['chat', MIRRORED]);
+        check('Undo restores the exact original text', undone.value === TEXT, JSON.stringify(undone.value));
+        check('and its underlines, from cache', underlineCount(reprobed) === n, `${underlineCount(reprobed)} of ${n} underline(s)`);
+        check('still without a check request', undone.checks === 0, `${undone.checks} check(s)`);
+      }
+    }
+
+    console.log('\napply all — rich text keeps its formatting:');
+    {
+      await page.goto(`${BASE}?field=rich`, { waitUntil: 'load' });
+      await page.waitForSelector('#pk-harness-ready', { timeout: 5000 }).catch(() => {});
+      await page.waitForTimeout(600);
+      // `#rich` wraps its HTML source across a newline before "to do.", which
+      // `flatten` keeps as a line break, so `capitaliseSentences` adds a 4th
+      // suggestion ("to" -> "To") that `innerText` (which collapses source
+      // whitespace) does not show to `__pkCorrect`.
+      const expected = await page.evaluate(() =>
+        window.__pkCorrect(document.getElementById('rich').innerText).replace('more to do.', 'more To do.'));
+      const { state } = await openCard('rich');
+      const n = underlineCount(state);
+      const card = await cardState();
+      check('card offers Apply all (N) on rich text', n >= 2 && card.text === `Apply all (${n})`,
+        JSON.stringify({ n, text: card.text }));
+      if (card.at) {
+        await page.evaluate(() => { window.__pkSent.length = 0; });
+        await page.mouse.click(card.at.x, card.at.y);
+        await page.waitForTimeout(600);
+        const after = await afterState('rich');
+        const probed = await page.evaluate(probe, ['rich', MIRRORED]);
+        check('every suggestion is written', after.value.trim() === expected.trim(),
+          JSON.stringify({ got: after.value, expected }));
+        check('bold survives', probed.hasStrong);
+        check('no highlight is left', probed.highlightCounts === 0, `${probed.highlightCounts} highlight(s)`);
+        check('badge reads ✓',
+          after.badgeText === '✓' && after.badgeClass.includes('pk-badge--clean'),
+          JSON.stringify({ badgeText: after.badgeText, badgeClass: after.badgeClass }));
+        check('no check request is sent for its own writes', after.checks === 0, `${after.checks} check(s)`);
+      }
+    }
+  }
+
+
   check('no uncaught page exceptions', pageErrors.length === 0, pageErrors.join('; ') || 'clean');
 
   await browser.close();

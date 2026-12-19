@@ -185,6 +185,7 @@ export function createLive(shadow: ShadowRoot, initialState: ContentState): Live
       void askWorker({ type: 'proofkey:add-word', word });
       rebuild();
     },
+    applyAll: () => void applyAllSuggestions(),
   });
 
   // ------------------------------------------------------------ field wiring
@@ -795,6 +796,85 @@ export function createLive(shadow: ShadowRoot, initialState: ContentState): Live
     return true;
   }
 
+  /**
+   * Writes every suggestion on screen, from what is already cached: no request.
+   *
+   * Last first, so writing one never moves the offsets of the ones before it,
+   * and only ones that end before the last write began, so two suggestions over
+   * the same words never both land. Marked as an automatic run while it writes
+   * so its own input events are not taken for typing.
+   */
+  async function applyAllSuggestions(): Promise<void> {
+    if (!session || session.autoRunning || session.externalRunning || session.suggestions.length === 0) return;
+    const active = session;
+    const maxSteps = active.suggestions.length;
+    let caret = caretOffset(active.field);
+    const done: Suggestion[] = [];
+    const flashSpans: TextSpan[] = [];
+    let lastStart = Infinity;
+
+    active.highlighter.clearFlash();
+    active.autoRunning = true;
+    try {
+      for (let step = 0; step < maxSteps; step++) {
+        if (session !== active || active.externalRunning) break;
+        let next: Suggestion | null = null;
+        for (const suggestion of active.suggestions) {
+          if (suggestion.end > lastStart) continue;
+          if (
+            !next ||
+            suggestion.start > next.start ||
+            (suggestion.start === next.start && suggestion.end > next.end)
+          ) {
+            next = suggestion;
+          }
+        }
+        if (!next) break;
+        lastStart = next.start;
+
+        if (!(await applySuggestion(next, true, false))) break;
+        if (session !== active) break;
+        caret = shiftedCaret(caret, next);
+
+        const delta = next.replacement.length - (next.end - next.start);
+        for (const span of flashSpans) {
+          if (span.start >= next.end) {
+            span.start += delta;
+            span.end += delta;
+          }
+        }
+        if (next.replacement.length > 0) {
+          flashSpans.push({ start: next.start, end: next.start + next.replacement.length });
+        }
+        done.push(next);
+      }
+    } finally {
+      active.autoRunning = false;
+    }
+
+    if (session !== active || active.externalRunning) return;
+    placeCaret(active.field, caret);
+    const finalSnapshot = readField(active.field);
+    const finalSentences = computeSuggestions(active, finalSnapshot.text);
+    paintSession(active, finalSnapshot.flat, finalSentences);
+    if (done.length === 0) return;
+
+    // Counted once, as one click, and never allowed to ask for a review over
+    // the Undo it would otherwise replace.
+    void noteApplied(shadow, false);
+    if (flashSpans.length > 0) active.highlighter.flash(flashSpans, finalSnapshot.flat);
+    const text =
+      done.length === 1
+        ? `Applied ${formatFixPair(done[0]!.original, done[0]!.replacement)}`
+        : `Applied ${done.length} suggestions`;
+    toast(shadow, {
+      kind: 'ok',
+      text,
+      action: { label: 'Undo', run: () => void undoFixes(active, done) },
+      minMs: UNDO_NOTICE_MS,
+    });
+  }
+
   // ------------------------------------------------------ automatic correction
 
   function canAutoCorrectNow(active: Session, since: number): boolean {
@@ -1031,7 +1111,8 @@ export function createLive(shadow: ShadowRoot, initialState: ContentState): Live
    * the fix written back, and the caret is returned to where the user left it.
    */
   async function undoFixes(active: Session, fixes: Suggestion[]): Promise<void> {
-    if (session !== active) return;
+    // A second click, or a write already under way, would interleave with this one.
+    if (session !== active || active.autoRunning || active.externalRunning) return;
     active.highlighter.clearFlash();
     let caret = caretOffset(active.field);
     active.autoRunning = true;

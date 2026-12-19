@@ -595,6 +595,14 @@
   background: #4338ca;
 }
 
+.pk-btn--apply-all {
+  background: rgba(79, 70, 229, 0.1);
+}
+
+.pk-btn--apply-all:hover:not(:disabled) {
+  background: rgba(79, 70, 229, 0.17);
+}
+
 .pk-btn:active:not(:disabled) {
   transform: scale(0.97);
 }
@@ -772,6 +780,12 @@
   }
   .pk-btn--primary:hover:not(:disabled) {
     background: #6366f1;
+  }
+  .pk-btn--apply-all {
+    background: rgba(165, 180, 252, 0.14);
+  }
+  .pk-btn--apply-all:hover:not(:disabled) {
+    background: rgba(165, 180, 252, 0.22);
   }
   .pk-result {
     background: rgba(24, 27, 36, 0.985);

@@ -5,6 +5,7 @@ export interface CardHandlers {
   apply(suggestion: Suggestion): void;
   dismiss(suggestion: Suggestion): void;
   addToDictionary(suggestion: Suggestion): void;
+  applyAll(): void;
 }
 
 export interface CardNav {
@@ -154,9 +155,19 @@ export function createCard(shadow: ShadowRoot, handlers: CardHandlers): Suggesti
       hide();
     });
     applyBtn.title = 'Apply (Ctrl+Enter)';
+    actions.append(applyBtn);
+
+    // Only offered where it saves clicks: with one suggestion it is Apply.
+    if (nav && nav.total > 1) {
+      const applyAllBtn = makeButton(`Apply all (${nav.total})`, 'apply-all', () => {
+        handlers.applyAll();
+        hide();
+      });
+      applyAllBtn.title = `Apply all ${nav.total} suggestions`;
+      actions.append(applyAllBtn);
+    }
 
     actions.append(
-      applyBtn,
       makeButton('Explain', 'ghost', async (button) => {
         button.disabled = true;
         button.textContent = 'Thinking…';
@@ -223,7 +234,7 @@ export function createCard(shadow: ShadowRoot, handlers: CardHandlers): Suggesti
 
 function makeButton(
   label: string,
-  variant: 'primary' | 'ghost',
+  variant: 'primary' | 'ghost' | 'apply-all',
   run: (button: HTMLButtonElement) => void | Promise<void>,
 ): HTMLButtonElement {
   const button = document.createElement('button');
