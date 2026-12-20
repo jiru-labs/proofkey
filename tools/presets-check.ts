@@ -247,6 +247,35 @@ if (switchPreset) {
     }
   }
   check(`every switch from defaults fills the new preset's fields (${starts.length}×${PRESETS.length})`, bad.length === 0, bad.slice(0, 5).join(' | '));
+
+  // The key belongs to the endpoint it was typed for: a dropdown change that
+  // moves the address to another company must not send it there.
+  const moved = connection('openai', 'gpt-5-mini', { apiKey: 'sk-openai-secret' });
+  switchPreset(moved, 'groq', found);
+  check('switching OpenAI to Groq empties the key', moved.apiKey === '', moved.apiKey);
+  const pastedFirst = connection('custom', '', { baseUrl: '', apiKey: 'sk-pasted-first' });
+  switchPreset(pastedFirst, 'openai', found);
+  check('a key pasted before any address survives picking the provider', pastedFirst.apiKey === 'sk-pasted-first', pastedFirst.apiKey);
+  const typed = connection('vllm', 'my-model', { baseUrl: 'http://10.0.0.5:9000/v1', apiKey: 'own-key' });
+  switchPreset(typed, 'ollama', found);
+  check('a key stays with a base URL the user typed, which the switch keeps', typed.apiKey === 'own-key', typed.apiKey);
+}
+
+{
+  const pasted = presets.normalizeBaseUrl(
+    'https://x.openai.azure.com/openai/deployments/d/chat/completions?api-version=2024-10-21',
+  );
+  let path = '';
+  let query = '';
+  try {
+    path = new URL(pasted).pathname;
+    query = new URL(pasted).searchParams.get('api-version') ?? '';
+  } catch {
+    /* reported below */
+  }
+  check("an Azure Target URI normalises to the deployment's path", path.endsWith('/deployments/d'), pasted);
+  check('…and keeps its api-version', query === '2024-10-21', pasted);
+  check('a fragment is not kept', presets.normalizeBaseUrl('https://api.example.com/v1/chat/completions#x') === 'https://api.example.com/v1');
 }
 
 check('normalizeBaseUrl strips surrounding and pasted inner whitespace', presets.normalizeBaseUrl('  https://api.example.com/v1/chat/completions \n') === 'https://api.example.com/v1' && presets.normalizeBaseUrl('https://api.exa\nmple.com/v1 ') === 'https://api.example.com/v1', presets.normalizeBaseUrl('https://api.exa\nmple.com/v1 '));

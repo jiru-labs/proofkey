@@ -401,7 +401,12 @@ export function switchPreset(
 
   const urlIsDefault =
     !connection.baseUrl || normalizeBaseUrl(connection.baseUrl) === normalizeBaseUrl(previous.baseUrl) || !!server;
+  const oldUrl = connection.baseUrl;
   if (urlIsDefault) connection.baseUrl = preset.baseUrl;
+  // A key belongs to the endpoint it was typed for: moving to another origin
+  // would send it to another company. A key pasted before any address is kept,
+  // since picking the provider is the next step of that flow.
+  if (oldUrl.trim() && endpointOrigin(oldUrl) !== endpointOrigin(connection.baseUrl)) connection.apiKey = '';
   if (!connection.model || connection.model === previous.defaultModel || server) {
     connection.model = preset.defaultModel;
   }
@@ -417,6 +422,16 @@ export function switchPreset(
   connection.extraHeaders = { ...(preset.extraHeaders ?? {}) };
   connection.extraBody = { ...(preset.extraBody ?? {}) };
   connection.extraQuery = { ...(preset.extraQuery ?? {}) };
+}
+
+/** Where a base URL sends requests; text that is not a URL stands for itself. */
+function endpointOrigin(baseUrl: string): string {
+  const trimmed = baseUrl.trim();
+  try {
+    return new URL(trimmed).origin;
+  } catch {
+    return trimmed;
+  }
 }
 
 /**
@@ -459,15 +474,22 @@ export function replacementModel(connection: Connection, available: readonly str
  * Normalises whatever the user pasted into a base URL we can append paths to:
  * strips whitespace, trims trailing slashes and strips a trailing
  * endpoint path, so pasting a full `https://host/v1/chat/completions` URL works.
+ *
+ * A query string is set aside while the path is trimmed and then put back:
+ * Azure's Target URI ends `/chat/completions?api-version=…`, and `buildUrl`
+ * keeps a base URL's query on every request. A fragment is never sent, so it goes.
  */
 export function normalizeBaseUrl(raw: string): string {
   // Whitespace never belongs in a URL; a paste that wrapped a line must still work.
-  let url = raw.replace(/\s+/g, '');
+  let url = raw.replace(/\s+/g, '').replace(/#.*$/, '');
   if (!url) return '';
+  const queryAt = url.indexOf('?');
+  const query = queryAt >= 0 && queryAt < url.length - 1 ? url.slice(queryAt) : '';
+  if (queryAt >= 0) url = url.slice(0, queryAt);
   url = url.replace(/\/+$/, '');
   url = url.replace(/\/(chat\/completions|completions|messages|responses)$/i, '');
   url = url.replace(/\/+$/, '');
-  return url;
+  return url + query;
 }
 
 /**
