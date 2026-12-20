@@ -47,10 +47,12 @@ import {
 } from '../core/prompts';
 import { originPattern, runCompletion, validateConnection, type ChainResult } from '../core/providers';
 import { baseLanguage, borrowedWords, foreignWordsInEnglish, isBorrowedBase, KEEPS_BORROWED_WORDS, loadLexicon, lostMixture, mixedClauses, splitMixedClauses, type Lexicon } from '../core/borrowed';
-import { emptyReviewState, recordApplied, reviewUrl, type ReviewState } from '../core/review';
+import { mapWithConcurrency } from '../core/concurrency';
+import { appliedMayAsk, emptyReviewState, recordApplied, reviewUrl, type ReviewState } from '../core/review';
 import {
   clearLiveError,
   emptyUsageState,
+  liveErrorFor,
   normalizeUsageState,
   recordLiveError,
   recordUsage,
@@ -86,8 +88,8 @@ import {
   SETTINGS_STORAGE_KEY,
   offeredActions,
   runsOnActiveConnection,
-  saveSettings,
   shortcutBindings,
+  updateStoredSettings,
 } from '../core/storage';
 
 const MENU_ROOT = 'proofkey:root';
@@ -398,12 +400,9 @@ function updateSettings<T>(
   mutate: (settings: Awaited<ReturnType<typeof loadSettings>>) => T | Promise<T>,
   shouldSave: (result: T) => boolean = () => true,
 ): Promise<T> {
-  const next = settingsQueue.then(async () => {
-    const settings = await loadSettings();
-    const result = await mutate(settings);
-    if (shouldSave(result)) await saveSettings(settings);
-    return result;
-  });
+  // The queue orders this worker's own writes; the lock inside keeps them from
+  // interleaving with a Save on the settings page.
+  const next = settingsQueue.then(() => updateStoredSettings(mutate, shouldSave));
   settingsQueue = next.catch(() => undefined);
   return next;
 }
@@ -490,7 +489,7 @@ async function handle(
     }
 
     case 'proofkey:applied':
-      return { ok: true, value: await countApplied() };
+      return { ok: true, value: await countApplied(message.mayAsk) };
 
     case 'proofkey:open-review': {
       const url = storeReviewUrl();
@@ -580,10 +579,10 @@ function storeReviewUrl(): string | null {
  */
 let reviewQueue: Promise<unknown> = Promise.resolve();
 
-function countApplied(): Promise<AppliedResult> {
+function countApplied(mayAsk?: boolean): Promise<AppliedResult> {
   const next = reviewQueue.then(async (): Promise<AppliedResult> => {
     const stored = (await chrome.storage.local.get(KEY_REVIEW))[KEY_REVIEW] as ReviewState | undefined;
-    const canAsk = storeReviewUrl() !== null;
+    const canAsk = appliedMayAsk(storeReviewUrl() !== null, mayAsk);
     const { state, ask } = recordApplied({ ...emptyReviewState(), ...stored }, Date.now(), canAsk);
     await chrome.storage.local.set({ [KEY_REVIEW]: state });
     return { askReview: ask };
@@ -809,6 +808,9 @@ async function check(sentences: string[], signal?: AbortSignal): Promise<Result<
 
   const settings = await loadSettings();
   let chain = liveChain(settings);
+  // The connection this check was for, kept with any error so the popup can
+  // drop it once live checking goes through another one.
+  const liveId = chain[0]?.id;
 
   try {
     const result = await runCompletion(chain, {
@@ -858,37 +860,10 @@ async function check(sentences: string[], signal?: AbortSignal): Promise<Result<
     const message = error instanceof Error ? error.message : String(error);
     // A check superseded by newer typing, or a closed tab, is not a failure worth showing.
     if (!(error instanceof DOMException && error.name === 'AbortError')) {
-      void noteLiveError(chain[0]?.label ?? 'Provider', message);
+      void noteLiveError(chain[0]?.label ?? 'Provider', message, liveId);
     }
     return { ok: false, error: message };
   }
-}
-
-async function mapWithConcurrency<T>(
-  items: T[],
-  limit: number,
-  run: (item: T) => Promise<string>,
-): Promise<string[]> {
-  const results = new Array<string>(items.length);
-  let next = 0;
-  let successes = 0;
-  let firstError: unknown;
-  const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
-    while (next < items.length) {
-      const index = next++;
-      try {
-        results[index] = await run(items[index]!);
-        successes++;
-      } catch (error) {
-        if (error instanceof DOMException && error.name === 'AbortError') throw error;
-        firstError ??= error;
-        results[index] = String(items[index]);
-      }
-    }
-  });
-  await Promise.all(workers);
-  if (successes === 0 && firstError !== undefined) throw firstError;
-  return results;
 }
 
 /**
@@ -1350,9 +1325,9 @@ async function noteUsage(connectionId: string, tokens: { inputTokens?: number; o
   }
 }
 
-async function noteLiveError(providerLabel: string, message: string): Promise<void> {
+async function noteLiveError(providerLabel: string, message: string, connectionId?: string): Promise<void> {
   try {
-    await updateUsage((state) => recordLiveError(state, providerLabel, message));
+    await updateUsage((state) => recordLiveError(state, providerLabel, message, Date.now(), connectionId));
   } catch (error) {
     console.warn('[ProofKey] could not record the live-check error', error);
   }
@@ -1397,14 +1372,20 @@ async function handlePopup(message: PopupRequest): Promise<Result<unknown>> {
 
     case 'proofkey:set-active-connection': {
       const connectionId = String(message.connectionId);
+      let liveMoved = false;
       const found = await updateSettings(
         (settings) => {
           if (!settings.connections.some((c) => c.id === connectionId)) return false;
+          const before = liveChain(settings)[0]?.id;
           settings.activeConnectionId = connectionId;
+          liveMoved = liveChain(settings)[0]?.id !== before;
           return true;
         },
         (ok) => ok,
       );
+      // The last failure was about the connection live checking just left; an
+      // error stored by an earlier version carries no connection to tell by.
+      if (found && liveMoved) await noteLiveSuccess();
       return found ? { ok: true, value: connectionId } : { ok: false, error: 'That provider is no longer in settings.' };
     }
 
@@ -1482,7 +1463,7 @@ async function buildPopupState(tabId?: number): Promise<PopupState> {
     usage: {
       today: summarizeUsage(usage.today),
       total: summarizeUsage(usage.total),
-      lastLiveError: usage.lastLiveError,
+      lastLiveError: liveErrorFor(usage.lastLiveError, liveChain(settings)[0]?.id),
     },
   };
 }

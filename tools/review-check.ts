@@ -8,6 +8,7 @@
  */
 
 import {
+  appliedMayAsk,
   emptyReviewState,
   recordApplied,
   REVIEW_AFTER_APPLIED,
@@ -74,6 +75,20 @@ console.log('\na build that knows no store:');
   check('and keeps the question for later', !unpacked.state.asked);
   const nowStore = recordApplied(unpacked.state, START + 11 * DAY, true);
   check('which a store build then asks', nowStore.ask);
+}
+
+console.log('\nan apply that cannot show the question:');
+{
+  // Apply all, and the fallback path, count an apply but have no "Applied"
+  // message to put the question in. The worker must not spend the one ask on it.
+  const due = applyMany(REVIEW_AFTER_APPLIED - 1, START, START + REVIEW_AFTER_MS).state;
+  const silent = recordApplied(due, START + REVIEW_AFTER_MS, appliedMayAsk(true, false));
+  check('a store build told the page cannot ask does not ask', !silent.ask);
+  check('and keeps the question for later', !silent.state.asked, JSON.stringify(silent.state));
+  const shown = recordApplied(silent.state, START + REVIEW_AFTER_MS + 1, appliedMayAsk(true, true));
+  check('which the next apply that can show it asks', shown.ask && shown.state.asked);
+  check('a content script from before the field still asks', appliedMayAsk(true, undefined));
+  check('a build with no store never asks, whatever the page says', !appliedMayAsk(false, true) && !appliedMayAsk(false, undefined));
 }
 
 console.log('\nwhere it sends people:');

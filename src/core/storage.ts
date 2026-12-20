@@ -292,6 +292,54 @@ export function mergeOnSave(
   }
 }
 
+/** Runs `run` while holding the settings lock; resolves to what it returns. */
+export type SettingsLock = <T>(run: () => Promise<T>) => Promise<T>;
+
+/** The Web Lock every settings read-modify-write holds. */
+const SETTINGS_LOCK = 'proofkey:settings';
+
+/**
+ * The settings page and the service worker each load, change and save the
+ * whole settings object, with awaits between. Interleaved, the worker could
+ * load, the page save a new provider and its key, and the worker then save its
+ * older copy over them, deleting the key. Both share the extension's origin,
+ * and so its Web Locks: one name held around each load-to-save keeps them in
+ * turn. Without `navigator.locks` (Node, an old context) the work runs as
+ * before, unlocked.
+ */
+export function withSettingsLock<T>(run: () => Promise<T>, lock?: SettingsLock): Promise<T> {
+  if (lock) return lock(run);
+  const locks = typeof navigator !== 'undefined' ? navigator.locks : undefined;
+  return locks?.request ? locks.request(SETTINGS_LOCK, run) : run();
+}
+
+/** The worker's load, change and save, under the settings lock. */
+export function updateStoredSettings<T>(
+  mutate: (settings: Settings) => T | Promise<T>,
+  shouldSave: (result: T) => boolean = () => true,
+  lock?: SettingsLock,
+): Promise<T> {
+  return withSettingsLock(async () => {
+    const settings = await loadSettings();
+    const result = await mutate(settings);
+    if (shouldSave(result)) await saveSettings(settings);
+    return result;
+  }, lock);
+}
+
+/** The settings page's Save: merged against storage as it is now (`mergeOnSave`), under the settings lock. */
+export function saveMergedSettings(
+  edited: Settings,
+  loaded: Settings,
+  options: { preserveFrameOrigins?: boolean } = {},
+  lock?: SettingsLock,
+): Promise<void> {
+  return withSettingsLock(async () => {
+    mergeOnSave(edited, loaded, await loadSettings(), options);
+    await saveSettings(edited);
+  }, lock);
+}
+
 export function activeConnection(settings: Settings): Connection | undefined {
   return (
     settings.connections.find((c) => c.id === settings.activeConnectionId) ??

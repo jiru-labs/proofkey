@@ -21,13 +21,20 @@ import {
   connectionChain,
   connectionFromPreset,
   defaultSettings,
+  loadSettings,
   mergeOnSave,
   migrateSettingsToLocal,
   normalizeSettings,
+  saveMergedSettings,
+  saveSettings,
   SETTINGS_STORAGE_KEY,
   shortcutBindings,
   shortcutConflicts,
+  updateStoredSettings,
+  withSettingsLock,
+  type SettingsLock,
 } from '../src/core/storage.ts';
+import { mapWithConcurrency } from '../src/core/concurrency.ts';
 import type { Connection, PresetId } from '../src/core/types.ts';
 
 let failures = 0;
@@ -589,6 +596,115 @@ console.log('\nsettings in sync stay for computers not yet updated:');
       JSON.stringify(sync.data[SETTINGS_STORAGE_KEY]) === JSON.stringify(synced), JSON.stringify(sync.data));
   }
   globals.chrome = before;
+}
+
+console.log('\nthe settings page and the worker do not save over each other:');
+{
+  // Two contexts, one storage: each read, change and write awaits, so without a
+  // lock the worker can read, the page save a new keyed provider, and the
+  // worker then write back its older copy, dropping the provider and its key.
+  const tick = () => new Promise((resolve) => setTimeout(resolve, 1));
+  const slowArea = () => {
+    const data: Record<string, unknown> = {};
+    return {
+      data,
+      get: async (keys: string | string[]) => {
+        await tick();
+        return Object.fromEntries([keys].flat().filter((key) => key in data).map((key) => [key, structuredClone(data[key])]));
+      },
+      set: async (items: Record<string, unknown>) => {
+        await tick();
+        Object.assign(data, structuredClone(items));
+      },
+      remove: async (keys: string | string[]) => {
+        await tick();
+        for (const key of [keys].flat()) delete data[key];
+      },
+    };
+  };
+  // One holder at a time, the rest in the order they asked: what navigator.locks gives.
+  const fifoLock = (): SettingsLock => {
+    let tail: Promise<unknown> = Promise.resolve();
+    return <T,>(run: () => Promise<T>): Promise<T> => {
+      const turn = tail.then(run);
+      tail = turn.catch(() => undefined);
+      return turn;
+    };
+  };
+  const globals = globalThis as { chrome?: unknown };
+  const before = globals.chrome;
+  const local = slowArea();
+  globals.chrome = { storage: { local, sync: slowArea(), session: slowArea() } };
+  await saveSettings(defaultSettings());
+
+  const lock = fifoLock();
+  const loaded = await loadSettings();
+  const edited = structuredClone(loaded);
+  const added = makeConn({ apiKey: 'sk-new-key-abcdef' });
+  edited.connections.push(added);
+
+  let workerRead!: () => void;
+  const read = new Promise<void>((resolve) => (workerRead = resolve));
+  const worker = updateStoredSettings(
+    async (settings) => {
+      workerRead();
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      settings.liveCheck.dictionary.push('deadline');
+    },
+    undefined,
+    lock,
+  );
+  await read;
+  await saveMergedSettings(edited, loaded, {}, lock);
+  await worker;
+  const after = await loadSettings();
+  const kept = after.connections.find((c) => c.id === added.id);
+  check('a provider saved while the worker was mid-update is kept', !!kept, JSON.stringify(after.connections.map((c) => c.id)));
+  check('and so is its key', kept?.apiKey === 'sk-new-key-abcdef', JSON.stringify(local.data['proofkey:apiKeys'] ?? '(removed)'));
+  check("and the worker's own change", after.liveCheck.dictionary.includes('deadline'), JSON.stringify(after.liveCheck.dictionary));
+  globals.chrome = before;
+
+  // The default lock is the browser's, by name, shared by the pages and the
+  // worker of one extension; without it (Node, an old context) the work still runs.
+  const names: string[] = [];
+  const navigatorBefore = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  Object.defineProperty(globalThis, 'navigator', {
+    configurable: true,
+    value: { locks: { request: (name: string, run: () => Promise<unknown>) => (names.push(name), run()) } },
+  });
+  const locked = await withSettingsLock(async () => 'ran');
+  check('the default lock is navigator.locks, under one name', locked === 'ran' && names.join() === 'proofkey:settings', JSON.stringify(names));
+  Object.defineProperty(globalThis, 'navigator', { configurable: true, value: {} });
+  check('with no navigator.locks the work still runs', (await withSettingsLock(async () => 'ran')) === 'ran');
+  if (navigatorBefore) Object.defineProperty(globalThis, 'navigator', navigatorBefore);
+  else delete (globalThis as { navigator?: unknown }).navigator;
+}
+
+console.log('\nthe per-sentence fallback:');
+{
+  const upper = async (sentence: string) => sentence.toUpperCase();
+  const all = await mapWithConcurrency(['a', 'b', 'c', 'd'], 3, upper);
+  check('answers come back in the order asked', all.join() === 'A,B,C,D', all.join());
+
+  // A sentence whose request failed was handed back as its own text, which the
+  // page then cached as checked and clean: a tick over text no model had read.
+  const started: string[] = [];
+  const outcome = await mapWithConcurrency(['a', 'b', 'c'], 1, async (sentence) => {
+    started.push(sentence);
+    if (sentence === 'b') throw new Error('429 Too Many Requests');
+    return sentence.toUpperCase();
+  }).then(
+    (value) => ({ value, error: undefined }),
+    (error: unknown) => ({ value: undefined, error }),
+  );
+  check('one failed sentence fails the batch, not passes as clean', outcome.value === undefined, JSON.stringify(outcome.value));
+  check('with that request\'s error', outcome.error instanceof Error && outcome.error.message === '429 Too Many Requests', String(outcome.error));
+  check('and no request starts after the failure', started.join() === 'a,b', started.join());
+
+  const aborted = await mapWithConcurrency(['a', 'b'], 2, async () => {
+    throw new DOMException('Request cancelled.', 'AbortError');
+  }).catch((error: unknown) => error);
+  check('a cancelled check is still reported as cancelled', aborted instanceof DOMException && aborted.name === 'AbortError', String(aborted));
 }
 
 console.log(failures === 0 ? '\nCore checks passed.' : `\n${failures} core check(s) FAILED.`);

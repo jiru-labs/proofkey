@@ -6,8 +6,7 @@ import { parseCommandShortcut } from '../core/shortcuts';
 import {
   connectionChain,
   loadSettings,
-  mergeOnSave,
-  saveSettings,
+  saveMergedSettings,
   SETTINGS_STORAGE_KEY,
 } from '../core/storage';
 import type { Settings } from '../core/types';
@@ -227,13 +226,11 @@ async function save(saveBtn: HTMLButtonElement): Promise<void> {
         .catch(() => false);
     }
 
-    mergeOnSave(
+    await saveMergedSettings(
       store.settings,
       JSON.parse(store.savedSnapshot) as Settings,
-      await loadSettings(),
       { preserveFrameOrigins: store.importedPending },
     );
-    await saveSettings(store.settings);
     store.importedPending = false;
     store.savedSnapshot = JSON.stringify(store.settings);
 

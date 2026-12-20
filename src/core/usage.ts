@@ -24,6 +24,11 @@ export interface LiveErrorRecord {
   providerLabel: string;
   /** In ms since the epoch. */
   at: number;
+  /**
+   * The connection live checking went through when it failed. Absent on an
+   * error stored by an earlier version, which is shown as it always was.
+   */
+  connectionId?: string;
 }
 
 export interface UsageState {
@@ -32,7 +37,10 @@ export interface UsageState {
   /** Keyed by connection id. */
   today: Record<string, UsageEntry>;
   total: Record<string, UsageEntry>;
-  /** Cleared by the next live check that succeeds. */
+  /**
+   * Cleared by the next live check that succeeds, or by switching live
+   * checking to another connection.
+   */
   lastLiveError: LiveErrorRecord | null;
 }
 
@@ -71,7 +79,9 @@ function normalizeEntries(raw: unknown): Record<string, UsageEntry> {
 
 function normalizeError(raw: unknown): LiveErrorRecord | null {
   if (!isRecord(raw) || typeof raw.message !== 'string' || typeof raw.providerLabel !== 'string') return null;
-  return { message: raw.message, providerLabel: raw.providerLabel, at: count(raw.at) };
+  const error: LiveErrorRecord = { message: raw.message, providerLabel: raw.providerLabel, at: count(raw.at) };
+  if (typeof raw.connectionId === 'string' && raw.connectionId) error.connectionId = raw.connectionId;
+  return error;
 }
 
 /**
@@ -118,6 +128,7 @@ export function recordLiveError(
   providerLabel: string,
   message: string,
   now = Date.now(),
+  connectionId?: string,
 ): UsageState {
   const next = normalizeUsageState(state, now);
   next.lastLiveError = {
@@ -125,6 +136,7 @@ export function recordLiveError(
     message: message.trim().slice(0, MAX_ERROR_CHARS),
     at: now,
   };
+  if (connectionId) next.lastLiveError.connectionId = connectionId;
   return next;
 }
 
@@ -132,6 +144,21 @@ export function clearLiveError(state: UsageState, now = Date.now()): UsageState 
   const next = normalizeUsageState(state, now);
   next.lastLiveError = null;
   return next;
+}
+
+/**
+ * The stored error, if it is still about the connection live checking uses
+ * now. One from a connection since switched away from, or deleted, says
+ * nothing about the current setup. An error stored without a connection (by an
+ * earlier version) is kept, as it was then, until a check succeeds.
+ */
+export function liveErrorFor(
+  error: LiveErrorRecord | null,
+  liveConnectionId: string | null | undefined,
+): LiveErrorRecord | null {
+  if (!error) return null;
+  if (error.connectionId === undefined) return error;
+  return error.connectionId === liveConnectionId ? error : null;
 }
 
 export function summarizeUsage(entries: Record<string, UsageEntry>): UsageEntry {

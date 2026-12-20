@@ -34,8 +34,12 @@ export type ContentRequest =
   | { type: 'proofkey:frame-offer'; origin: string }
   /** The user clicked Allow on that offer. Must be sent from the click itself. */
   | { type: 'proofkey:frame-grant'; origin: string }
-  /** A suggestion or rewrite was applied. Counted on this computer, only to ask once for a rating. */
-  | { type: 'proofkey:applied' }
+  /**
+   * A suggestion or rewrite was applied. Counted on this computer, only to ask
+   * once for a rating. `mayAsk: false` when the page has nowhere to show the
+   * question this time; absent (an older content script) means it has.
+   */
+  | { type: 'proofkey:applied'; mayAsk?: boolean }
   /** The user clicked the rating link. The worker picks the URL; the page does not get a say. */
   | { type: 'proofkey:open-review' }
   /** The page has a field with live checking on: is there a note about something new to show there? */

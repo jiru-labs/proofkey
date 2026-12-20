@@ -51,6 +51,17 @@ export function recordApplied(
   return { state: next, ask };
 }
 
+/**
+ * Whether this apply may be the one that asks. Apply all, and the fallback
+ * path, count an apply but show no "Applied" message to put the question in:
+ * the page says so with `mayAsk: false`, and the question waits for an apply
+ * that can show it. A content script from before the field sends nothing and
+ * is asked as before.
+ */
+export function appliedMayAsk(storeKnown: boolean, mayAsk?: boolean): boolean {
+  return storeKnown && mayAsk !== false;
+}
+
 /** The Chrome Web Store's update endpoint, as a store install's manifest carries it. */
 const CHROME_WEB_STORE_UPDATE = 'https://clients2.google.com/service/update2/crx';
 

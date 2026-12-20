@@ -8,7 +8,7 @@ import { toast } from './toast';
  * plain "Applied" message.
  */
 export async function noteApplied(shadow: ShadowRoot, mayAsk = true): Promise<boolean> {
-  const counted = await askWorker<AppliedResult>({ type: 'proofkey:applied' });
+  const counted = await askWorker<AppliedResult>({ type: 'proofkey:applied', mayAsk });
   if (!mayAsk || !counted.ok || !counted.value.askReview) return false;
   toast(shadow, {
     kind: 'ok',

@@ -11,6 +11,7 @@ import {
   clearLiveError,
   emptyUsageState,
   formatTokens,
+  liveErrorFor,
   localDayKey,
   normalizeUsageState,
   recordLiveError,
@@ -19,6 +20,8 @@ import {
   USAGE_STORAGE_KEY,
   type UsageState,
 } from '../src/core/usage.ts';
+import type { PopupState } from '../src/core/messages.ts';
+import { popupChange } from '../src/popup/changes.ts';
 
 let failures = 0;
 function check(name: string, ok: boolean, detail = ''): void {
@@ -120,6 +123,43 @@ const cleared = clearLiveError(errored, DAY1);
 check('clearLiveError clears the error', cleared.lastLiveError === null);
 check('clearLiveError keeps the counts', JSON.stringify(cleared.total) === JSON.stringify(state.total));
 check('clearLiveError rolls the day', clearLiveError(errored, DAY2).day === '2026-12-20');
+
+// A live-check error belongs to the connection it happened on: once live
+// checking goes through another one, it is no longer news.
+const tagged = recordLiveError(state, 'Closed', 'connect ECONNREFUSED', DAY1, 'conn-a');
+check('recordLiveError keeps the connection it happened on', tagged.lastLiveError?.connectionId === 'conn-a', JSON.stringify(tagged.lastLiveError));
+check('which survives a read back', normalizeUsageState(JSON.parse(JSON.stringify(tagged)), DAY1).lastLiveError?.connectionId === 'conn-a');
+check('liveErrorFor shows the error while that connection is live', liveErrorFor(tagged.lastLiveError, 'conn-a') === tagged.lastLiveError);
+check('liveErrorFor drops it once live checking uses another', liveErrorFor(tagged.lastLiveError, 'conn-b') === null);
+check('liveErrorFor drops it when no connection is live', liveErrorFor(tagged.lastLiveError, null) === null);
+check('liveErrorFor of no error is none', liveErrorFor(null, 'conn-a') === null);
+const oldShape = normalizeUsageState({ ...yesterday }, DAY1).lastLiveError;
+check('an error stored before the field reads as before', oldShape !== null && !('connectionId' in oldShape), JSON.stringify(oldShape));
+check('and is still shown, whatever is live', liveErrorFor(oldShape, 'conn-b') === oldShape);
+const badId = normalizeUsageState({ ...tagged, lastLiveError: { ...tagged.lastLiveError, connectionId: 7 } }, DAY1).lastLiveError;
+check('a malformed connection id is dropped, not the error', badId !== null && !('connectionId' in badId), JSON.stringify(badId));
+
+// The popup redraws only what changed: a usage count ticking over while it is
+// open must not rebuild the provider list the user has open or focused.
+const popupState = (overrides: Partial<PopupState> = {}): PopupState => ({
+  connections: [{ id: 'conn-a', label: 'A', model: 'm', presetId: 'openai', transport: 'chat_completions', usable: true, problem: null, needsHostPermission: false, hostPattern: null }],
+  activeConnectionId: 'conn-a',
+  liveConnectionId: null,
+  autoCorrect: false,
+  site: { injectable: true, origin: 'https://example.com', host: 'example.com', liveEnabled: true, blocked: false, permissionGranted: true, hostPattern: 'https://example.com/*' },
+  usage: { today: { requests: 1, inputTokens: 10, outputTokens: 5 }, total: { requests: 1, inputTokens: 10, outputTokens: 5 }, lastLiveError: null },
+  ...overrides,
+});
+const shown = popupState();
+check('popupChange: the first state draws everything', popupChange(null, shown) === 'full');
+check('popupChange: the same state draws nothing', popupChange(shown, popupState()) === 'none');
+check('popupChange: a new count updates the usage only',
+  popupChange(shown, popupState({ usage: { ...shown.usage, today: { requests: 2, inputTokens: 20, outputTokens: 9 } } })) === 'usage');
+check('popupChange: a new live error updates the usage only',
+  popupChange(shown, popupState({ usage: { ...shown.usage, lastLiveError: { providerLabel: 'A', message: 'x', at: 1 } } })) === 'usage');
+check('popupChange: a provider switch draws everything', popupChange(shown, popupState({ activeConnectionId: 'conn-b' })) === 'full');
+check('popupChange: a site switch draws everything',
+  popupChange(shown, popupState({ site: { ...shown.site, liveEnabled: false } })) === 'full');
 
 check('summarizeUsage of nothing', JSON.stringify(summarizeUsage({})) === JSON.stringify({ requests: 0, inputTokens: 0, outputTokens: 0 }));
 check('summarizeUsage sums every connection',

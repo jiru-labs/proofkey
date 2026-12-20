@@ -9,13 +9,16 @@
  */
 
 import { askWorker, type PopupConnection, type PopupState } from '../core/messages';
-import { formatTokens, USAGE_STORAGE_KEY, type UsageEntry } from '../core/usage';
+import { formatTokens, USAGE_STORAGE_KEY, type LiveErrorRecord, type UsageEntry } from '../core/usage';
+import { popupChange } from './changes';
 
 /** `SETTINGS_STORAGE_KEY` in core/storage; inlined to keep presets out of the popup bundle. */
 const SETTINGS_STORAGE_KEY = 'proofkey:settings';
 
 const app = document.getElementById('app')!;
 let targetTabId: number | undefined;
+/** What the popup shows now; null until drawn, and after an error replaced it. */
+let shown: PopupState | null = null;
 
 function el<K extends keyof HTMLElementTagNameMap>(
   tag: K,
@@ -60,7 +63,7 @@ async function requestOrigin(pattern: string): Promise<void> {
   } catch (error) {
     console.warn('[ProofKey] permission request failed', error);
   }
-  await refresh();
+  await refresh(true);
 }
 
 function connectionName(conn: PopupConnection): string {
@@ -104,7 +107,7 @@ function renderProvider(state: PopupState): HTMLElement {
     select.disabled = true;
     void (async () => {
       await askWorker({ type: 'proofkey:set-active-connection', connectionId: select.value });
-      await refresh();
+      await refresh(true);
     })();
   });
   section.append(select);
@@ -143,7 +146,7 @@ function renderWriting(state: PopupState): HTMLElement {
       toggle('pk-live-toggle', `Live checking on ${site.host}`, site.liveEnabled, async (enabled) => {
         const reply = await askWorker({ type: 'proofkey:set-tab-live', tabId, enabled });
         if (!reply.ok) console.warn('[ProofKey]', reply.error);
-        await refresh();
+        await refresh(true);
       }),
     );
     if (site.liveEnabled && !site.permissionGranted && site.hostPattern) {
@@ -164,29 +167,86 @@ function renderWriting(state: PopupState): HTMLElement {
   section.append(
     toggle('pk-autocorrect-toggle', 'Auto-correct spelling', state.autoCorrect, async (enabled) => {
       await askWorker({ type: 'proofkey:set-autocorrect', enabled });
-      await refresh();
+      await refresh(true);
     }),
   );
   return section;
 }
 
+function todayText(today: UsageEntry): string {
+  return `Today: ${usageText(today, '0 checks')}`;
+}
+
+/** Null when there is nothing before today to add. */
+function totalText(today: UsageEntry, total: UsageEntry): string | null {
+  return total.requests > today.requests ? `All time: ${usageText(total, '0 checks')}` : null;
+}
+
 function renderUsage(state: PopupState): HTMLElement {
   const { today, total } = state.usage;
-  const lines = el('div', { className: 'usage__lines' }, el('span', { id: 'pk-usage-today', text: `Today: ${usageText(today, '0 checks')}` }));
-  if (total.requests > today.requests) {
-    lines.append(el('span', { id: 'pk-usage-total', text: `All time: ${usageText(total, '0 checks')}` }));
-  }
+  const lines = el('div', { className: 'usage__lines' }, el('span', { id: 'pk-usage-today', text: todayText(today) }));
+  // Announced as they change, a line at a time: they are the part of the
+  // popup that moves while it is open (`updateUsage`).
+  lines.setAttribute('aria-live', 'polite');
+  const all = totalText(today, total);
+  if (all) lines.append(el('span', { id: 'pk-usage-total', text: all }));
   lines.append(el('span', { className: 'muted', text: 'Counted on this computer only.' }));
   const reset = button(
     'Reset',
     async () => {
       reset.disabled = true;
       await askWorker({ type: 'proofkey:reset-usage' });
-      await refresh();
+      await refresh(true);
     },
     { id: 'pk-usage-reset' },
   );
   return el('section', { className: 'section usage', id: 'pk-usage' }, lines, reset);
+}
+
+function errorText(error: LiveErrorRecord): string {
+  return `${error.providerLabel}: ${error.message}`;
+}
+
+/** An alert, so a failure that appears while the popup is open is read out when it appears. */
+function renderError(error: LiveErrorRecord): HTMLElement {
+  const node = el('p', { className: 'notice notice--error', id: 'pk-live-error', text: errorText(error) });
+  node.setAttribute('role', 'alert');
+  return node;
+}
+
+function setText(node: Element, text: string): void {
+  if (node.textContent !== text) node.textContent = text;
+}
+
+/**
+ * Updates the usage lines and the live-check error in place, leaving the rest
+ * of the popup, and whatever in it has focus or is open, as it is.
+ */
+function updateUsage(state: PopupState): void {
+  const today = document.getElementById('pk-usage-today');
+  const usage = document.getElementById('pk-usage');
+  if (!today || !usage) {
+    render(state);
+    return;
+  }
+  setText(today, todayText(state.usage.today));
+  const all = totalText(state.usage.today, state.usage.total);
+  let total = document.getElementById('pk-usage-total');
+  if (all) {
+    if (!total) {
+      total = el('span', { id: 'pk-usage-total' });
+      today.after(total);
+    }
+    setText(total, all);
+  } else {
+    total?.remove();
+  }
+
+  const error = state.usage.lastLiveError;
+  const shownError = document.getElementById('pk-live-error');
+  if (!error) shownError?.remove();
+  else if (shownError) setText(shownError, errorText(error));
+  else usage.before(renderError(error));
 }
 
 function render(state: PopupState): void {
@@ -198,20 +258,30 @@ function render(state: PopupState): void {
   );
   const parts: Node[] = [header, renderProvider(state), renderWriting(state)];
   const error = state.usage.lastLiveError;
-  if (error) {
-    parts.push(
-      el('p', { className: 'notice notice--error', id: 'pk-live-error', text: `${error.providerLabel}: ${error.message}` }),
-    );
-  }
+  if (error) parts.push(renderError(error));
   parts.push(renderUsage(state));
   app.replaceChildren(...parts);
+}
+
+/** `full` redraws whatever changed, as a user's own action does; otherwise only what moved is touched. */
+function show(state: PopupState, full: boolean): void {
+  const change = full ? 'full' : popupChange(shown, state);
+  if (change === 'full') render(state);
+  else if (change === 'usage') updateUsage(state);
+  shown = state;
 }
 
 /** Coalesced: a toggle and the storage change it causes would otherwise render twice in a row. */
 let refreshing: Promise<void> | null = null;
 let again = false;
+let fullNext = false;
 
-async function refresh(): Promise<void> {
+/**
+ * `full` after the user's own action, which disabled the control it came from:
+ * the redraw is what enables it again, even when the worker changed nothing.
+ */
+async function refresh(full = false): Promise<void> {
+  if (full) fullNext = true;
   if (refreshing) {
     again = true;
     return refreshing;
@@ -219,9 +289,14 @@ async function refresh(): Promise<void> {
   refreshing = (async () => {
     do {
       again = false;
+      const redraw = fullNext;
+      fullNext = false;
       const reply = await askWorker<PopupState>({ type: 'proofkey:popup-state', tabId: targetTabId });
-      if (reply.ok) render(reply.value);
-      else app.replaceChildren(el('p', { className: 'notice notice--error', text: reply.error }));
+      if (reply.ok) show(reply.value, redraw);
+      else {
+        shown = null;
+        app.replaceChildren(el('p', { className: 'notice notice--error', text: reply.error }));
+      }
     } while (again);
   })().finally(() => {
     refreshing = null;
