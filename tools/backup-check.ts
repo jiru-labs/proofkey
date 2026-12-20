@@ -12,7 +12,7 @@
  */
 
 import type { Connection, Settings } from '../src/core/types.ts';
-import { exportBackup, parseBackup, type BackupOptions } from '../src/core/backup.ts';
+import { carriedKeys, exportBackup, parseBackup, type BackupOptions } from '../src/core/backup.ts';
 
 let failures = 0;
 function check(name: string, ok: boolean, detail = ''): void {
@@ -137,6 +137,26 @@ refuse('a non-string apiKey', JSON.stringify({ ...envelope, settings: { connecti
 refuse('a non-string shortcutOrigin entry', JSON.stringify({ ...envelope, settings: { shortcutOrigins: [42] } }));
 refuse('a bad frameOrigins value', JSON.stringify({ ...envelope, settings: { frameOrigins: { 'https://a.test': 'not-a-list' } } }));
 refuse('a customAction missing systemPrompt', JSON.stringify({ ...envelope, settings: { customActions: [{ id: 'c1', label: 'X', enabled: true }] } }));
+// Values the settings page would never save; past import they reach the request builder.
+const withConnection = (extra: Record<string, unknown>) =>
+  JSON.stringify({ ...envelope, settings: { connections: [{ ...settings.connections[0], ...extra }] } });
+const withLive = (extra: Record<string, unknown>) =>
+  JSON.stringify({ ...envelope, settings: { liveCheck: { ...settings.liveCheck, ...extra } } });
+refuse('a non-string authHeaderName', withConnection({ authStyle: 'header', authHeaderName: 5 }));
+refuse('a non-string authQueryParam', withConnection({ authStyle: 'query', authQueryParam: ['key'] }));
+refuse('a temperature that is text', withConnection({ temperature: 'hot' }));
+refuse('a temperature above 2', withConnection({ temperature: 2.5 }));
+refuse('a negative temperature', withConnection({ temperature: -0.1 }));
+refuse('a live-check pause under the page minimum', withLive({ debounceMs: 0 }));
+refuse('a negative minimum length', withLive({ minChars: -5 }));
+refuse('zero sentences per request', withLive({ maxSentencesPerRequest: 0 }));
+refuse('a fractional sentences per request', withLive({ maxSentencesPerRequest: 2.5 }));
+{
+  const ok = parseBackup(withConnection({ authStyle: 'header', authHeaderName: 'api-key', temperature: 0.3 }), defaults);
+  check('a valid header name and temperature still import', 'settings' in ok, 'error' in ok ? ok.error : '');
+  const edge = parseBackup(withLive({ debounceMs: 200, minChars: 0, maxSentencesPerRequest: 1 }), defaults);
+  check('the page minimums themselves still import', 'settings' in edge, 'error' in edge ? edge.error : '');
+}
 
 console.log('Import edge cases');
 const absent = parseBackup(
@@ -209,6 +229,28 @@ console.log('Import keeps optional fields and 0.1.27-shaped values');
     'settings' in parsedWithoutCap && parsedWithoutCap.settings.liveCheck?.capitaliseSentences === undefined,
     'error' in parsedWithoutCap ? parsedWithoutCap.error : JSON.stringify(parsedWithoutCap.settings.liveCheck),
   );
+}
+
+// A file without keys picks up this computer's key for the same connection id.
+// Ids were shared through sync before 0.1.27, so the same id can point at
+// another endpoint in the file: the key must not follow it there.
+console.log('Import carries a local key only to the same endpoint');
+{
+  const local = [connection('x', 'openrouter', { baseUrl: 'https://api.openai.com/v1', apiKey: 'sk-local-secret' })];
+  const keyAfterImport = (file: Connection) => {
+    const parsed = parseBackup(exportBackup({ ...settings, connections: [file] }, options(false)).text, defaults);
+    if ('error' in parsed) return `error: ${parsed.error}`;
+    const keys = carriedKeys(local, parsed.settings.connections!);
+    // What normalizeSettings does with them.
+    const c = parsed.settings.connections![0]!;
+    return c.apiKey || keys[c.id] || '';
+  };
+  const moved = keyAfterImport({ ...local[0]!, apiKey: '', baseUrl: 'https://gateway.example.net/v1' });
+  check('a connection repointed at another origin gets no key', moved === '', moved);
+  const restyled = keyAfterImport({ ...local[0]!, apiKey: '', authStyle: 'query' as Connection['authStyle'], authQueryParam: 'key' });
+  check('a connection that sends the key another way gets no key', restyled === '', restyled);
+  const same = keyAfterImport({ ...local[0]!, apiKey: '', baseUrl: 'https://api.openai.com/v1/' });
+  check('the same endpoint keeps the local key', same === 'sk-local-secret', same);
 }
 
 console.log(failures === 0 ? '\nAll backup checks passed.' : `\n${failures} backup check(s) failed.`);

@@ -78,6 +78,35 @@ export function exportBackup(settings: Settings, options: BackupOptions): Backup
   };
 }
 
+/**
+ * The keys on this computer that an imported file without them may reuse, by
+ * connection id. Ids travelled through sync before 0.1.27, so the same id can
+ * point somewhere else in the file; a key only follows its id to the same
+ * origin, sent the same way, or it would go to a server it was never meant for.
+ */
+export function carriedKeys(current: readonly Connection[], imported: readonly Partial<Connection>[]): Record<string, string> {
+  const keys: Record<string, string> = {};
+  for (const connection of current) {
+    if (!connection.apiKey) continue;
+    const target = imported.find((c) => c.id === connection.id);
+    if (!target || typeof target.baseUrl !== 'string') continue;
+    if (endpointOrigin(target.baseUrl) !== endpointOrigin(connection.baseUrl)) continue;
+    if (target.authStyle !== connection.authStyle) continue;
+    keys[connection.id] = connection.apiKey;
+  }
+  return keys;
+}
+
+/** Where a base URL sends requests; text that is not a URL stands for itself. */
+function endpointOrigin(baseUrl: string): string {
+  const trimmed = baseUrl.trim();
+  try {
+    return new URL(trimmed).origin;
+  } catch {
+    return trimmed;
+  }
+}
+
 export type ParsedBackup =
   | { settings: Partial<Settings>; secretsIncluded: boolean; extensionVersion: string }
   | { error: string };
@@ -96,6 +125,9 @@ const VALID_TRANSPORTS = new Set([
   'in_browser',
 ]);
 const VALID_AUTH_STYLES = new Set(['bearer', 'x-api-key', 'header', 'query', 'none']);
+
+/** The shortest live-check pause the settings page accepts, in ms. */
+export const MIN_LIVE_CHECK_PAUSE_MS = 200;
 
 const STRING_ARRAY_FIELDS = new Set(['shortcutOrigins', 'fallbackConnectionIds']);
 const NESTED_STRING_ARRAY_FIELDS = new Set([
@@ -173,6 +205,21 @@ export function parseBackup(text: string, defaults: Settings): ParsedBackup {
     settings[name] = value;
   }
 
+  // The settings page refuses these; a file must not get them past it.
+  const liveNumbers = settings.liveCheck as Record<string, unknown> | undefined;
+  if (liveNumbers) {
+    const { debounceMs, minChars, maxSentencesPerRequest } = liveNumbers;
+    if (typeof debounceMs === 'number' && !(debounceMs >= MIN_LIVE_CHECK_PAUSE_MS)) {
+      return { error: `The file is damaged: liveCheck.debounceMs should be at least ${MIN_LIVE_CHECK_PAUSE_MS}.` };
+    }
+    if (typeof minChars === 'number' && !(minChars >= 0)) {
+      return { error: 'The file is damaged: liveCheck.minChars should be 0 or more.' };
+    }
+    if (typeof maxSentencesPerRequest === 'number' && !(Number.isInteger(maxSentencesPerRequest) && maxSentencesPerRequest >= 1)) {
+      return { error: 'The file is damaged: liveCheck.maxSentencesPerRequest should be a whole number of at least 1.' };
+    }
+  }
+
   if (settings.frameOrigins !== undefined) {
     const frames = settings.frameOrigins as Record<string, unknown>;
     for (const [origin, list] of Object.entries(frames)) {
@@ -233,6 +280,17 @@ export function parseBackup(text: string, defaults: Settings): ParsedBackup {
       }
       if (connection.label !== undefined && typeof connection.label !== 'string') {
         return { error: 'The file is damaged: a provider label should be a string.' };
+      }
+      for (const k of ['authHeaderName', 'authQueryParam']) {
+        if (connection[k] !== undefined && typeof connection[k] !== 'string') {
+          return { error: `The file is damaged: a provider ${k} should be a string.` };
+        }
+      }
+      if (
+        connection.temperature !== undefined &&
+        (typeof connection.temperature !== 'number' || !(connection.temperature >= 0 && connection.temperature <= 2))
+      ) {
+        return { error: 'The file is damaged: a provider temperature should be a number from 0 to 2.' };
       }
       if (
         connection.maxOutputTokens !== undefined &&

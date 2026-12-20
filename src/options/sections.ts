@@ -1,4 +1,4 @@
-import { exportBackup, parseBackup } from '../core/backup';
+import { exportBackup, parseBackup, carriedKeys, MIN_LIVE_CHECK_PAUSE_MS } from '../core/backup';
 import { settleDelayMs } from '../core/localServers';
 import { reportFormUrl } from '../core/news';
 import { getPreset } from '../core/presets';
@@ -467,16 +467,16 @@ export function renderLiveCheck(): HTMLElement {
   debounceErr.hidden = true;
   const debounceInput = input(String(liveCheck.debounceMs), {
     type: 'number',
-    attrs: { min: '200', step: '50' },
+    attrs: { min: String(MIN_LIVE_CHECK_PAUSE_MS), step: '50' },
     on: {
       input: (e) => {
         const node = e.target as HTMLInputElement;
         const value = Number(node.value);
-        const valid = node.value.trim() !== '' && Number.isFinite(value) && value >= 200;
+        const valid = node.value.trim() !== '' && Number.isFinite(value) && value >= MIN_LIVE_CHECK_PAUSE_MS;
         node.classList.toggle('input--invalid', !valid);
         node.setAttribute('aria-invalid', String(!valid));
         debounceErr.hidden = valid;
-        debounceErr.textContent = valid ? '' : 'Enter at least 200 ms.';
+        debounceErr.textContent = valid ? '' : `Enter at least ${MIN_LIVE_CHECK_PAUSE_MS} ms.`;
         if (valid) {
           liveCheck.debounceMs = Math.round(value);
           syncPaceUI();
@@ -740,11 +740,7 @@ async function importSettingsFile(file: File): Promise<void> {
     store.render();
     return;
   }
-  const keys: Record<string, string> = {};
-  for (const connection of store.settings.connections) {
-    if (connection.apiKey) keys[connection.id] = connection.apiKey;
-  }
-  const imported = normalizeSettings(parsed.settings, keys);
+  const imported = normalizeSettings(parsed.settings, carriedKeys(store.settings.connections, parsed.settings.connections ?? []));
   const ids = new Set(imported.connections.map((c) => c.id));
   if (!ids.has(imported.activeConnectionId)) imported.activeConnectionId = imported.connections[0]!.id;
   imported.fallbackConnectionIds = imported.fallbackConnectionIds.filter((id) => ids.has(id));
