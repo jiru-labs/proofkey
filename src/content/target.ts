@@ -178,10 +178,26 @@ export function rangeFor(flat: FlatText, start: number, end: number): Range | nu
   return range;
 }
 
-export function offsetOfPoint(flat: FlatText, node: Node, offset: number): number | null {
+export function offsetOfPoint(
+  flat: FlatText,
+  node: Node,
+  offset: number,
+  affinity: 'start' | 'end' = 'start',
+): number | null {
   if (node.nodeType === Node.TEXT_NODE) {
     const chunk = flat.chunks.find((candidate) => candidate.node === node);
-    return chunk ? chunk.start + Math.min(offset, chunk.node.data.length) : null;
+    if (chunk) return chunk.start + Math.min(offset, chunk.node.data.length);
+
+    // Text the field does not count: Slate's zero-width sentinel on a blank
+    // line, the text of a mention chip. A selection starting on the blank line
+    // above a paragraph is an everyday drag, and leaving it unmapped widened the
+    // target to the whole field. Resolve it to the nearest counted text on the
+    // side the endpoint faces: a start to the first text after it, an end to
+    // the last text before it.
+    const after = flat.chunks.find((c) => node.compareDocumentPosition(c.node) & Node.DOCUMENT_POSITION_FOLLOWING);
+    const before = flat.chunks.filter((c) => node.compareDocumentPosition(c.node) & Node.DOCUMENT_POSITION_PRECEDING).at(-1);
+    if (affinity === 'start') return after ? after.start : before ? before.end : null;
+    return before ? before.end : after ? after.start : null;
   }
 
   // An element point means "before child N of this element", and it is what a
@@ -270,7 +286,7 @@ export function readTarget(): EditTarget | null {
       if (isSensitive(host)) return null;
       const flat = flatten(host);
       const start = offsetOfPoint(flat, range.startContainer, range.startOffset);
-      const end = offsetOfPoint(flat, range.endContainer, range.endOffset);
+      const end = offsetOfPoint(flat, range.endContainer, range.endOffset, 'end');
 
       // A selection whose endpoints are not plain text (across elements, say)
       // cannot be mapped reliably — treat it as the whole field instead.
@@ -440,7 +456,7 @@ async function applyToContentEditable(
   const expected = before.slice(0, start) + replacement + before.slice(end);
 
   if (changes && changes.length > 0) {
-    const span = changedSpan(changes, original, replacement);
+    const span = changedSpan(changes, original);
     const flat = flatten(node);
 
     if (span && spanIsFlat(flat, start + span.start, start + span.end)) {
@@ -455,9 +471,66 @@ async function applyToContentEditable(
     }
   }
 
+  // A selection inside the field is not the field. `selectAll` and one flat
+  // insert rewrote every paragraph to put back the ones nobody selected, minus
+  // their bold and their links; the atomic write stays inside the target.
+  if (start > 0 || end < before.length) {
+    return replaceTargetOnly(node, selection, before, start, end, replacement, expected);
+  }
+
   // Recomputed from the original text, so it is correct no matter how far the
   // surgical attempt got before it was abandoned.
   return replaceEverything(node, selection, expected);
+}
+
+/**
+ * One atomic replacement of [start, end) and nothing else, for a target that
+ * is part of the field. Whatever a surgical attempt left behind sits between
+ * the untouched text before and after the target, so that is where the range
+ * is taken from now; if the text around it moved, nothing is written.
+ */
+async function replaceTargetOnly(
+  node: HTMLElement,
+  selection: Selection,
+  before: string,
+  start: number,
+  end: number,
+  replacement: string,
+  expected: string,
+): Promise<boolean> {
+  node.focus();
+  const head = before.slice(0, start);
+  const tail = before.slice(end);
+  const located = (): { flat: FlatText; to: number } | null => {
+    const flat = flatten(node);
+    const to = flat.text.length - tail.length;
+    if (to < start) return null;
+    if (!sameText(flat.text.slice(0, start), head) || !sameText(flat.text.slice(to), tail)) return null;
+    return { flat, to };
+  };
+
+  const current = located();
+  if (!current) return false;
+  // A flat write over a chip turns it into plain text, as in `replaceEverything`.
+  if (crossesIsland(current.flat, start, current.to)) return false;
+  const range = rangeFor(current.flat, start, current.to);
+  if (!range) return false;
+
+  selection.removeAllRanges();
+  selection.addRange(range);
+  // The same wait as the other paths: an editor that keeps its own selection
+  // has to hear about this one before the insert, and the user may type in it.
+  await settle();
+  const settled = located();
+  if (!settled || settled.flat.text !== current.flat.text) return false;
+
+  const applied = replacement
+    ? document.execCommand('insertText', false, replacement)
+    : document.execCommand('delete');
+  if (!applied) return false;
+  await settle();
+
+  return sameContent(flatten(node).text, expected);
 }
 
 const MAX_SURGICAL_EDITS = 4;
@@ -474,7 +547,11 @@ const MAX_SURGICAL_EDITS = 4;
  * meant to protect the text was destroying the formatting instead.
  */
 function sameText(a: string, b: string): boolean {
-  return a.replace(/\u00a0/g, ' ') === b.replace(/\u00a0/g, ' ');
+  // NFC as well, the equality `diffWords` uses: words that differ only in how
+  // their accents are encoded are left as the field had them, so the field
+  // after a correct edit need not match the model's code points.
+  const seen = (text: string): string => text.replace(/\u00a0/g, ' ').normalize('NFC');
+  return seen(a) === seen(b);
 }
 
 interface EditSpan {
@@ -493,16 +570,24 @@ interface EditSpan {
  * character prefix/suffix scan. A character-tight span would be smaller but
  * could open mid-word, and half a word replaced mid-token is exactly where
  * framework editors misplace text.
+ *
+ * Built from the changes and the field's own text between them, not sliced out
+ * of the reply at the field's offsets: words `diffWords` holds equal can differ
+ * in length (an accent typed decomposed, NFD, against a reply in NFC), and the
+ * offsets then drifted, so "teh" after "café" was rewritten as "e" and the
+ * failed check sent the field down the flat path, bold and all.
  */
-function changedSpan(changes: Change[], original: string, replacement: string): EditSpan | null {
+function changedSpan(changes: Change[], original: string): EditSpan {
   const first = changes[0]!;
   const last = changes[changes.length - 1]!;
 
-  const suffixLength = original.length - last.end;
-  const textEnd = replacement.length - suffixLength;
-  if (textEnd < first.start) return null;
+  let text = '';
+  changes.forEach((change, index) => {
+    if (index > 0) text += original.slice(changes[index - 1]!.end, change.start);
+    text += change.replacement;
+  });
 
-  return { start: first.start, end: last.end, text: replacement.slice(first.start, textEnd) };
+  return { start: first.start, end: last.end, text };
 }
 
 /**
@@ -755,6 +840,6 @@ async function replaceEverything(
  */
 function sameContent(a: string, b: string): boolean {
   const tidy = (text: string): string =>
-    text.replace(/\u00a0/g, ' ').replace(/[ \t]+(?=\n|$)/g, '').trim();
+    text.replace(/\u00a0/g, ' ').replace(/[ \t]+(?=\n|$)/g, '').trim().normalize('NFC');
   return tidy(a) === tidy(b);
 }

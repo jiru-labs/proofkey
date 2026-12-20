@@ -985,6 +985,98 @@ async function run() {
       after.includes('There is a problem on the first line.') ? 'it was rewritten too' : '');
     check('the paragraph below it is untouched', after.includes('Their is one more line after it.'),
       after.includes('There is one more line after it.') ? 'it was rewritten too' : '');
+
+    // A rewrite of one paragraph too big for the surgical path: more than four
+    // changes across markup of its own. The fallback used to be `selectAll` and
+    // one flat insert of the whole field, which took the bold and the links out
+    // of the paragraphs nobody selected.
+    await page.goto(`${BASE}?field=blocks`, { waitUntil: 'load' });
+    await page.waitForTimeout(400);
+    await page.evaluate(() => {
+      const field = document.getElementById('blocks');
+      field.innerHTML =
+        '<p>Hello <b>bold</b> and <a href="https://x.test">link</a> here.</p>' +
+        '<p>the projet need <i>alot</i> of work for real now.</p>' +
+        '<p>Bye <b>friend</b> and <a href="https://y.test">you</a>.</p>';
+      field.focus();
+      const middle = field.querySelectorAll('p')[1];
+      getSelection().setBaseAndExtent(middle.firstChild, 0, middle.lastChild, middle.lastChild.data.length);
+      window.__pkRunReply = { text: 'The project needs a lot of work, truly, right now.' };
+      window.__pkInvoke('fix-grammar');
+    });
+    await page.waitForTimeout(900);
+    const big = await page.evaluate(() => {
+      window.__pkRunReply = null;
+      const field = document.getElementById('blocks');
+      return {
+        middle: field.querySelectorAll('p')[1]?.textContent,
+        firstBold: !!field.querySelector('p:first-child b'),
+        firstLink: !!field.querySelector('p:first-child a'),
+        lastBold: !!field.querySelector('p:last-child b'),
+        html: field.innerHTML,
+      };
+    });
+    check('a large rewrite of one paragraph lands in it', big.middle === 'The project needs a lot of work, truly, right now.',
+      JSON.stringify(big.middle));
+    check('and the formatting of the paragraphs around it survives',
+      big.firstBold && big.firstLink && big.lastBold, big.html.slice(0, 160));
+
+    // A blank line Slate draws as a zero-width sentinel holds no text the
+    // field counts, so a selection starting on it had an endpoint nothing
+    // mapped, and the target widened to the whole field.
+    await page.goto(`${BASE}?field=blocks`, { waitUntil: 'load' });
+    await page.waitForTimeout(400);
+    const slate = await page.evaluate(async () => {
+      const field = document.getElementById('blocks');
+      field.innerHTML =
+        '<p>Their is a problem on the first line.</p>' +
+        '<p><span data-slate-zero-width="n">\uFEFF<br></span></p>' +
+        '<p>The projet needs alot of attention.</p>' +
+        '<p>Their is one more line after it.</p>';
+      field.focus();
+      const blank = field.querySelector('[data-slate-zero-width]').firstChild;
+      const target = field.querySelectorAll('p')[2].firstChild;
+      getSelection().setBaseAndExtent(blank, 0, target, target.data.length);
+      window.__pkTexts.length = 0;
+      window.__pkInvoke('fix-grammar');
+      await new Promise((resolve) => setTimeout(resolve, 900));
+      return { sent: window.__pkTexts[0], text: field.textContent };
+    });
+    check('a selection starting on a zero-width blank line targets only the text after it',
+      slate.sent === 'The projet needs alot of attention.', JSON.stringify(slate.sent));
+    check('and the paragraphs outside it are untouched',
+      slate.text.includes('Their is a problem on the first line.') && slate.text.includes('Their is one more line after it.'),
+      JSON.stringify(slate.text));
+
+    // Text typed with decomposed accents (NFD) and a model answering in NFC.
+    // The diff took every accented word for a change, so one visible fix was
+    // written as three edits, three presses of Ctrl+Z. It leaves them alone
+    // now, which only holds if the one edit is cut from the field's own text
+    // and judged by NFC: either slip rewrote the whole field flat, bold and all.
+    await page.goto(`${BASE}?field=blocks`, { waitUntil: 'load' });
+    await page.waitForTimeout(400);
+    const nfd = await page.evaluate(async () => {
+      const field = document.getElementById('blocks');
+      field.innerHTML = '<p>Le caf\u00e9 <b>cr\u00e8me</b> est teh meilleur.</p>'.normalize('NFD');
+      field.focus();
+      const range = document.createRange();
+      range.selectNodeContents(field);
+      range.collapse(false);
+      getSelection().removeAllRanges();
+      getSelection().addRange(range);
+      window.__pkRunReply = { text: 'Le caf\u00e9 cr\u00e8me est the meilleur.' };
+      window.__pkInvoke('fix-grammar');
+      await new Promise((resolve) => setTimeout(resolve, 900));
+      window.__pkRunReply = null;
+      return {
+        text: field.textContent.normalize('NFC'),
+        bold: !!field.querySelector('b'),
+        asTyped: field.textContent.includes('caf\u00e9 cr\u00e8me'.normalize('NFD')),
+      };
+    });
+    check('a fix in NFD text written against an NFC reply keeps the formatting',
+      nfd.text === 'Le caf\u00e9 cr\u00e8me est the meilleur.' && nfd.bold, JSON.stringify(nfd));
+    check('and the words it did not change keep their accents as typed', nfd.asTyped, JSON.stringify(nfd));
   }
 
   // What happens when the model answers with nothing. `runAction` checks the text
@@ -1805,6 +1897,34 @@ async function run() {
     check('and focus inside the frame attaches as usual', (await frameChecks()) > 0, `${await frameChecks()} check(s)`);
   }
 
+  // A failing provider and more sentences than one request carries. The check
+  // after a failure went on to schedule the next batch as if the first had
+  // landed; the first was never cached, so the same batch went out again on
+  // every debounce, a 429 asking for another 429 forever, with nobody typing.
+  {
+    console.log('\nfailing check with more sentences than one request carries:');
+    await page.goto(`${BASE}?field=chat`, { waitUntil: 'load' });
+    await page.waitForSelector('#pk-harness-ready', { timeout: 5000 }).catch(() => {});
+    await page.evaluate(() => {
+      const send = window.chrome.runtime.sendMessage;
+      window.chrome.runtime.sendMessage = async (message) => {
+        if (message.type !== 'proofkey:check') return send(message);
+        window.__pkSent.push(message.type);
+        return { ok: false, error: '429 rate limited' };
+      };
+      window.__pkSent.length = 0;
+      const field = document.getElementById('chat');
+      field.focus();
+      field.value = Array.from({ length: 12 }, (_, i) => `This is sentence number ${i} here.`).join(' ');
+      field.setSelectionRange(field.value.length, field.value.length);
+      field.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertFromPaste' }));
+    });
+    await page.waitForTimeout(3000);
+    const failedChecks = await page.evaluate(() => window.__pkSent.filter((type) => type === 'proofkey:check').length);
+    check('a failed check is not retried on every debounce', failedChecks >= 1 && failedChecks <= 2,
+      `${failedChecks} check(s) in 3 s with nobody typing`);
+  }
+
   // Edge's spellchecker swallows `click` on words it has flagged, while
   // pointerdown and pointerup still fire. Opening on pointerup keeps
   // underlines reachable there, while ignoring drags across the word.
@@ -2027,6 +2147,60 @@ async function run() {
     check('a sentence left unchecked by a boundary the fix created is checked without typing',
       abbrev.checked.some((sentence) => sentence.trim() === 'Please ask Dr.'),
       JSON.stringify(abbrev.checked));
+
+    // A fix that splits its sentence in two, with a later finding in the half
+    // that became a sentence of its own. That finding was carried with the
+    // first half, at an offset past its end, so it came back as an insertion
+    // inside the new sentence. Once that sentence was checked on its own, the
+    // same word was offered twice, and taking both wrote "ate an an apple".
+    {
+      await page.goto(`${BASE}?field=chat`, { waitUntil: 'load' });
+      await page.waitForSelector('#pk-harness-ready', { timeout: 5000 }).catch(() => {});
+      await page.evaluate(() => {
+        const answers = {
+          'so i went home i ate apple': 'So I went home. I ate an apple',
+          'I ate apple': 'I ate an apple',
+        };
+        const send = window.chrome.runtime.sendMessage;
+        window.chrome.runtime.sendMessage = async (message) => {
+          if (message.type !== 'proofkey:check') return send(message);
+          window.__pkSent.push(message.type);
+          return { ok: true, value: { corrections: message.sentences.map((s) => answers[s] ?? s) } };
+        };
+        const field = document.getElementById('chat');
+        field.focus();
+        field.value = 'so i went home i ate apple';
+        field.setSelectionRange(field.value.length, field.value.length);
+        field.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertFromPaste' }));
+      });
+      await page.waitForTimeout(1500);
+      // "So", "I", then "home" → "home. I", which makes the split.
+      const firstThree = await applyEachInTurn(page, ['chat', MIRRORED], 3);
+      await page.waitForTimeout(1500);
+      const afterSplit = await page.evaluate(probe, ['chat', MIRRORED]);
+      check('a fix that splits a sentence carries nothing past the end of its half',
+        firstThree.rounds === 3 && afterSplit.marks.length === 1,
+        `${firstThree.rounds} applied, ${JSON.stringify(afterSplit.fieldText)}, ${afterSplit.marks.length} underline(s): ${JSON.stringify(afterSplit.marks.map((m) => m.text))}`);
+      // The new sentence's own finding is the last underline: take it first, as
+      // the reader does, and then whatever else is still offered.
+      const last = afterSplit.marks.at(-1)?.rect;
+      if (last) {
+        await page.mouse.click(last.x + last.w / 2, last.y + last.h / 2);
+        await page.waitForTimeout(200);
+        const applyAt = await page.evaluate(() => {
+          const shadow = document.getElementById('proofkey-root').shadowRoot;
+          const card = shadow.querySelector('.pk-card');
+          if (!card || card.hidden) return null;
+          const button = shadow.querySelector('.pk-btn--primary').getBoundingClientRect();
+          return { x: button.x + button.width / 2, y: button.y + button.height / 2 };
+        });
+        if (applyAt) await page.mouse.click(applyAt.x, applyAt.y);
+        await page.waitForTimeout(300);
+      }
+      const rest = await applyEachInTurn(page, ['chat', MIRRORED], 4);
+      check('and the word it was missing is written once',
+        rest.state.fieldText === 'So I went home. I ate an apple', JSON.stringify(rest.state.fieldText));
+    }
   }
 
   // The result of an action on text that cannot be written back (Translate or
@@ -2383,6 +2557,30 @@ async function run() {
         res.fixedMarks.length > 0,
         JSON.stringify(res.fixedMarks),
       );
+    }
+
+    console.log('\nux — Ctrl+Shift+K on part of a sentence leaves the rest of it checked:');
+    {
+      await page.goto(`${BASE}?field=chat`, { waitUntil: 'load' });
+      await page.waitForSelector('#pk-harness-ready', { timeout: 5000 }).catch(() => {});
+      await page.waitForTimeout(400);
+      // Only the second half is selected and rewritten. The sentence it sits in
+      // used to be recorded clean as a whole, so the error in the half nobody
+      // selected was never underlined.
+      await page.evaluate(() => {
+        const field = document.getElementById('chat');
+        field.focus();
+        field.value = 'The meating ran long and we should of finished the projet.';
+        field.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertFromPaste' }));
+        field.setSelectionRange(field.value.indexOf('we should'), field.value.length);
+        window.__pkInvoke('fix-grammar');
+      });
+      await page.waitForTimeout(1500);
+      const partial = await page.evaluate(probe, ['chat', MIRRORED]);
+      check('the selected half is rewritten',
+        partial.fieldText === 'The meating ran long and we should have finished the project.', JSON.stringify(partial.fieldText));
+      check('and the error in the half nobody selected is still underlined',
+        partial.marks.some((mark) => mark.text === 'meating'), JSON.stringify(partial.marks.map((m) => m.text)));
     }
 
     console.log('\nux — auto-correct does not re-check its own edits and flashes fixed words:');

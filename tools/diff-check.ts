@@ -296,6 +296,24 @@ const combinedAutoOk =
 if (!combinedAutoOk) capFailures++;
 console.log(`  ${combinedAutoOk ? 'PASS' : 'FAIL'}  "teh cat" -> "The cat" classifies as Spelling and is autoFixable (got ${combinedCat || 'no change'}, repl=${JSON.stringify(combinedDiff?.replacement ?? '')})`);
 
-const finalTotal = total + (longOk ? 0 : 1) + (punctOk ? 0 : 1) + capFailures;
+// Unicode normalisation is not an edit. A field typed on a keyboard that
+// composes diacritics (NFD, as macOS and some Vietnamese input methods give)
+// came back from the model in NFC, and the diff flagged every such word as an
+// Accent correction and wrote it automatically, with nothing changing on screen.
+console.log('\nUnicode normalisation:');
+const nfdBefore = 'Ti\u1ebfng Vi\u1ec7t is nice'.normalize('NFD');
+const nfdChanges = diffWords(nfdBefore, nfdBefore.normalize('NFC'));
+const nfdOk = nfdChanges !== null && nfdChanges.length === 0;
+console.log(`  ${nfdOk ? 'PASS' : 'FAIL'}  NFD "Tiếng Việt" vs the same text in NFC yields no change (got ${JSON.stringify(nfdChanges)})`);
+const realAccentBefore = 'Tieng Vi\u1ec7t is nice'.normalize('NFD');
+const realAccentChanges = diffWords(realAccentBefore, 'Ti\u1ebfng Vi\u1ec7t is nice') ?? [];
+const realAccentCat = realAccentChanges[0] ? classifyChange(realAccentChanges[0], realAccentBefore).category : '';
+const realAccentOk =
+  realAccentChanges.length === 1 &&
+  realAccentBefore.slice(realAccentChanges[0]!.start, realAccentChanges[0]!.end) === 'Tieng' &&
+  realAccentCat === 'Accent';
+console.log(`  ${realAccentOk ? 'PASS' : 'FAIL'}  a real accent change beside NFD text is still one Accent change (got ${JSON.stringify(realAccentChanges)} ${realAccentCat})`);
+
+const finalTotal = total + (longOk ? 0 : 1) + (punctOk ? 0 : 1) + capFailures + (nfdOk ? 0 : 1) + (realAccentOk ? 0 : 1);
 console.log(finalTotal === 0 ? '\nDiff checks passed.' : `\n${finalTotal} FAILED`);
 process.exit(finalTotal === 0 ? 0 : 1);

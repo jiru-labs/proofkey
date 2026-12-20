@@ -23,6 +23,13 @@ export interface Change {
 
 interface Token {
   text: string;
+  /**
+   * What tokens are compared by: the text in NFC. A keyboard that composes
+   * diacritics (NFD) and a model that answers in NFC spell "Tiếng" with
+   * different code points, and comparing them raw flagged every such word as
+   * an Accent fix that changed nothing anyone could see.
+   */
+  key: string;
   start: number;
   end: number;
 }
@@ -40,7 +47,7 @@ function tokenize(text: string): Token[] {
   const pattern = /\s+|\S+/g;
   let match: RegExpExecArray | null;
   while ((match = pattern.exec(text)) !== null) {
-    tokens.push({ text: match[0], start: match.index, end: match.index + match[0].length });
+    tokens.push({ text: match[0], key: match[0].normalize('NFC'), start: match.index, end: match.index + match[0].length });
   }
   return tokens;
 }
@@ -102,13 +109,13 @@ export function diffWords(before: string, after: string): Change[] | null {
   // shrinks to a tiny middle slice instead of falling back to wholesale replace.
   let prefix = 0;
   const maxPrefix = Math.min(allA.length, allB.length);
-  while (prefix < maxPrefix && allA[prefix]!.text === allB[prefix]!.text) prefix++;
+  while (prefix < maxPrefix && allA[prefix]!.key === allB[prefix]!.key) prefix++;
 
   let suffix = 0;
   const maxSuffix = Math.min(allA.length - prefix, allB.length - prefix);
   while (
     suffix < maxSuffix &&
-    allA[allA.length - 1 - suffix]!.text === allB[allB.length - 1 - suffix]!.text
+    allA[allA.length - 1 - suffix]!.key === allB[allB.length - 1 - suffix]!.key
   ) {
     suffix++;
   }
@@ -128,7 +135,7 @@ export function diffWords(before: string, after: string): Change[] | null {
   for (let i = n - 1; i >= 0; i--) {
     for (let j = m - 1; j >= 0; j--) {
       lcs[i * width + j] =
-        a[i]!.text === b[j]!.text
+        a[i]!.key === b[j]!.key
           ? lcs[(i + 1) * width + (j + 1)]! + 1
           : Math.max(lcs[(i + 1) * width + j]!, lcs[i * width + (j + 1)]!);
     }
@@ -154,7 +161,7 @@ export function diffWords(before: string, after: string): Change[] | null {
   let i = 0;
   let j = 0;
   while (i < n || j < m) {
-    if (i < n && j < m && a[i]!.text === b[j]!.text) {
+    if (i < n && j < m && a[i]!.key === b[j]!.key) {
       flush();
       i++;
       j++;

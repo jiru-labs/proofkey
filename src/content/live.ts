@@ -472,7 +472,10 @@ export function createLive(shadow: ShadowRoot, initialState: ContentState): Live
     const selection = window.getSelection();
     if (!selection?.focusNode) return -1;
     if (!field.node.contains(selection.focusNode)) return -1;
-    return offsetOfPoint(precomputedFlat ?? flatten(field.node), selection.focusNode, selection.focusOffset) ?? -1;
+    // `end`: a caret on a blank line the field does not count (Slate's
+    // zero-width sentinel) sits after the text above it, not in the next
+    // paragraph, which would then be held back as if it were being typed.
+    return offsetOfPoint(precomputedFlat ?? flatten(field.node), selection.focusNode, selection.focusOffset, 'end') ?? -1;
   }
 
   async function check(includeCaret: boolean): Promise<void> {
@@ -534,6 +537,10 @@ export function createLive(shadow: ShadowRoot, initialState: ContentState): Live
     const batch = pending.slice(0, state.maxSentencesPerRequest);
     active.inFlight = true;
     setBadge('checking');
+    // A failed batch is never cached, so "more sentences left" stays true for
+    // it: scheduling the next batch after a failure sent the same one again on
+    // every debounce, a 429 answered with another request, forever.
+    let failed = false;
 
     try {
       const result = await askWorker<CheckResult>({
@@ -548,6 +555,7 @@ export function createLive(shadow: ShadowRoot, initialState: ContentState): Live
       }
 
       if (!result.ok) {
+        failed = true;
         setBadge('error', result.error);
         return;
       }
@@ -579,7 +587,7 @@ export function createLive(shadow: ShadowRoot, initialState: ContentState): Live
       if (session === active) {
         active.inFlight = false;
         if (!active.externalRunning) {
-          if (active.dirtyWhileChecking || pending.length > batch.length) {
+          if (active.dirtyWhileChecking || (!failed && pending.length > batch.length)) {
             active.dirtyWhileChecking = false;
             schedule();
           } else if (!includeCaret) {
@@ -611,6 +619,10 @@ export function createLive(shadow: ShadowRoot, initialState: ContentState): Live
         const dismissId = `${key}#${index}`;
         if (active.dismissed.has(dismissId)) return;
 
+        // A change reaching past its sentence would read the next one's text,
+        // and an insertion there matches anything. Cached changes are built
+        // inside their sentence; one that is not is stale.
+        if (change.end > source.length) return;
         const original = source.slice(change.start, change.end);
         if (original.trim() && dictionary.has(original.trim().toLowerCase())) return;
 
@@ -761,23 +773,31 @@ export function createLive(shadow: ShadowRoot, initialState: ContentState): Live
           ? (rewritten.text.length - rewritten.text.trimStart().length)
           : 0;
       const shift = delta - trimmedLeadShift;
-      const remaining = previous
-        .filter((_, index) => index !== appliedIndex)
-        .map((change) =>
+      // A fix that ends one sentence and starts another ("home i ate" →
+      // "home. I ate") leaves the later findings in the half that is now a
+      // sentence of its own, past the end of this one. Carried here they came
+      // back as insertions inside the new sentence, and once it was checked
+      // on its own the same word was offered twice: "ate an an apple". That
+      // half is new text and gets checked; it needs nothing from here.
+      const limit = rewritten.text.trim().length;
+      const carried: { change: Change; from: number }[] = [];
+      previous.forEach((change, index) => {
+        if (index === appliedIndex) return;
+        const moved =
           appliedChange && change.start > appliedChange.start
             ? { ...change, start: Math.max(0, change.start + shift), end: Math.max(0, change.end + shift) }
-            : change,
-        );
+            : change;
+        if (moved.end > limit) return;
+        carried.push({ change: moved, from: index });
+      });
       const key = sentenceKey(rewritten.text);
-      active.cache.set(key, remaining);
+      active.cache.set(key, carried.map(({ change }) => change));
       capMap(active.cache, MAX_CACHE_ENTRIES);
       // Dismissals are keyed by position in the old array. Dropping one entry
       // renumbers everything after it, so they have to be re-indexed or a
       // suggestion the user dismissed reappears the moment they apply another.
-      previous.forEach((_, index) => {
-        if (index === appliedIndex) return;
-        if (!active.dismissed.has(`${previousKey}#${index}`)) return;
-        active.dismissed.add(`${key}#${index < appliedIndex ? index : index - 1}`);
+      carried.forEach(({ from }, index) => {
+        if (active.dismissed.has(`${previousKey}#${from}`)) active.dismissed.add(`${key}#${index}`);
       });
       capSet(active.dismissed, MAX_CACHE_ENTRIES);
     }
@@ -1382,10 +1402,14 @@ export function createLive(shadow: ShadowRoot, initialState: ContentState): Live
         const rewrittenEnd = outcome.start + outcome.replacement.length;
         // Full grammar proofreading already checked the rewritten sentences;
         // caching them clean avoids immediately spending another live-check
-        // request on text ProofKey just corrected.
+        // request on text ProofKey just corrected. Only sentences wholly inside
+        // the rewrite: one the selection cut through has a part the model
+        // never saw, and recording it clean hid the error in that part.
         if (outcome.actionId === 'fix-grammar') {
           for (const sentence of segment(fresh.text)) {
-            if (sentence.end > outcome.start && sentence.start < rewrittenEnd) {
+            const from = sentence.start + (sentence.text.length - sentence.text.trimStart().length);
+            const to = sentence.start + sentence.text.trimEnd().length;
+            if (from >= outcome.start && to <= rewrittenEnd && to > from) {
               active.cache.set(sentenceKey(sentence.text), []);
             }
           }
@@ -1406,6 +1430,11 @@ export function createLive(shadow: ShadowRoot, initialState: ContentState): Live
 
       rebuild(fresh);
       if (flashSpans.length > 0) active.highlighter.flash(flashSpans, fresh.flat);
+      // `beginExternalEdit` cancelled whatever check was waiting, and the
+      // edit's own input events were ignored, so text left unchecked now (the
+      // half of a sentence the selection cut through, a rewrite by any other
+      // action) would sit on "waiting" until the next keystroke.
+      if (hasUncheckedSentences(active, segment(fresh.text))) schedule();
     },
     destroy() {
       document.removeEventListener('focusin', onFocusIn, true);
