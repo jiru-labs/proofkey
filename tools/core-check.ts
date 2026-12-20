@@ -469,6 +469,79 @@ console.log('\nproviders — URL, headers, validation, abort:');
     readTimeoutOk = err instanceof ProviderError && /timed out/i.test(err.message);
   }
   check('postJson wraps readBody TimeoutError in ProviderError', readTimeoutOk);
+
+  // A reply cut by the output limit is half the user's text: applied as a
+  // correction it would delete the rest, so it must fail even when not empty.
+  const cut = 'The first half of the user';
+  const truncated: [string, () => Promise<unknown>, unknown][] = [
+    ['chatCompletions finish_reason=length', () => chatComplete(makeConn(), { systemPrompt: 's', userText: 'u' }),
+      { choices: [{ message: { content: cut }, finish_reason: 'length' }] }],
+    ['anthropic stop_reason=max_tokens', () => anthropicComplete(makeConn({ transport: 'anthropic_messages' }), { systemPrompt: 's', userText: 'u' }),
+      { content: [{ type: 'text', text: cut }], stop_reason: 'max_tokens' }],
+    ['responses status=incomplete max_output_tokens', () => responsesComplete(makeConn({ transport: 'openai_responses' }), { systemPrompt: 's', userText: 'u' }),
+      { status: 'incomplete', incomplete_details: { reason: 'max_output_tokens' }, output: [{ type: 'message', content: [{ type: 'output_text', text: cut }] }] }],
+  ];
+  for (const [name, call, reply] of truncated) {
+    globalThis.fetch = (async () => new Response(JSON.stringify(reply), { status: 200 })) as typeof fetch;
+    const outcome = await call().then(
+      (r) => `resolved ${JSON.stringify((r as { text: string }).text)}`,
+      (err: unknown) => (err instanceof ProviderError && /output token limit/.test(err.message) ? 'rejected' : `wrong error ${String(err)}`),
+    );
+    check(`${name} with partial text rejects`, outcome === 'rejected', outcome);
+  }
+
+  // Inline reasoning some endpoints put in `content` (DeepSeek-R1 on Together)
+  // is not the correction.
+  globalThis.fetch = (async () =>
+    new Response(JSON.stringify({ choices: [{ message: { content: '<think>\nThe user wants grammar fixed. "Their is" should be "There is".\n</think>\n\nThere is a problem.' }, finish_reason: 'stop' }] }), { status: 200 })) as typeof fetch;
+  const thought = await chatComplete(makeConn(), { systemPrompt: 's', userText: 'Their is a problem.' });
+  check('chatCompletions drops an inline <think> block from content', thought.text === 'There is a problem.', JSON.stringify(thought.text));
+}
+
+console.log('\nproviders — moving a refused model to the preset default:');
+{
+  const DEFAULT = getPreset('openrouter').defaultModel;
+  let requested: string[] = [];
+  // Refuses any model in `refused` with a 400 and answers every other one.
+  const openrouterStub = (refused: string[], catalogue: string[]) => {
+    requested = [];
+    globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
+      if (String(url).endsWith('/models')) {
+        return new Response(JSON.stringify({ data: catalogue.map((id) => ({ id })) }), { status: 200 });
+      }
+      const model = String((JSON.parse(String(init?.body)) as Record<string, unknown>)['model']);
+      requested.push(model);
+      if (refused.includes(model)) {
+        return new Response(JSON.stringify({ error: { message: "This endpoint's maximum context length is 131072 tokens." } }), { status: 400 });
+      }
+      return new Response(JSON.stringify({ model, choices: [{ message: { content: 'ok' }, finish_reason: 'stop' }] }), { status: 200 });
+    }) as typeof fetch;
+  };
+  const router = (overrides: Partial<Connection>): Connection => ({
+    ...connectionFromPreset('openrouter'),
+    id: 'or',
+    apiKey: 'sk-test-123456',
+    ...overrides,
+  });
+  const run = (connection: Connection) =>
+    runCompletion([connection], { systemPrompt: 's', userText: 'u' }).then(
+      (r) => ({ moved: r.movedModel, error: '' }),
+      (err: unknown) => ({ moved: undefined, error: err instanceof Error ? err.message : String(err) }),
+    );
+
+  // Control: the measured case still moves.
+  openrouterStub(['openai/gpt-4.1-nano'], [DEFAULT, 'meta-llama/llama-3.3-70b-instruct']);
+  const retired = await run(router({ model: 'openai/gpt-4.1-nano' }));
+  check('a retired OpenRouter model still moves to the default', retired.moved?.to === DEFAULT, JSON.stringify(retired));
+
+  const nitro = 'meta-llama/llama-3.3-70b-instruct:nitro';
+  openrouterStub([nitro], [DEFAULT, 'meta-llama/llama-3.3-70b-instruct']);
+  const variant = await run(router({ model: nitro }));
+  check(
+    'a :nitro id whose base id is listed is not moved on a 400; the error surfaces',
+    !variant.moved && /maximum context length/.test(variant.error) && !requested.includes(DEFAULT),
+    JSON.stringify({ ...variant, requested }),
+  );
 }
 
 {

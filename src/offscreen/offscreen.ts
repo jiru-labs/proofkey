@@ -319,6 +319,11 @@ async function complete(request: Extract<OffscreenRequest, { op: 'complete' }>):
     conversation.turns.push({ role: 'user', content: request.userText }, { role: 'assistant', content });
     chain = conversation;
   }
+  // A cut reply is the first part of the text: applied, it would drop the rest.
+  // Its card has no "Max output tokens" field, so the way out is less text.
+  if (finish === 'length') {
+    throw new Error('The in-browser model hit its output token limit before it finished. Try a shorter text.');
+  }
   const text = stripThinking(content);
   if (!text.trim()) throw new Error('The in-browser model returned an empty reply.');
   return text;

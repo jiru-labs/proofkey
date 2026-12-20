@@ -73,6 +73,9 @@ function parseResponse(connection: Connection, payload: unknown): CompletionResu
     })
     .join('');
 
+  const details = record['incomplete_details'] as Record<string, unknown> | undefined;
+  const cut = record['status'] === 'incomplete' && details?.['reason'] === 'max_output_tokens';
+
   if (!text.trim()) {
     const refusal = parts
       .map((part) => (part as Record<string, unknown>)?.['refusal'])
@@ -80,14 +83,20 @@ function parseResponse(connection: Connection, payload: unknown): CompletionResu
     if (refusal) {
       throw new ProviderError(`The model declined this request: ${refusal.trim().slice(0, 300)}`, connection.label);
     }
-    const details = record['incomplete_details'] as Record<string, unknown> | undefined;
-    if (record['status'] === 'incomplete' && details?.['reason'] === 'max_output_tokens') {
+    if (cut) {
       throw new ProviderError(
         'The reply hit the output token limit before producing any text. Raise "Max output tokens".',
         connection.label,
       );
     }
     throw new ProviderError('The model returned an empty reply.', connection.label);
+  }
+  // A cut reply is the first part of the text: applied, it would drop the rest.
+  if (cut) {
+    throw new ProviderError(
+      'The reply hit the output token limit before it finished. Raise "Max output tokens".',
+      connection.label,
+    );
   }
 
   const usage = record['usage'] as Record<string, unknown> | undefined;

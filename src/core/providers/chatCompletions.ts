@@ -1,5 +1,6 @@
 import { disableThinkingBody, keepLoadedBody, outputLimitBody } from '../presets';
 import type { Connection } from '../types';
+import { stripThinking } from './inBrowserModel';
 import {
   buildHeaders,
   buildUrl,
@@ -90,14 +91,14 @@ function parseCompletion(connection: Connection, payload: unknown): CompletionRe
 
   const choice = choices[0] as Record<string, unknown>;
   const message = choice['message'] as Record<string, unknown> | undefined;
-  const text = readContent(message?.['content']);
+  const text = stripThinking(readContent(message?.['content']));
+  const reason = choice['finish_reason'];
 
   if (!text.trim()) {
     const refusal = message?.['refusal'];
     if (typeof refusal === 'string' && refusal.trim()) {
       throw new ProviderError(`The model declined this request: ${refusal.trim().slice(0, 300)}`, connection.label);
     }
-    const reason = choice['finish_reason'];
     if (reason === 'length') {
       throw new ProviderError(
         'The reply hit the output token limit before producing any text. Raise "Max output tokens".',
@@ -108,6 +109,13 @@ function parseCompletion(connection: Connection, payload: unknown): CompletionRe
       throw new ProviderError('The provider filtered the reply. Try rephrasing the text.', connection.label);
     }
     throw new ProviderError('The model returned an empty reply.', connection.label);
+  }
+  // A cut reply is the first part of the text: applied, it would drop the rest.
+  if (reason === 'length') {
+    throw new ProviderError(
+      'The reply hit the output token limit before it finished. Raise "Max output tokens".',
+      connection.label,
+    );
   }
 
   const usage = record['usage'] as Record<string, unknown> | undefined;
@@ -122,7 +130,8 @@ function parseCompletion(connection: Connection, payload: unknown): CompletionRe
 /**
  * `content` is a plain string on most endpoints, but some return the
  * multi-part array shape instead. Reasoning models may also put their chain of
- * thought on a sibling field, which is deliberately ignored.
+ * thought on a sibling field, which is deliberately ignored; the ones that
+ * inline it as a leading `<think>` block in `content` are stripped by the caller.
  */
 function readContent(content: unknown): string {
   if (typeof content === 'string') return content;

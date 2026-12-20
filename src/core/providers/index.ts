@@ -48,6 +48,17 @@ function mayBeRetiredModel(error: unknown): boolean {
 }
 
 /**
+ * OpenRouter routing variants (`:nitro`, `:floor`, `:free`…) are not listed in
+ * its catalogue, only the id they vary. When that id is listed the model
+ * exists, and the 400 was about something else (context length, a parameter).
+ */
+function variantOfListed(model: string, available: readonly string[], prefix?: string): boolean {
+  const base = model.trim().replace(/:[^:/]+$/, '');
+  if (base === model.trim()) return false;
+  return available.some((id) => id === base || (!!prefix && id === prefix + base));
+}
+
+/**
  * One more request with the preset default, when the same provider's catalogue
  * says the stored model is gone and the default is there. The catalogue comes
  * from the endpoint the connection already talks to, with the same key, so no
@@ -65,6 +76,7 @@ async function retryOnReplacement(
     if (error instanceof DOMException && error.name === 'AbortError') throw error;
     return [] as string[];
   });
+  if (variantOfListed(connection.model, available, preset.stripIdPrefix)) return undefined;
   const to = replacementModel(connection, available);
   if (!to) return undefined;
   const moved = { ...connection, model: to };

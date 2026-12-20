@@ -98,6 +98,13 @@ function parseMessage(connection: Connection, payload: unknown): CompletionResul
     }
     throw new ProviderError('Claude returned an empty reply.', connection.label);
   }
+  // A cut reply is the first part of the text: applied, it would drop the rest.
+  if (record['stop_reason'] === 'max_tokens') {
+    throw new ProviderError(
+      'The reply hit the output token limit before it finished. Raise "Max output tokens".',
+      connection.label,
+    );
+  }
 
   const usage = record['usage'] as Record<string, unknown> | undefined;
   return {
