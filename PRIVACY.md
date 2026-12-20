@@ -1,6 +1,6 @@
 # Privacy Policy
 
-**Last updated: 19 December 2026**
+**Last updated: 20 December 2026**
 
 ProofKey is a browser extension published by Jiru Labs. This policy describes
 what it does with your data. It is short because the extension does very little.
@@ -36,7 +36,7 @@ by Google's Chrome privacy notice, not by this policy.
 **A model inside the browser sends nothing either** (since version 0.1.11). For browsers without Chrome's model, such as Brave, ProofKey can
 run a language model itself, on your computer's GPU. Your text never leaves the
 browser for it. The model's files are downloaded once — 2.4 GB, from
-`huggingface.co`, pinned to one published revision — and only when you click **Download model** in
+`huggingface.co` (which serves the large files from its own CDN, `cdn.hf.co`), pinned to one published revision — and only when you click **Download model** in
 settings; ProofKey says the size and the host on that button before anything is
 fetched. That download is a request from your browser to Hugging Face, which
 sees it as any website sees a visit, under Hugging Face's own privacy policy. No
