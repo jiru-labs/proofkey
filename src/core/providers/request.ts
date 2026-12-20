@@ -151,17 +151,23 @@ async function requestJson(
     if (signal?.aborted) {
       throw signal.reason ?? (cause instanceof Error ? cause : new DOMException('Request cancelled.', 'AbortError'));
     }
-    throw new ProviderError(redactKey(describeNetworkFailure(cause, url), connection.apiKey), connection.label);
+    throw new ProviderError(capMessage(redactKey(describeNetworkFailure(cause, url), connection.apiKey)), connection.label);
   }
 
   if (!response.ok) {
     throw new ProviderError(
-      redactKey(extractErrorMessage(payload, response), connection.apiKey),
+      capMessage(redactKey(extractErrorMessage(payload, response), connection.apiKey)),
       connection.label,
       response.status,
     );
   }
   return payload;
+}
+
+// Cut after redacting: a key the cut ran through would no longer match whole,
+// and its first characters would stay on screen.
+function capMessage(message: string): string {
+  return message.slice(0, 500);
 }
 
 function redactKey(message: string, apiKey: string | undefined): string {
@@ -212,22 +218,22 @@ function extractErrorMessage(payload: unknown, response: Response): string {
   // the live endpoint on 2026-08-18.
   const body = Array.isArray(payload) ? payload[0] : payload;
 
-  if (typeof body === 'string' && body.trim()) return body.trim().slice(0, 500);
+  if (typeof body === 'string' && body.trim()) return body.trim();
 
   if (body && typeof body === 'object') {
     const record = body as Record<string, unknown>;
     const error = record['error'];
-    if (typeof error === 'string' && error.trim()) return error.trim().slice(0, 500);
+    if (typeof error === 'string' && error.trim()) return error.trim();
     if (error && typeof error === 'object') {
       const message = (error as Record<string, unknown>)['message'];
-      if (typeof message === 'string' && message.trim()) return message.trim().slice(0, 500);
+      if (typeof message === 'string' && message.trim()) return message.trim();
     }
     if (typeof record['message'] === 'string' && record['message'].trim()) {
-      return record['message'].trim().slice(0, 500);
+      return record['message'].trim();
     }
     // Ollama and llama.cpp report failures on a bare `detail` field.
     if (typeof record['detail'] === 'string' && record['detail'].trim()) {
-      return record['detail'].trim().slice(0, 500);
+      return record['detail'].trim();
     }
   }
 

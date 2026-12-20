@@ -131,6 +131,30 @@ try {
   check('redacts apiKey from error message', !msg.includes('sk-super-secret-123456') && msg.includes('[redacted]'), msg);
 }
 
+// The message is cut to 500 characters for the toast. A key the cut runs
+// through is no longer whole, so it has to be redacted before the cut.
+{
+  const key = 'sk-proj-ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
+  const straddling = { label: 'Secret', apiKey: key } as Connection;
+  globalThis.fetch = (async () =>
+    new Response(JSON.stringify({ error: { message: `${'E'.repeat(480)} key=${key}` } }), { status: 401 })) as typeof fetch;
+  let msg = '(no error thrown)';
+  try {
+    await postJson(straddling, 'https://example.test/v1/chat/completions', {}, {});
+  } catch (error) {
+    msg = (error as ProviderError).message;
+  }
+  let longest = 0;
+  for (let n = key.length; n > 0; n--) {
+    if (msg.includes(key.slice(0, n))) {
+      longest = n;
+      break;
+    }
+  }
+  check('a key cut in half by the length cap is not left partly visible', longest <= 5, `${longest} characters of the key: …${msg.slice(-30)}`);
+  check('…and the message is still capped', msg.length <= 500, String(msg.length));
+}
+
 await equal(
   'empty JSON error string falls back to HTTP status',
   '{"error": ""}',
