@@ -60,7 +60,13 @@ export function toast(root: ShadowRoot, options: ToastOptions): () => void {
     // Dismissed first: an action that shows a toast of its own would otherwise
     // have it removed a moment later by this very handler, and a click that
     // asks the browser for a permission was left looking like nothing happened.
-    button.addEventListener('click', () => {
+    //
+    // Only a click from the user: the shadow root is open, so a page script can
+    // reach this button and call `.click()` on it, and an action here asks for
+    // a site grant, switches a setting on or opens a tab. Enter and Space on
+    // the focused button are trusted clicks too.
+    button.addEventListener('click', (event) => {
+      if (!event.isTrusted) return;
       dismissCurrent();
       options.action?.run();
     });

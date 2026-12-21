@@ -1355,10 +1355,8 @@ async function run() {
     check('the one time it is, the question takes its place',
       asking.length === 1 && asking[0].startsWith('Applied. If ProofKey has been useful') && asking[0].includes('Rate ProofKey'),
       JSON.stringify(asking));
-    await page.evaluate(() => {
-      [...document.getElementById('proofkey-root').shadowRoot.querySelectorAll('.pk-toast__action')]
-        .find((button) => button.textContent === 'Rate ProofKey')?.click();
-    });
+    // A real click: the in-page buttons ignore a page script's `.click()`.
+    await page.locator('#proofkey-root .pk-toast__action', { hasText: 'Rate ProofKey' }).click();
     await page.waitForTimeout(200);
     check('the button asks the worker to open the reviews page',
       await page.evaluate(() => window.__pkSent.includes('proofkey:open-review')));
@@ -1405,10 +1403,7 @@ async function run() {
     check('a fix nobody clicked is not counted for the rating question',
       !(await page.evaluate(() => window.__pkSent.includes('proofkey:applied'))));
 
-    await page.evaluate(() => {
-      [...document.getElementById('proofkey-root').shadowRoot.querySelectorAll('.pk-toast__action')]
-        .find((button) => button.textContent === 'Undo')?.click();
-    });
+    await page.locator('#proofkey-root .pk-toast__action', { hasText: 'Undo' }).click();
     // Polled, not a fixed sleep: under load the write lands after 300 ms (failed once on 11-28).
     await page.waitForFunction((text) => document.getElementById('chat').value === text, original, { timeout: 2000 })
       .catch(() => {});
@@ -1534,10 +1529,18 @@ async function run() {
     await page.focus('#single');
     await page.waitForTimeout(1800);
     check('it is asked for once per page, not per field', (await sent('proofkey:news')) === 1, `${await sent('proofkey:news')} asks`);
+    // The button sits in the page's own document, in an open shadow root, so a
+    // page script can reach it; its `.click()` must not switch anything on.
     await page.evaluate(() => {
       [...document.getElementById('proofkey-root').shadowRoot.querySelectorAll('.pk-toast__action')]
         .find((button) => button.textContent === 'Turn on')?.click();
     });
+    await page.waitForTimeout(200);
+    check('a page script clicking the button asks the worker nothing', (await sent('proofkey:news-act')) === 0,
+      `${await sent('proofkey:news-act')} news-act`);
+    // Gone already when the scripted click went through.
+    const turnOn = page.locator('#proofkey-root .pk-toast__action', { hasText: 'Turn on' });
+    if (await turnOn.count()) await turnOn.click();
     await page.waitForTimeout(200);
     const after = await toastTexts();
     check('the button asks the worker to carry it out', (await sent('proofkey:news-act')) === 1);
@@ -1577,8 +1580,19 @@ async function run() {
       });
       check('Explain button is visible in the card', !!explainPos);
       if (explainPos) {
+        // Explain spends a request on the user's key, and the card sits in an
+        // open shadow root the page can reach: a page script's `.click()`
+        // must send nothing, the user's click must.
+        const explains = () => page.evaluate(() => window.__pkSent.filter((type) => type === 'proofkey:explain').length);
+        await page.evaluate(() => {
+          [...(document.getElementById('proofkey-root')?.shadowRoot?.querySelectorAll('.pk-btn--ghost') ?? [])]
+            .find((b) => b.textContent === 'Explain')?.click();
+        });
+        await page.waitForTimeout(250);
+        check('a page script clicking Explain sends no request', (await explains()) === 0, `${await explains()} explain request(s)`);
         await page.mouse.click(explainPos.x, explainPos.y);
         await page.waitForTimeout(250);
+        check('the user\'s click on Explain sends one', (await explains()) === 1, `${await explains()} explain request(s)`);
         const explained = await page.evaluate(() => {
           const shadow = document.getElementById('proofkey-root')?.shadowRoot;
           const card = shadow?.querySelector('.pk-card');
@@ -2490,9 +2504,16 @@ async function run() {
         document.getElementById('proofkey-root')?.shadowRoot?.querySelector('.pk-badge')?.className ?? '',
       );
       check('unterminated sentence sits on waiting badge before settle', waitingBadge.includes('pk-badge--waiting'), waitingBadge);
+      // A check spends the user's key, so a page script's `.click()` on the
+      // badge must not start one; the user's click does.
+      const checkedBefore = await page.evaluate(() => window.__pkChecked.length);
       await page.evaluate(() => {
         document.getElementById('proofkey-root')?.shadowRoot?.querySelector('.pk-badge')?.click();
       });
+      await page.waitForTimeout(300);
+      const scripted = await page.evaluate(() => window.__pkChecked.length) - checkedBefore;
+      check('a page script clicking the waiting badge starts no check', scripted === 0, `${scripted} sentence(s) checked`);
+      await page.locator('#proofkey-root .pk-badge').click();
       await page.waitForTimeout(300);
       const afterClick = await page.evaluate(probe, ['chat', MIRRORED]);
       check('clicking the waiting badge checks immediately', afterClick.marks.length > 0, `${afterClick.marks.length} mark(s)`);
@@ -2700,10 +2721,7 @@ async function run() {
           after.toast === `Applied ${n} suggestions` && after.undo,
           JSON.stringify({ toast: after.toast, undo: after.undo }));
 
-        await page.evaluate(() => {
-          [...document.getElementById('proofkey-root').shadowRoot.querySelectorAll('.pk-toast__action')]
-            .find((button) => button.textContent === 'Undo')?.click();
-        });
+        await page.locator('#proofkey-root .pk-toast__action', { hasText: 'Undo' }).click();
         await page.waitForTimeout(600);
         const undone = await afterState('chat');
         const reprobed = await page.evaluate(probe, ['chat', MIRRORED]);

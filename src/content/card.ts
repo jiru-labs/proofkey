@@ -181,7 +181,7 @@ export function createCard(shadow: ShadowRoot, handlers: CardHandlers): Suggesti
         explanation.hidden = false;
         explanation.textContent = result.ok ? result.value.text : result.error;
         if (lastAnchor) position(lastAnchor);
-      }),
+      }, { userOnly: true }),
       makeButton('Ignore', 'ghost', () => {
         handlers.dismiss(suggestion);
         hide();
@@ -193,7 +193,7 @@ export function createCard(shadow: ShadowRoot, handlers: CardHandlers): Suggesti
         makeButton('Always allow', 'ghost', () => {
           handlers.addToDictionary(suggestion);
           hide();
-        }),
+        }, { userOnly: true }),
       );
     }
 
@@ -232,15 +232,25 @@ export function createCard(shadow: ShadowRoot, handlers: CardHandlers): Suggesti
   };
 }
 
+/**
+ * `userOnly` for a button that spends a request on the user's key or changes
+ * their settings: the card sits in an open shadow root, so a page script can
+ * reach the button and `.click()` it, and only the user's own click (Enter and
+ * Space on the focused button included) is trusted.
+ */
 function makeButton(
   label: string,
   variant: 'primary' | 'ghost' | 'apply-all',
   run: (button: HTMLButtonElement) => void | Promise<void>,
+  options: { userOnly?: boolean } = {},
 ): HTMLButtonElement {
   const button = document.createElement('button');
   button.type = 'button';
   button.className = `pk-btn pk-btn--${variant}`;
   button.textContent = label;
-  button.addEventListener('click', () => void run(button));
+  button.addEventListener('click', (event) => {
+    if (options.userOnly && !event.isTrusted) return;
+    void run(button);
+  });
   return button;
 }

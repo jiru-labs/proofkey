@@ -1250,8 +1250,11 @@ export function createLive(shadow: ShadowRoot, initialState: ContentState): Live
     if (rect) card.show(suggestion, rect, cardNavFor(index));
   }
 
-  badge.addEventListener('click', () => {
-    if (!session) return;
+  // Only the user's click: a check spends a request on their key, and a page
+  // script can reach this button in the open shadow root and `.click()` it.
+  // Enter and Space on the focused badge are trusted clicks too.
+  badge.addEventListener('click', (event) => {
+    if (!event.isTrusted || !session) return;
     if (session.suggestions.length > 0) {
       const openId = card.currentId();
       const currentIdx = openId ? session.suggestions.findIndex((s) => s.id === openId) : -1;

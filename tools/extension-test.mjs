@@ -52,6 +52,10 @@ const PARTIAL = {
 };
 const PARTIAL_REFUSED = 'He go to school every morning.';
 
+/** The two texts of the keyboard-command fixture: the top frame's field, and the frame editor's. */
+const FOCUS_TOP = 'Their is a lot to do.';
+const FOCUS_FRAME = 'Their is alot of rain today.';
+
 /** Records every request so the test can assert on it. */
 function startStubProvider() {
   const seen = [];
@@ -81,12 +85,21 @@ function startStubProvider() {
           '<!doctype html><title>host</title>'
           + `<iframe id="listed-nowhere" src="http://localhost:${ALT_PORT}/frame-child"></iframe>`
           + `<iframe id="never-granted" src="http://127.0.0.1:${PORT}/frame-child"></iframe>`;
+        // A field in the top frame and an editor in a srcdoc frame, for the
+        // keyboard command: focus in one, a selection left behind in the other.
+        // Whole English sentences, so the stub's answer passes the language
+        // check and each action is one request.
+        const focusHost =
+          `<!doctype html><title>focus-host</title><textarea id="top">${FOCUS_TOP}</textarea>`
+          + `<iframe id="frame-ed" srcdoc="<!doctype html><body contenteditable=&quot;true&quot;>${FOCUS_FRAME}</body>"></iframe>`;
         const srcdocHost =
           '<!doctype html><title>srcdoc-host</title>'
           + '<iframe id="srcdoc-ed" srcdoc="<!doctype html><body contenteditable=&quot;true&quot;>Their is a lot to do.</body>"></iframe>'
           + '<iframe id="sandbox-ed" sandbox="allow-scripts" srcdoc="<!doctype html><body contenteditable=&quot;true&quot;>sandboxed</body>"></iframe>';
         response.end(
-          request.url.startsWith('/frame-host-srcdoc')
+          request.url.startsWith('/frame-host-focus')
+            ? focusHost
+            : request.url.startsWith('/frame-host-srcdoc')
             ? srcdocHost
             : request.url.startsWith('/frame-host-x')
               ? crossHost
@@ -268,6 +281,9 @@ async function buildTestExtension() {
   const manifestPath = `${TEST_EXT}/manifest.json`;
   const manifest = JSON.parse(await readFile(manifestPath, 'utf8'));
   manifest.host_permissions = [`http://localhost:${PORT}/*`, `http://localhost:${ALT_PORT}/*`];
+  // Test only: the frame ids a context-menu click carries, for a frame the
+  // extension has no access to, are read from the browser's frame list.
+  manifest.permissions = [...manifest.permissions, 'webNavigation'];
   // What a Chrome Web Store install's manifest carries (read off store installs
   // in Brave, 2026-10-05). Without it the worker knows no store and never asks
   // for a rating, which is right for an unpacked build and untestable here.
@@ -3030,6 +3046,207 @@ async function run() {
       await chrome.storage.local.set({ 'proofkey:settings': settings });
       await chrome.storage.local.remove('proofkey:usage');
     }, settingsFor('chat_completions'));
+  }
+
+  // The keyboard command knows no frame, so the worker sends it to all of
+  // them. An iframe editor keeps a selection after focus has moved on to a
+  // field in the top frame, and before 51ef98b that frame acted too: a second
+  // paid request, and text the user had left behind rewritten unasked. The
+  // worker now marks the command as a broadcast and only a frame whose
+  // document has focus answers it. Sent here as the worker sends it.
+  console.log('\nkeyboard command reaches one frame:');
+  {
+    const origin = `http://localhost:${PORT}`;
+    const url = `${origin}/frame-host-focus`;
+    const completions = (from) => seen.slice(from).filter((entry) => entry.path?.includes('/chat/completions'));
+    const asked = (entry) => entry.body?.messages?.at(-1)?.content ?? '';
+    await page.evaluate(async (settings) => chrome.storage.local.set({ 'proofkey:settings': settings }),
+      { ...settingsFor('chat_completions'), shortcutOrigins: [origin] });
+    await page.waitForTimeout(900);
+
+    const focusPage = await context.newPage();
+    await focusPage.goto(url);
+    await focusPage.bringToFront();
+    await focusPage.waitForFunction(() => !!document.getElementById('proofkey-root'), null, { timeout: 5000 }).catch(() => {});
+    const editorFrame = await focusPage.locator('#frame-ed').elementHandle().then((handle) => handle?.contentFrame() ?? null);
+    await editorFrame?.waitForFunction(() => !!document.getElementById('proofkey-root'), null, { timeout: 5000 }).catch(() => {});
+    const frameText = () => editorFrame?.evaluate(() => document.body.textContent) ?? null;
+    const frameToast = () => editorFrame?.evaluate(() =>
+      document.getElementById('proofkey-root')?.shadowRoot?.querySelector('.pk-toast')?.textContent ?? null) ?? null;
+
+    // A selection made in the frame and left there, then the caret put in the
+    // top frame's field by a real click.
+    const arrange = async () => {
+      await editorFrame?.evaluate(() => getSelection().selectAllChildren(document.body));
+      await focusPage.locator('#top').click();
+      return {
+        frameSelection: ((await editorFrame?.evaluate(() => getSelection().toString())) ?? '').trim(),
+        frameFocused: await editorFrame?.evaluate(() => document.hasFocus()),
+        topFocused: await focusPage.evaluate(() => document.hasFocus() && document.activeElement?.id === 'top'),
+      };
+    };
+    const tabId = await page.evaluate(async (target) => (await chrome.tabs.query({ url: target }))[0]?.id ?? null, url);
+    const send = (broadcast) => page.evaluate(([id, marked]) => chrome.tabs.sendMessage(id, {
+      type: 'proofkey:invoke', actionId: 'fix-grammar', ...(marked ? { broadcast: true } : {}),
+    }), [tabId, broadcast]);
+    // Settled once no request has arrived for a second.
+    const settle = async (from) => {
+      let count = -1;
+      for (let i = 0; i < 20 && completions(from).length !== count; i++) {
+        count = completions(from).length;
+        await focusPage.waitForTimeout(1000);
+      }
+      return completions(from);
+    };
+
+    const arranged = await arrange();
+    check('the fixture: both frames carry the script', !!editorFrame && typeof tabId === 'number'
+      && (await focusPage.evaluate(() => !!document.getElementById('proofkey-root')))
+      && !!(await editorFrame.evaluate(() => !!document.getElementById('proofkey-root'))), String(tabId));
+    check('the fixture: the frame keeps its selection without focus, the top field has it',
+      arranged.frameSelection === FOCUS_FRAME && arranged.frameFocused === false && arranged.topFocused === true,
+      JSON.stringify(arranged));
+
+    let from = seen.length;
+    await send(true).catch(() => {});
+    const broadcastRequests = await settle(from);
+    check('the command sends exactly one request', broadcastRequests.length === 1, `${broadcastRequests.length} request(s)`);
+    check('carrying the top frame\'s text',
+      broadcastRequests.length > 0 && broadcastRequests.every((entry) => asked(entry).includes(FOCUS_TOP) && !asked(entry).includes(FOCUS_FRAME)),
+      JSON.stringify(broadcastRequests.map(asked)));
+    check('the frame\'s text is left as it was', (await frameText()) === FOCUS_FRAME, JSON.stringify(await frameText()));
+    check('and the frame shows nothing', (await frameToast()) === null, JSON.stringify(await frameToast()));
+
+    // The control: the same message without the broadcast mark, which is what
+    // the worker sent before. Both frames act, so the scenario is real.
+    await focusPage.locator('#top').fill(FOCUS_TOP);
+    await editorFrame?.evaluate((text) => { document.body.textContent = text; }, FOCUS_FRAME);
+    const rearranged = await arrange();
+    from = seen.length;
+    await send(false).catch(() => {});
+    const unmarked = await settle(from);
+    check('the control: unmarked, both frames act',
+      unmarked.length === 2 && unmarked.some((entry) => asked(entry).includes(FOCUS_FRAME)),
+      `${unmarked.length} request(s) ${JSON.stringify(unmarked.map(asked))} ${JSON.stringify(rearranged)}`);
+
+    await focusPage.close();
+    await page.evaluate(async (settings) => chrome.storage.local.set({ 'proofkey:settings': settings }), settingsFor('chat_completions'));
+    await page.waitForTimeout(900);
+  }
+
+  // A context-menu click in a frame on an origin ProofKey was never allowed on
+  // cannot reach that frame. It used to end in a bare "!" on the toolbar; the
+  // worker now hands it to the top frame, which sees focus inside the frame
+  // and offers the grant. The menu cannot be opened by a test, so its click is
+  // dispatched to the worker's own listener with the frame id the browser gives.
+  console.log('\ncontext menu in a frame out of reach:');
+  {
+    const origin = `http://localhost:${PORT}`;
+    const strangerOrigin = `http://127.0.0.1:${PORT}`;
+    const url = `${origin}/frame-host-x`;
+    // Nothing registered: the top frame gets the script only from the fallback.
+    await page.evaluate(async (settings) => chrome.storage.local.set({ 'proofkey:settings': settings }), settingsFor('chat_completions'));
+    await page.waitForTimeout(900);
+
+    const menuPage = await context.newPage();
+    await menuPage.goto(url);
+    await menuPage.bringToFront();
+    await menuPage.waitForTimeout(800);
+    const stranger = menuPage.frames().find((frame) => frame.url().startsWith(`${strangerOrigin}/frame-child`));
+    const marker = (frame) => frame.evaluate(() => !!document.getElementById('proofkey-root'));
+    check('the control: neither the page nor the frame has the script yet',
+      !!stranger && !(await marker(menuPage.mainFrame())) && !(await marker(stranger)));
+    await stranger?.locator('textarea').click();
+
+    const menuWorker = context.serviceWorkers()[0] ?? worker;
+    const dispatched = await menuWorker.evaluate(async ([target, frameUrl]) => {
+      const [tab] = await chrome.tabs.query({ url: target });
+      if (!tab?.id) return { error: 'no tab' };
+      const frames = (await chrome.webNavigation.getAllFrames({ tabId: tab.id })) ?? [];
+      const frame = frames.find((each) => each.url.startsWith(frameUrl));
+      if (!frame) return { error: 'no frame', frames: frames.map((each) => each.url) };
+      chrome.contextMenus.onClicked.dispatch(
+        { menuItemId: 'proofkey:action:fix-grammar', frameId: frame.frameId, editable: true, pageUrl: target, frameUrl: frame.url },
+        tab,
+      );
+      return { tabId: tab.id, frameId: frame.frameId };
+    }, [url, `${strangerOrigin}/frame-child`]);
+    check('the click names the frame it was made in', typeof dispatched?.frameId === 'number' && dispatched.frameId !== 0,
+      JSON.stringify(dispatched));
+
+    const toastText = () => menuPage.evaluate(() =>
+      document.getElementById('proofkey-root')?.shadowRoot?.querySelector('.pk-toast')?.textContent ?? '');
+    await menuPage.waitForFunction(() => !!document.getElementById('proofkey-root')?.shadowRoot?.querySelector('.pk-toast'),
+      null, { timeout: 4000 }).catch(() => {});
+    const offer = await toastText();
+    const badge = typeof dispatched?.tabId === 'number'
+      ? await page.evaluate((id) => chrome.action.getBadgeText({ tabId: id }), dispatched.tabId)
+      : null;
+    check('the top frame offers to allow the frame\'s origin',
+      offer.includes(`Allow 127.0.0.1:${PORT}`), offer || 'no toast');
+    check('and no "!" goes up on the toolbar', badge === '', JSON.stringify(badge));
+    check('the frame itself is still out of reach', !!stranger && !(await marker(stranger)));
+    await menuPage.close();
+  }
+
+  // What's new: the button acts only for the note the worker handed out.
+  // Before, a message naming any note, at any time, switched automatic
+  // correction on, and the button sits in a page. Sent here from a content
+  // script, the sender a page's own copy of ProofKey would be.
+  console.log('\nnews-act without a handed-out note:');
+  {
+    const origin = `http://localhost:${PORT}`;
+    const url = `${origin}/frame-child`;
+    const settingsNow = () => page.evaluate(async () => (await chrome.storage.local.get('proofkey:settings'))['proofkey:settings']);
+    const base = settingsFor('chat_completions');
+    // An existing user the note concerns: live checking on somewhere, automatic
+    // correction off, no note handed out yet.
+    await page.evaluate(async (settings) => {
+      await chrome.storage.local.remove('proofkey:news');
+      await chrome.storage.local.set({ 'proofkey:settings': settings });
+    }, { ...base, liveCheck: { ...base.liveCheck, enabledOrigins: [origin], autoCorrect: false } });
+    await page.waitForTimeout(900);
+
+    const newsPage = await context.newPage();
+    await newsPage.goto(url);
+    await newsPage.bringToFront();
+    const tabId = await page.evaluate(async (target) => (await chrome.tabs.query({ url: target }))[0]?.id ?? null, url);
+    const unasked = typeof tabId === 'number'
+      ? await page.evaluate(async (id) => {
+          const [{ result }] = await chrome.scripting.executeScript({
+            target: { tabId: id },
+            func: () => chrome.runtime.sendMessage({ type: 'proofkey:news-act', id: 'auto-correct' }),
+          });
+          return result;
+        }, tabId)
+      : null;
+    check('a news-act for a note never handed out is refused', unasked?.ok === false, JSON.stringify(unasked));
+    check('and automatic correction stays off', (await settingsNow())?.liveCheck?.autoCorrect === false,
+      JSON.stringify((await settingsNow())?.liveCheck?.autoCorrect));
+
+    // The positive control, the way a user meets it: live checking takes the
+    // field, the page asks for the note and shows it, and the button is pressed.
+    // Switched off again first, so the button is what turns it on.
+    await page.evaluate(async () => {
+      const settings = (await chrome.storage.local.get('proofkey:settings'))['proofkey:settings'];
+      await chrome.storage.local.set({ 'proofkey:settings': { ...settings, liveCheck: { ...settings.liveCheck, autoCorrect: false } } });
+    });
+    await page.waitForTimeout(300);
+    await newsPage.locator('textarea').click();
+    const button = newsPage.locator('#proofkey-root .pk-toast__action', { hasText: 'Turn on' });
+    await button.waitFor({ timeout: 6000 }).catch(() => {});
+    check('live checking taking the field brings the note, with its button', (await button.count()) === 1);
+    if ((await button.count()) === 1) await button.click();
+    await newsPage.waitForFunction(() => /Automatic correction is on/.test(
+      document.getElementById('proofkey-root')?.shadowRoot?.querySelector('.pk-toast')?.textContent ?? ''), null, { timeout: 3000 }).catch(() => {});
+    const said = await newsPage.evaluate(() =>
+      document.getElementById('proofkey-root')?.shadowRoot?.querySelector('.pk-toast')?.textContent ?? '');
+    check('its button still switches automatic correction on', (await settingsNow())?.liveCheck?.autoCorrect === true, said);
+    check('and says so', /^Automatic correction is on/.test(said), JSON.stringify(said));
+
+    await newsPage.close();
+    await page.evaluate(async (settings) => chrome.storage.local.set({ 'proofkey:settings': settings }), settingsFor('chat_completions'));
+    await page.waitForTimeout(900);
   }
 
   check('no uncaught worker errors', workerErrors.length === 0, workerErrors.join('; ') || 'clean');
