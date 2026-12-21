@@ -1,3 +1,5 @@
+import { deepActiveElement, isTextInput, outermostEditableHost } from './target';
+
 export interface ToastOptions {
   text: string;
   kind: 'info' | 'ok' | 'error' | 'busy';
@@ -25,7 +27,100 @@ function readingTime(text: string): number {
   return Math.max(AUTO_DISMISS_MS, 1500 + words * MS_PER_WORD);
 }
 
-let current: { node: HTMLElement; timer: number | undefined } | null = null;
+/** Gap between the toast and the field it hangs off, and from the viewport's edges. */
+const GAP = 8;
+
+interface Entry {
+  node: HTMLElement;
+  timer: number | undefined;
+  /** Stops following the field; set only while the toast is anchored to one. */
+  unanchor?: () => void;
+}
+
+let current: Entry | null = null;
+
+/** The field being written in, if any: the toast is placed against it. */
+function focusedField(): HTMLElement | null {
+  const active = deepActiveElement();
+  if (isTextInput(active)) return active;
+  if (active instanceof HTMLElement && active.isContentEditable) return outermostEditableHost(active);
+  return null;
+}
+
+/**
+ * Puts the toast next to the field instead of in the viewport's bottom-right
+ * corner, which is where WhatsApp Web, Gmail, Slack, ChatGPT, Messenger and
+ * Telegram keep their Send button: "Applied." used to land on the very button
+ * the user was reaching for. Above the field, start-aligned with it, so it
+ * reads as being about that text and covers neither the text nor the controls
+ * beside it; below when there is no room above; at the top of the viewport
+ * when neither fits. Without a visible field the CSS corner stands.
+ */
+function place(node: HTMLElement, field: HTMLElement): void {
+  const { style } = node;
+  // Back to the CSS default first, so the width measured is the one the toast
+  // takes on its own, not one squeezed by a previous `left` near the edge.
+  style.removeProperty('left');
+  style.removeProperty('top');
+  style.removeProperty('right');
+  style.removeProperty('bottom');
+
+  const viewWidth = document.documentElement.clientWidth;
+  const viewHeight = document.documentElement.clientHeight;
+  const anchor = field.getBoundingClientRect();
+  const visible =
+    field.isConnected &&
+    anchor.width > 0 &&
+    anchor.height > 0 &&
+    anchor.bottom > 0 &&
+    anchor.right > 0 &&
+    anchor.top < viewHeight &&
+    anchor.left < viewWidth;
+  if (!visible) return;
+
+  // pk-rise animates translateY only, so the box measures true on its first frame.
+  const { width, height } = node.getBoundingClientRect();
+  const rtl = getComputedStyle(field).direction === 'rtl';
+  const start = rtl ? anchor.right - width : anchor.left;
+  const left = Math.min(Math.max(start, GAP), Math.max(GAP, viewWidth - GAP - width));
+
+  let top: number;
+  if (anchor.top >= height + 2 * GAP) top = anchor.top - GAP - height;
+  else if (anchor.bottom + GAP + height + GAP <= viewHeight) top = anchor.bottom + GAP;
+  else top = GAP;
+
+  style.setProperty('left', `${left}px`);
+  style.setProperty('top', `${top}px`);
+  style.setProperty('right', 'auto');
+  style.setProperty('bottom', 'auto');
+}
+
+/**
+ * Keeps the toast against the field while the page scrolls or resizes under
+ * it, and while the field itself grows: a WhatsApp or Slack composer grows
+ * upward as lines are typed, and would slide its new top line under the toast.
+ */
+function follow(node: HTMLElement, field: HTMLElement): () => void {
+  let frame = 0;
+  const update = (): void => {
+    if (frame) return;
+    frame = requestAnimationFrame(() => {
+      frame = 0;
+      place(node, field);
+    });
+  };
+  const options = { capture: true, passive: true } as const;
+  window.addEventListener('scroll', update, options);
+  window.addEventListener('resize', update, options);
+  const observer = new ResizeObserver(update);
+  observer.observe(field);
+  return () => {
+    if (frame) cancelAnimationFrame(frame);
+    observer.disconnect();
+    window.removeEventListener('scroll', update, options);
+    window.removeEventListener('resize', update, options);
+  };
+}
 
 /** Whether a message is on screen now, so something less urgent can wait its turn. */
 export function toastShowing(): boolean {
@@ -83,8 +178,14 @@ export function toast(root: ShadowRoot, options: ToastOptions): () => void {
 
   root.append(node);
 
-  const entry: { node: HTMLElement; timer: number | undefined } = { node, timer: undefined };
+  const entry: Entry = { node, timer: undefined };
   current = entry;
+
+  const field = focusedField();
+  if (field) {
+    place(node, field);
+    entry.unanchor = follow(node, field);
+  }
 
   if (!options.sticky) {
     let progressBar: HTMLSpanElement | null = null;
@@ -155,6 +256,7 @@ export function toast(root: ShadowRoot, options: ToastOptions): () => void {
 function dismissCurrent(): void {
   if (!current) return;
   if (current.timer !== undefined) clearTimeout(current.timer);
+  current.unanchor?.();
   current.node.remove();
   current = null;
 }

@@ -2983,6 +2983,154 @@ async function run() {
     }
   }
 
+  // Where a toast lands. It used to sit in the viewport's bottom-right corner,
+  // which is exactly where WhatsApp Web, Gmail, Slack, ChatGPT, Messenger and
+  // Telegram put their Send button, and "Applied." turned up there the moment a
+  // fix finished: over the very button the user was about to press. It now
+  // hangs off the field being written in, and only falls back to the corner
+  // when no field has focus.
+  if (!only || only === 'toast-placement') {
+    console.log('\ntoast placement:');
+    await page.setViewportSize({ width: 700, height: 820 });
+    const fmt = (r) => r ? `${Math.round(r.x)},${Math.round(r.y)} ${Math.round(r.w)}x${Math.round(r.h)}` : 'none';
+    const overlap = (a, b) => a.x < b.right && b.x < a.right && a.y < b.bottom && b.y < a.bottom;
+    const near = (a, b) => Math.abs(a - b) <= 1;
+
+    // A page laid out by the test, with one field focused and a fix run on it.
+    // `style` positions the field; `extra` adds whatever else the case needs.
+    const showOn = async ({ style, dir = 'ltr', extra = '', pageStyle = '' }) => {
+      await page.goto(`${BASE}?field=plain`, { waitUntil: 'load' });
+      await page.waitForSelector('#pk-harness-ready', { timeout: 5000 }).catch(() => {});
+      await page.waitForTimeout(300);
+      await page.evaluate(({ style, dir, extra, pageStyle }) => {
+        if (pageStyle) document.body.setAttribute('style', pageStyle);
+        const wrap = document.createElement('div');
+        wrap.innerHTML = `<textarea id="pk-place" dir="${dir}" style="${style}">Their is a problem here.</textarea>${extra}`;
+        document.body.append(wrap);
+        const field = document.getElementById('pk-place');
+        // A field placed further down a long page is brought into view first,
+        // as someone writing in it would have it.
+        field.scrollIntoView({ block: 'center' });
+        field.focus();
+        field.setSelectionRange(field.value.length, field.value.length);
+      }, { style, dir, extra, pageStyle });
+      await page.evaluate(() => window.__pkInvoke('fix-grammar'));
+      await page.waitForTimeout(500);
+      return measure();
+    };
+    const measure = () => page.evaluate(() => {
+      const toast = document.getElementById('proofkey-root')?.shadowRoot?.querySelector('.pk-toast');
+      const field = document.getElementById('pk-place');
+      const send = document.getElementById('pk-send');
+      const b = (el) => {
+        if (!el) return null;
+        const r = el.getBoundingClientRect();
+        return { x: r.x, y: r.y, w: r.width, h: r.height, right: r.right, bottom: r.bottom };
+      };
+      return {
+        toast: b(toast),
+        text: toast?.textContent ?? '',
+        field: b(field),
+        send: b(send),
+        vw: document.documentElement.clientWidth,
+        vh: document.documentElement.clientHeight,
+      };
+    });
+
+    // (1) WhatsApp's layout: a composer along the bottom, Send at its right.
+    {
+      const m = await showOn({
+        style: 'position:fixed;left:10px;bottom:10px;width:calc(100% - 100px);height:44px;margin:0;box-sizing:border-box;',
+        extra: '<button id="pk-send" style="position:fixed;right:10px;bottom:10px;width:70px;height:44px;">Send</button>',
+      });
+      await page.screenshot({ path: `${SHOTS}toast-placement-composer.png` });
+      check('a toast is shown after a fix in a bottom composer', !!m.toast, JSON.stringify(m.text));
+      if (m.toast) {
+        check('it does not cover the Send button', !overlap(m.toast, m.send), `toast ${fmt(m.toast)}, send ${fmt(m.send)}`);
+        check('nor the field being written in', !overlap(m.toast, m.field), `toast ${fmt(m.toast)}, field ${fmt(m.field)}`);
+        check('it sits above the field', m.toast.bottom <= m.field.y, `toast bottom ${Math.round(m.toast.bottom)}, field top ${Math.round(m.field.y)}`);
+      }
+    }
+
+    // (1b) The same composer grows upward as the user keeps typing lines right
+    // after the fix: the toast has to move up with the field's top.
+    {
+      const m = await showOn({
+        style: 'position:fixed;left:10px;bottom:10px;width:calc(100% - 100px);height:44px;margin:0;box-sizing:border-box;',
+        extra: '<button id="pk-send" style="position:fixed;right:10px;bottom:10px;width:70px;height:44px;">Send</button>',
+      });
+      check('a toast is shown over the composer before it grows', !!m.toast, JSON.stringify(m.text));
+      if (m.toast) {
+        await page.evaluate(() => { document.getElementById('pk-place').style.height = '104px'; });
+        await page.waitForTimeout(200);
+        const grown = await measure();
+        check('the composer really grew upward', grown.field.y <= m.field.y - 55,
+          `field top ${Math.round(m.field.y)} -> ${Math.round(grown.field.y)}`);
+        check('and the toast stays clear above its new top', !!grown.toast && grown.toast.bottom <= grown.field.y,
+          grown.toast ? `toast bottom ${Math.round(grown.toast.bottom)}, field top ${Math.round(grown.field.y)}` : 'toast gone');
+      }
+    }
+
+    // (2) A field along the top of the viewport: no room above, so below it.
+    {
+      const m = await showOn({ style: 'position:fixed;left:30px;top:6px;width:400px;height:44px;margin:0;' });
+      check('a toast is shown for a field at the top', !!m.toast, JSON.stringify(m.text));
+      if (m.toast) {
+        check('it sits just below the field', m.toast.y >= m.field.bottom && m.toast.y <= m.field.bottom + 9,
+          `toast top ${Math.round(m.toast.y)}, field bottom ${Math.round(m.field.bottom)}`);
+        check('aligned to the field\'s left edge', near(m.toast.x, m.field.x), `toast x ${Math.round(m.toast.x)}, field x ${Math.round(m.field.x)}`);
+      }
+    }
+
+    // (3) A right-to-left field: the toast starts where the text does.
+    {
+      const m = await showOn({ dir: 'rtl', style: 'position:fixed;left:60px;top:400px;width:420px;height:60px;margin:0;' });
+      check('a toast is shown for an RTL field', !!m.toast, JSON.stringify(m.text));
+      if (m.toast) {
+        check('its right edge lines up with the field\'s right edge', near(m.toast.right, m.field.right),
+          `toast right ${Math.round(m.toast.right)}, field right ${Math.round(m.field.right)}`);
+        check('and it sits above the field', m.toast.bottom <= m.field.y, `toast bottom ${Math.round(m.toast.bottom)}, field top ${Math.round(m.field.y)}`);
+      }
+    }
+
+    // (4) Nothing focused: the corner, exactly as before.
+    {
+      await page.goto(`${BASE}?field=plain`, { waitUntil: 'load' });
+      await page.waitForSelector('#pk-harness-ready', { timeout: 5000 }).catch(() => {});
+      await page.waitForTimeout(300);
+      await page.evaluate(() => { document.activeElement?.blur(); });
+      await page.evaluate(() => window.__pkToggleLive(false));
+      await page.waitForTimeout(400);
+      const m = await measure();
+      check('with no field focused a toast is shown', !!m.toast, JSON.stringify(m.text));
+      if (m.toast) {
+        check('in the bottom-right corner, 20 px in', near(m.toast.right, m.vw - 20) && near(m.toast.bottom, m.vh - 20),
+          `toast ${fmt(m.toast)}, viewport ${m.vw}x${m.vh}`);
+      }
+    }
+
+    // (5) The page scrolls under a toast: it moves with the field.
+    {
+      const first = await showOn({
+        pageStyle: 'min-height:3000px;',
+        style: 'position:absolute;left:40px;top:1200px;width:420px;height:60px;margin:0;',
+      });
+      check('a toast is shown over a field mid-page', !!first.toast, JSON.stringify(first.text));
+      if (first.toast) {
+        check('above the field to begin with', near(first.toast.bottom, first.field.y - 8),
+          `toast bottom ${Math.round(first.toast.bottom)}, field top ${Math.round(first.field.y)}`);
+        await page.mouse.move(5, 5);
+        await page.mouse.wheel(0, 120);
+        await page.waitForTimeout(300);
+        const moved = await measure();
+        check('the page really scrolled', Math.abs(moved.field.y - first.field.y) > 50,
+          `field top ${Math.round(first.field.y)} -> ${Math.round(moved.field.y)}`);
+        check('and the toast followed the field', !!moved.toast && near(moved.toast.bottom, moved.field.y - 8),
+          moved.toast ? `toast bottom ${Math.round(moved.toast.bottom)}, field top ${Math.round(moved.field.y)}` : 'toast gone');
+      }
+    }
+  }
+
 
   check('no uncaught page exceptions', pageErrors.length === 0, pageErrors.join('; ') || 'clean');
 

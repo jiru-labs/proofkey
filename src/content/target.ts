@@ -228,7 +228,7 @@ export function deepActiveElement(): Element | null {
   return node;
 }
 
-function isTextInput(node: Element | null): node is TextInput {
+export function isTextInput(node: Element | null): node is TextInput {
   if (node instanceof HTMLTextAreaElement) return !node.readOnly && !node.disabled;
   if (!(node instanceof HTMLInputElement)) return false;
   if (node.readOnly || node.disabled) return false;
