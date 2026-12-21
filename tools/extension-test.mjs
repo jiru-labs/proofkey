@@ -56,6 +56,9 @@ const PARTIAL_REFUSED = 'He go to school every morning.';
 const FOCUS_TOP = 'Their is a lot to do.';
 const FOCUS_FRAME = 'Their is alot of rain today.';
 
+/** The top page's paragraph beside the frame ProofKey was never allowed on. */
+const MENU_PARAGRAPH = 'Me and him goes to the market on sunday.';
+
 /** Records every request so the test can assert on it. */
 function startStubProvider() {
   const seen = [];
@@ -92,6 +95,12 @@ function startStubProvider() {
         const focusHost =
           `<!doctype html><title>focus-host</title><textarea id="top">${FOCUS_TOP}</textarea>`
           + `<iframe id="frame-ed" srcdoc="<!doctype html><body contenteditable=&quot;true&quot;>${FOCUS_FRAME}</body>"></iframe>`;
+        // A paragraph of the page's own beside a frame on an origin the test
+        // manifest does not grant, for a menu click made in that frame while
+        // the paragraph is still selected.
+        const paraHost =
+          `<!doctype html><title>para-host</title><p id="para">${MENU_PARAGRAPH}</p>`
+          + `<iframe id="never-granted" src="http://127.0.0.1:${PORT}/frame-child"></iframe>`;
         const srcdocHost =
           '<!doctype html><title>srcdoc-host</title>'
           + '<iframe id="srcdoc-ed" srcdoc="<!doctype html><body contenteditable=&quot;true&quot;>Their is a lot to do.</body>"></iframe>'
@@ -99,6 +108,8 @@ function startStubProvider() {
         response.end(
           request.url.startsWith('/frame-host-focus')
             ? focusHost
+            : request.url.startsWith('/frame-host-para')
+            ? paraHost
             : request.url.startsWith('/frame-host-srcdoc')
             ? srcdocHost
             : request.url.startsWith('/frame-host-x')
@@ -3533,6 +3544,180 @@ async function run() {
     check('and no "!" goes up on the toolbar', badge === '', JSON.stringify(badge));
     check('the frame itself is still out of reach', !!stranger && !(await marker(stranger)));
     await menuPage.close();
+  }
+
+  // The top frame that takes over such a click used to read its own page
+  // first: a selection left there ran a paid action on text the click was not
+  // on, and could rewrite it. Since ad778bb the worker marks the hand-off
+  // (`viaFrame`) and the top frame only offers the grant. Dispatched as above.
+  console.log('\na menu click in an unallowed cross-origin iframe does not act on the page\'s selection:');
+  {
+    const origin = `http://localhost:${PORT}`;
+    const strangerOrigin = `http://127.0.0.1:${PORT}`;
+    const url = `${origin}/frame-host-para`;
+    const completions = (from) => seen.slice(from).filter((entry) => entry.path?.includes('/chat/completions'));
+    await page.evaluate(async (settings) => chrome.storage.local.set({ 'proofkey:settings': settings }), settingsFor('chat_completions'));
+    await page.waitForTimeout(900);
+
+    const paraPage = await context.newPage();
+    await paraPage.goto(url);
+    await paraPage.bringToFront();
+    await paraPage.waitForTimeout(800);
+    const stranger = paraPage.frames().find((frame) => frame.url().startsWith(`${strangerOrigin}/frame-child`));
+    const paragraph = () => paraPage.evaluate(() => document.getElementById('para')?.textContent ?? null);
+    const toastText = () => paraPage.evaluate(() =>
+      document.getElementById('proofkey-root')?.shadowRoot?.querySelector('.pk-toast')?.textContent ?? '');
+    const menuWorker = context.serviceWorkers()[0] ?? worker;
+    const click = () => menuWorker.evaluate(async ([target, frameUrl]) => {
+      const [tab] = await chrome.tabs.query({ url: target });
+      if (!tab?.id) return { error: 'no tab' };
+      const frames = (await chrome.webNavigation.getAllFrames({ tabId: tab.id })) ?? [];
+      const frame = frames.find((each) => each.url.startsWith(frameUrl));
+      if (!frame) return { error: 'no frame', frames: frames.map((each) => each.url) };
+      chrome.contextMenus.onClicked.dispatch(
+        { menuItemId: 'proofkey:action:fix-grammar', frameId: frame.frameId, editable: true, pageUrl: target, frameUrl: frame.url },
+        tab,
+      );
+      return { tabId: tab.id, frameId: frame.frameId };
+    }, [url, `${strangerOrigin}/frame-child`]);
+    // A run would have reached the stub well within this.
+    const quiet = async (from) => {
+      await paraPage.waitForTimeout(1500);
+      return completions(from);
+    };
+
+    // The caret put in the frame's field by a real click, the paragraph
+    // selected in the top frame and left so.
+    await stranger?.locator('textarea').click();
+    await paraPage.evaluate(() => getSelection().selectAllChildren(document.getElementById('para')));
+    const arranged = {
+      selection: (await paraPage.evaluate(() => getSelection().toString())).trim(),
+      topActive: await paraPage.evaluate(() => document.activeElement?.id ?? null),
+      frameActive: await stranger?.evaluate(() => document.activeElement?.tagName ?? null),
+    };
+    check('the fixture: the paragraph is selected, the caret is in the frame\'s field',
+      arranged.selection === MENU_PARAGRAPH && arranged.topActive === 'never-granted' && arranged.frameActive === 'TEXTAREA',
+      JSON.stringify(arranged));
+
+    let from = seen.length;
+    const dispatched = await click();
+    check('the click names the frame it was made in', typeof dispatched?.frameId === 'number' && dispatched.frameId !== 0,
+      JSON.stringify(dispatched));
+    await paraPage.waitForFunction(() => !!document.getElementById('proofkey-root')?.shadowRoot?.querySelector('.pk-toast'),
+      null, { timeout: 4000 }).catch(() => {});
+    const offer = await toastText();
+    const requests = await quiet(from);
+    check('the top frame offers to allow the frame\'s origin',
+      offer.includes(`Allow 127.0.0.1:${PORT}`), offer || 'no toast');
+    check('and sends nothing for the page\'s selection', requests.length === 0,
+      `${requests.length} request(s) ${JSON.stringify(requests.map((entry) => entry.body?.messages?.at(-1)?.content))}`);
+    check('the paragraph is left as it was', (await paragraph()) === MENU_PARAGRAPH, JSON.stringify(await paragraph()));
+
+    // The same click with focus back on the page itself, the paragraph still
+    // selected: no frame to offer, so it asks for a selection, and still sends
+    // nothing for the one the page holds.
+    await paraPage.evaluate(() => {
+      document.activeElement?.blur();
+      getSelection().selectAllChildren(document.getElementById('para'));
+    });
+    const rearranged = {
+      selection: (await paraPage.evaluate(() => getSelection().toString())).trim(),
+      topActive: await paraPage.evaluate(() => document.activeElement?.tagName ?? null),
+    };
+    from = seen.length;
+    await click();
+    await paraPage.waitForFunction(() => /Select some text/.test(
+      document.getElementById('proofkey-root')?.shadowRoot?.querySelector('.pk-toast')?.textContent ?? ''), null, { timeout: 4000 }).catch(() => {});
+    const asked = await toastText();
+    const controlRequests = await quiet(from);
+    check('the control: with focus on the page\'s body, it asks for a selection',
+      asked.includes('Select some text, or put the cursor in a text field first.')
+        && rearranged.selection === MENU_PARAGRAPH && rearranged.topActive === 'BODY',
+      `${asked || 'no toast'} ${JSON.stringify(rearranged)}`);
+    check('and sends nothing either', controlRequests.length === 0, `${controlRequests.length} request(s)`);
+    await paraPage.close();
+  }
+
+  // The keyboard command's other half. With focus outside the page (the
+  // omnibox, devtools, the find bar) no document has it, and requiring focus
+  // of the top frame too made the command do nothing at all. Since ad778bb
+  // the top frame answers whatever has focus; a child frame still needs it.
+  // Fired as the browser fires it, through the worker's command listener.
+  console.log('\nthe keyboard command still acts in the top frame when the page does not have focus:');
+  {
+    const origin = `http://localhost:${PORT}`;
+    const url = `${origin}/frame-host-focus`;
+    const completions = (from) => seen.slice(from).filter((entry) => entry.path?.includes('/chat/completions'));
+    const asked = (entry) => entry.body?.messages?.at(-1)?.content ?? '';
+    await page.evaluate(async (settings) => chrome.storage.local.set({ 'proofkey:settings': settings }),
+      { ...settingsFor('chat_completions'), shortcutOrigins: [origin] });
+    await page.waitForTimeout(900);
+
+    // In a window of its own: the first one no longer has the browser's focus
+    // by now, and a page there kept hasFocus() true with its tab in the background.
+    const opened = context.waitForEvent('page', { predicate: (each) => each.url().startsWith(url), timeout: 10_000 });
+    const windowId = await page.evaluate(async (target) => (await chrome.windows.create({ url: target, focused: true })).id, url);
+    const blurPage = await opened;
+    await blurPage.waitForFunction(() => !!document.getElementById('proofkey-root'), null, { timeout: 5000 }).catch(() => {});
+    const editorFrame = await blurPage.locator('#frame-ed').elementHandle().then((handle) => handle?.contentFrame() ?? null);
+    await editorFrame?.waitForFunction(() => !!document.getElementById('proofkey-root'), null, { timeout: 5000 }).catch(() => {});
+    const frameText = () => editorFrame?.evaluate(() => document.body.textContent) ?? null;
+
+    // A selection left in the frame's editor; the caret, with a selection, in
+    // the top frame's field; then focus leaves the page. Playwright tells every
+    // page it has focus, so that is switched off for this one. Headless
+    // Chromium moves no focus between windows (chrome.windows.update leaves
+    // hasFocus() true), so another tab made active in the page's own window
+    // takes it; the command is then fired for this page's tab by id.
+    await editorFrame?.evaluate(() => getSelection().selectAllChildren(document.body));
+    await blurPage.locator('#top').click();
+    await blurPage.evaluate(() => {
+      const field = document.getElementById('top');
+      field.setSelectionRange(0, field.value.length);
+    });
+    const cdp = await context.newCDPSession(blurPage);
+    await cdp.send('Emulation.setFocusEmulationEnabled', { enabled: false });
+    await page.evaluate((id) => chrome.tabs.create({ windowId: id, url: 'about:blank', active: true }), windowId);
+    await blurPage.waitForTimeout(300);
+    const arranged = {
+      topFocused: await blurPage.evaluate(() => document.hasFocus()),
+      topActive: await blurPage.evaluate(() => document.activeElement?.id ?? null),
+      topSelection: await blurPage.evaluate(() => {
+        const field = document.getElementById('top');
+        return field.value.slice(field.selectionStart, field.selectionEnd);
+      }),
+      frameFocused: await editorFrame?.evaluate(() => document.hasFocus()),
+      frameSelection: ((await editorFrame?.evaluate(() => getSelection().toString())) ?? '').trim(),
+    };
+    check('the fixture: neither frame has focus, the top field holds the caret and a selection, the frame a stale one',
+      arranged.topFocused === false && arranged.topActive === 'top' && arranged.topSelection === FOCUS_TOP
+        && arranged.frameFocused === false && arranged.frameSelection === FOCUS_FRAME,
+      JSON.stringify(arranged));
+
+    const from = seen.length;
+    const fired = await (context.serviceWorkers()[0] ?? worker).evaluate(async (target) => {
+      const [tab] = await chrome.tabs.query({ url: target });
+      if (!tab?.id) return { error: 'no tab' };
+      chrome.commands.onCommand.dispatch('run-default-action', tab);
+      return { tabId: tab.id };
+    }, url);
+    // Settled once no request has arrived for a second.
+    for (let i = 0, count = -1; i < 20 && completions(from).length !== count; i++) {
+      count = completions(from).length;
+      await blurPage.waitForTimeout(1000);
+    }
+    const requests = completions(from);
+    check('the command sends exactly one request', requests.length === 1,
+      `${requests.length} request(s) ${JSON.stringify(fired)}`);
+    check('carrying the top frame\'s text, not the frame\'s stale selection',
+      requests.length > 0 && requests.every((entry) => asked(entry).includes(FOCUS_TOP) && !asked(entry).includes(FOCUS_FRAME)),
+      JSON.stringify(requests.map(asked)));
+    check('the frame\'s text is left as it was', (await frameText()) === FOCUS_FRAME, JSON.stringify(await frameText()));
+
+    await cdp.detach().catch(() => {});
+    await page.evaluate((id) => chrome.windows.remove(id), windowId).catch(() => {});
+    await page.evaluate(async (settings) => chrome.storage.local.set({ 'proofkey:settings': settings }), settingsFor('chat_completions'));
+    await page.waitForTimeout(900);
   }
 
   // What's new: the button acts only for the note the worker handed out.
