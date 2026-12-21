@@ -7,6 +7,7 @@ import {
   getJson,
   postJson,
   ProviderError,
+  CONTENT_FILTER_STOPPED,
   providerWords,
   type CompletionRequest,
   type CompletionResult,
@@ -118,6 +119,8 @@ function parseCompletion(connection: Connection, payload: unknown): CompletionRe
       connection.label,
     );
   }
+  // So is one a content filter stopped part way.
+  if (reason === 'content_filter') throw new ProviderError(CONTENT_FILTER_STOPPED, connection.label);
 
   const usage = record['usage'] as Record<string, unknown> | undefined;
   return {

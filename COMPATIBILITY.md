@@ -688,14 +688,19 @@ Azure — no key.
   from the docs, **not measured** — no key.
 
 **A model the provider stops serving, without a dated list** (since 0.1.21). The list above only knows the shutdowns someone copied in.
-When a request comes back 400 or 404, ProofKey asks that same provider for
+When a request comes back 404, or 400 with the provider's own words for an
+unknown model (on `main`, not in 0.1.34: up to 0.1.34 any 400 counted, an
+over-long text included), ProofKey asks that same provider for
 its model list (`GET /models`, same endpoint and key, nothing new contacted).
 If the stored model is not on the list and the preset's default is, it sends
 the request once more with the default. It also saves that model to the
 connection and tells the user which model replaced which. A model still on the
 list is left alone, because the refusal was about something else. Since 0.1.34, so is an OpenRouter routing variant such as `:nitro`
 whose base id is on the list, which names only the base id (`tools/core-check.ts`,
-"providers — moving a refused model to the preset default"). So is any
+"providers — moving a refused model to the preset default"). On `main`, so is an
+id the list can never hold: an OpenRouter `@preset/…` or other `@` alias, or on
+OpenRouter an id without its `vendor/` part (every one of its 482 ids had it,
+2026-12-21). So is any
 connection whose preset has no default, or whose list is empty or fails. The
 settings page's connection test reports the swap as a failure of the model
 typed in rather than passing on the default. How it is known:

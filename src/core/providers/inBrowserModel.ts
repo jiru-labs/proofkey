@@ -142,7 +142,11 @@ export type OffscreenRequest =
       userText: string;
       maxTokens: number;
       liveCheck?: boolean;
-    };
+      /** Names the request for `cancel`. */
+      id?: string;
+    }
+  /** The worker gave up on request `id` (a newer check superseded it): stop it, or never start it. */
+  | { target: 'proofkey-offscreen'; op: 'cancel'; id: string };
 
 export function describeInBrowserState(state: InBrowserState): string {
   switch (state.kind) {

@@ -38,7 +38,6 @@ import {
   dropAddedFullStops,
   dropAddedTrailingSpaces,
   keepOuterWhitespace,
-  parseCheckReply,
   parseNumberedExpandReply,
   reassembleExpandedClauses,
   resolveTargetLanguage,
@@ -48,7 +47,7 @@ import {
 } from '../core/prompts';
 import { originPattern, runCompletion, validateConnection, type ChainResult, type CompletionRequest } from '../core/providers';
 import { baseLanguage, borrowedWords, foreignWordsInEnglish, isBorrowedBase, KEEPS_BORROWED_WORDS, loadLexicon, lostMixture, mixedClauses, splitMixedClauses, type Lexicon } from '../core/borrowed';
-import { collectSentenceChecks, mapWithConcurrency, readSingleCheck, stripNumbering } from '../core/concurrency';
+import { collectSentenceChecks, mapWithConcurrency, readBatchCheck, readSingleCheck } from '../core/concurrency';
 import { appliedMayAsk, emptyReviewState, recordApplied, reviewUrl, type ReviewState } from '../core/review';
 import {
   clearLiveError,
@@ -851,18 +850,18 @@ async function check(sentences: string[], signal?: AbortSignal): Promise<Result<
     const notice = await keepMovedModel(result);
     chain = withServedConnection(chain, result);
 
-    const parsed = parseCheckReply(result.text, sentences.length);
+    const parsed = readBatchCheck(result.text, sentences.length);
     if (parsed) {
+      // Throws when no sentence was checked, which the catch below reports.
+      const read = collectSentenceChecks(sentences, parsed.map((value) => ({ ok: true, value })));
       void noteLiveSuccess();
-      return { ok: true, value: { corrections: dropAddedFullStops(sentences, parsed), notice } };
-    }
-
-    if (sentences.length === 1) {
-      void noteLiveSuccess();
-      // Nothing to fall back to; treat the reply as the correction itself.
       return {
         ok: true,
-        value: { corrections: dropAddedFullStops(sentences, [stripNumbering(result.text)]), notice },
+        value: {
+          corrections: dropAddedFullStops(sentences, read.corrections),
+          ...(read.unchecked.length > 0 ? { unchecked: read.unchecked } : {}),
+          notice,
+        },
       };
     }
 

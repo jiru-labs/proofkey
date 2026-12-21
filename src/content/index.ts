@@ -8,7 +8,7 @@ import {
   type SiteOffer,
   type WorkerRequest,
 } from '../core/messages';
-import { createFrameWatcher } from './frames';
+import { createFrameWatcher, innermostFocusedFrame } from './frames';
 import { createShortcuts } from './keys';
 import { createLive, type ExternalEditOutcome, type LiveController } from './live';
 import { noteApplied } from './review';
@@ -261,8 +261,13 @@ async function invoke(actionId: string, targetLanguage?: string, broadcast = fal
     // set up, its own copy is handling this invocation and there is nothing to
     // say here; if it is not, the user just asked for an action in a place
     // ProofKey cannot reach, which is exactly when to offer the grant.
-    const focused = deepActiveElement();
-    if (focused instanceof HTMLIFrameElement) {
+    //
+    // A menu click handed over from such a frame looks through frames on this
+    // page's own origin too: only this frame was sent the click, and the one
+    // out of reach can sit inside one of them.
+    const active = deepActiveElement();
+    const focused = viaFrame ? innermostFocusedFrame() : active instanceof HTMLIFrameElement ? active : null;
+    if (focused) {
       if (!frames) frames = createFrameWatcher(ui());
       await frames.offerFor(focused);
       return;
@@ -271,7 +276,10 @@ async function invoke(actionId: string, targetLanguage?: string, broadcast = fal
     if (window !== window.top && !document.hasFocus()) return;
     toast(ui(), {
       kind: 'error',
-      text: 'Select some text, or put the cursor in a text field first.',
+      // The click was in a frame, not on this page: a selection here is beside the point.
+      text: viaFrame
+        ? 'ProofKey cannot reach the frame you clicked in. Click into its text field, then try again.'
+        : 'Select some text, or put the cursor in a text field first.',
     });
     return;
   }

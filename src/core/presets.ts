@@ -28,6 +28,12 @@ export interface Preset {
    */
   stripIdPrefix?: string;
   /**
+   * The form every id in this endpoint's `GET /models` takes, where it has one.
+   * An id of another form can never be listed, so its absence from the list says
+   * nothing about whether it is still served (see `catalogueMayList`).
+   */
+  catalogueIdForm?: RegExp;
+  /**
    * Body fragment that turns thinking off on this endpoint, or undefined when
    * nobody has measured a way to.
    *
@@ -180,6 +186,8 @@ export const PRESETS: readonly Preset[] = [
     disableThinking: (model) =>
       model === 'openai/gpt-5.6-luna' ? { reasoning_effort: 'none' } : undefined,
     extraHeaders: { 'X-Title': 'ProofKey' },
+    // Every id in its catalogue is vendor/model: 482 of 482 on 2026-12-21.
+    catalogueIdForm: /^[^/\s]+\/\S+$/,
     group: 'primary',
     hint: 'Models are namespaced, e.g. anthropic/claude-haiku-4.5 or meta-llama/llama-3.3-70b-instruct.',
     docsUrl: 'https://openrouter.ai/keys',
@@ -465,9 +473,25 @@ export function replacementModel(connection: Connection, available: readonly str
   const fallback = preset.defaultModel;
   const model = connection.model.trim();
   if (!fallback || model === fallback || available.length === 0) return null;
+  if (!catalogueMayList(connection)) return null;
   const prefix = preset.stripIdPrefix;
   const ids = new Set(available.map((id) => (prefix && id.startsWith(prefix) ? id.slice(prefix.length) : id)));
   return !ids.has(model) && ids.has(fallback) ? fallback : null;
+}
+
+/**
+ * Whether the provider's catalogue could list the stored model at all, so that
+ * its absence there can mean the model is gone. An OpenRouter preset
+ * (`@preset/…`) or any other `@` alias is the user's own routing and never
+ * listed: read as missing, it was swapped for the paid default on a 400 that
+ * was about something else (an over-long text). The same goes for an id not of
+ * the form every catalogue id of the preset takes.
+ */
+export function catalogueMayList(connection: Connection): boolean {
+  const model = connection.model.trim();
+  if (model.startsWith('@') || model.includes('@preset/')) return false;
+  const form = getPreset(connection.presetId).catalogueIdForm;
+  return !form || form.test(model);
 }
 
 /**

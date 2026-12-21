@@ -43,6 +43,7 @@ import { mayClose } from './idle';
 
 interface Engine {
   chat: { completions: { create(request: unknown): Promise<any> } };
+  interruptGenerate?(): void | Promise<void>;
   unload(): Promise<void>;
 }
 
@@ -105,6 +106,12 @@ let downloading = false;
 /** Cached once a WebGPU adapter succeeds, avoiding repeated GPU IPC calls during 1s download polls. */
 let gpuAvailable = false;
 let idle: ReturnType<typeof setTimeout> | undefined;
+/** Set once the browser has been asked to keep the downloaded files (`navigator.storage.persist`). */
+let persistAsked = false;
+/** Requests waiting in the queue, by id, and the one generating now. */
+const queued = new Set<string>();
+const cancelled = new Set<string>();
+let generating: { id: string; engine: Engine; stop: boolean } | null = null;
 /** Bumped by every touch(): an idle task from an older touch has been superseded. */
 let touchGen = 0;
 /**
@@ -239,6 +246,42 @@ async function webgpuProblem(): Promise<string | null> {
   return 'WebGPU found no usable GPU (it may be blocklisted or switched off).';
 }
 
+/**
+ * After a GPU reset WebGPU drops the device, and WebLLM's `device.lost` handler
+ * unloads the model: from then on every request throws `ModelNotLoadedError`
+ * (`DeviceLostError` if it happens while loading). Without this the engine was
+ * kept, every check failed with WebLLM's words, and the card said Ready.
+ */
+const GPU_RESET = 'The in-browser model stopped (the GPU was reset). Try again; if it keeps failing, restart the browser.';
+function lostModel(error: unknown): boolean {
+  const name = (error as { name?: unknown } | null)?.name;
+  return name === 'ModelNotLoadedError' || name === 'DeviceLostError';
+}
+
+/** Drops an engine that can no longer answer, so the next request loads the model again. */
+async function dropEngine(): Promise<void> {
+  const held = engine;
+  engine = null;
+  chain = null;
+  await held?.unload().catch(() => undefined);
+}
+
+/**
+ * Asks the browser once to keep the model's files when it runs short of disk:
+ * otherwise they are the first thing evicted, and the next check finds the
+ * model gone and 2.4 GB to fetch again. Chrome decides without asking the user;
+ * the answer changes nothing here, so it is not read.
+ */
+function askToPersist(): void {
+  if (persistAsked) return;
+  persistAsked = true;
+  try {
+    void navigator.storage?.persist?.().catch(() => undefined);
+  } catch {
+    // Not offered here: the files stay as evictable as before.
+  }
+}
+
 async function status(): Promise<InBrowserState> {
   if (!engine && !loading) {
     const problem = await webgpuProblem();
@@ -277,48 +320,107 @@ function touch(): void {
   }, IN_BROWSER_IDLE_MS);
 }
 
-async function complete(request: Extract<OffscreenRequest, { op: 'complete' }>): Promise<string> {
-  if (!engine) {
-    // A download can run for minutes; a request waiting on it would outlive the
-    // worker's 60 s timeout and say nothing useful.
-    if (downloading) throw new Error(IN_BROWSER_STILL_DOWNLOADING);
-    if (!loading) {
-      const lib = await loadWebLLM();
-      if (!(await lib.hasModelInCache(IN_BROWSER_MODEL, appConfig()))) {
-        throw new Error(IN_BROWSER_NOT_DOWNLOADED);
-      }
+async function loadEngine(): Promise<Engine> {
+  if (engine) return engine;
+  // A download can run for minutes; a request waiting on it would outlive the
+  // worker's 60 s timeout and say nothing useful.
+  if (downloading) throw new Error(IN_BROWSER_STILL_DOWNLOADING);
+  if (!loading) {
+    const lib = await loadWebLLM();
+    if (!(await lib.hasModelInCache(IN_BROWSER_MODEL, appConfig()))) {
+      throw new Error(IN_BROWSER_NOT_DOWNLOADED);
     }
-    await startEngine();
   }
+  return startEngine();
+}
+
+async function generate(
+  current: Engine,
+  request: Extract<OffscreenRequest, { op: 'complete' }>,
+  conversation: typeof chain,
+): Promise<{ content: string; finish: string | null }> {
+  let content = '';
+  let finish: string | null = null;
+  // Streamed, though nothing reads it as it comes: the path that was measured.
+  const stream = await current.chat.completions.create({
+    messages: [
+      { role: 'system', content: request.systemPrompt },
+      ...(conversation?.turns ?? []),
+      { role: 'user', content: request.userText },
+    ],
+    // Greedy, as measured: 13.0/14 on all 10 runs.
+    temperature: 0,
+    max_tokens: request.maxTokens,
+    extra_body: { enable_thinking: false },
+    stream: true,
+  });
+  for await (const chunk of stream as AsyncIterable<any>) {
+    content += chunk?.choices?.[0]?.delta?.content ?? '';
+    finish = chunk?.choices?.[0]?.finish_reason ?? finish;
+    // WebLLM clears the interrupt when generation starts, so one that came
+    // before that is said again. The stream is never left early: WebLLM frees
+    // the model for the next request only at its end.
+    if (generating?.stop && !finish) interrupt(current);
+  }
+  return { content, finish };
+}
+
+/** Never throws: a failed interrupt only means the reply runs to its end, as before. */
+function interrupt(target: Engine): void {
+  try {
+    void Promise.resolve(target.interruptGenerate?.()).catch(() => undefined);
+  } catch {
+    // As above.
+  }
+}
+
+function cancelledError(): Error {
+  return new DOMException('Request cancelled.', 'AbortError');
+}
+
+async function complete(request: Extract<OffscreenRequest, { op: 'complete' }>): Promise<string> {
+  if (request.id) {
+    queued.delete(request.id);
+    // Superseded while it waited: it never reaches the GPU.
+    if (cancelled.delete(request.id)) throw cancelledError();
+  }
+  let current = await loadEngine();
   touch();
-  const conversation = chainFor(request);
+  let conversation = chainFor(request);
   // Whatever happens below, the engine's conversation is no longer the chain's
   // until this request completes as a live check.
   chain = null;
-  let content = '';
-  let finish: string | null = null;
+  let reply: { content: string; finish: string | null };
   try {
-    // Streamed, though nothing reads it as it comes: the path that was measured.
-    const stream = await engine!.chat.completions.create({
-      messages: [
-        { role: 'system', content: request.systemPrompt },
-        ...(conversation?.turns ?? []),
-        { role: 'user', content: request.userText },
-      ],
-      // Greedy, as measured: 13.0/14 on all 10 runs.
-      temperature: 0,
-      max_tokens: request.maxTokens,
-      extra_body: { enable_thinking: false },
-      stream: true,
-    });
-    for await (const chunk of stream as AsyncIterable<any>) {
-      content += chunk?.choices?.[0]?.delta?.content ?? '';
-      finish = chunk?.choices?.[0]?.finish_reason ?? finish;
+    try {
+      generating = request.id ? { id: request.id, engine: current, stop: false } : null;
+      reply = await generate(current, request, conversation);
+    } catch (error) {
+      if (!lostModel(error)) throw error;
+      // Once: load the model again from the browser's cache and repeat the request.
+      await dropEngine();
+      try {
+        current = await loadEngine();
+        // A new engine has computed nothing: a live check starts the conversation again.
+        conversation = conversation && { system: conversation.system, turns: [] };
+        generating = request.id ? { id: request.id, engine: current, stop: generating?.stop ?? false } : null;
+        reply = await generate(current, request, conversation);
+      } catch (again) {
+        if (again instanceof Error && (again.message === IN_BROWSER_NOT_DOWNLOADED || again.message === IN_BROWSER_STILL_DOWNLOADING)) {
+          throw again;
+        }
+        await dropEngine();
+        lastError = GPU_RESET;
+        throw new Error(GPU_RESET);
+      }
     }
   } finally {
+    generating = null;
     touch();
   }
-  if (conversation && finish === 'stop') {
+  const { content, finish } = reply;
+  if (finish === 'abort') throw cancelledError();
+  if (conversation && finish === 'stop' && current === engine) {
     conversation.turns.push({ role: 'user', content: request.userText }, { role: 'assistant', content });
     chain = conversation;
   }
@@ -332,6 +434,20 @@ async function complete(request: Extract<OffscreenRequest, { op: 'complete' }>):
   return text;
 }
 
+/**
+ * The worker stopped waiting for request `id`. Still queued, it is dropped when
+ * its turn comes; generating, WebLLM is told to stop after the token it is on.
+ * Either way the next request starts without waiting for a reply nobody reads.
+ */
+function cancel(id: string): void {
+  if (generating?.id === id) {
+    generating.stop = true;
+    interrupt(generating.engine);
+  } else if (queued.has(id)) {
+    cancelled.add(id);
+  }
+}
+
 async function handle(request: OffscreenRequest): Promise<unknown> {
   switch (request.op) {
     case 'status':
@@ -342,7 +458,12 @@ async function handle(request: OffscreenRequest): Promise<unknown> {
       // Not awaited: the page asking polls `status` for progress.
       if (!engine && !loading) {
         downloading = true;
-        startEngine().then(touch, () => undefined).finally(() => (downloading = false));
+        startEngine()
+          .then(() => {
+            touch();
+            askToPersist();
+          }, () => undefined)
+          .finally(() => (downloading = false));
       }
       return status();
     }
@@ -361,6 +482,7 @@ async function handle(request: OffscreenRequest): Promise<unknown> {
         return status();
       });
     case 'complete': {
+      if (request.id) queued.add(request.id);
       const run = serial(() => complete(request));
       const seq = queueSeq;
       return run.then((text) => {
@@ -370,6 +492,10 @@ async function handle(request: OffscreenRequest): Promise<unknown> {
     }
     case 'warm':
       return serial(() => warm(request.systemPrompt));
+    case 'cancel':
+      // Not queued: it has to reach the request ahead of it.
+      cancel(request.id);
+      return undefined;
   }
 }
 

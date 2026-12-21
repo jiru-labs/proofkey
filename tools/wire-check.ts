@@ -244,7 +244,7 @@ console.log('\nkey isolation across a fallback chain:');
   await runCompletion([b, a], { systemPrompt: 's', userText: 'u' }).catch(() => undefined);
   verify('401 both ways', sent, ['two.test', 'one.test']);
 
-  // A retired model: 400, catalogue lookup, retry on the default — on the primary's host
+  // A retired model: OpenRouter's 400 for it, catalogue lookup, retry on the default — on the primary's host
   // with the primary's key; then the backup with its own when the retry fails too.
   const DEFAULT = getPreset('openrouter').defaultModel;
   const retired: Connection = { ...connectionFromPreset('openrouter'), id: 'r', apiKey: KEY_A, model: 'gone/model' };
@@ -253,7 +253,7 @@ console.log('\nkey isolation across a fallback chain:');
     if (s.url.host === 'api.anthropic.com') return answer(s.url.pathname);
     if (s.url.pathname.endsWith('/models')) return json({ data: [{ id: DEFAULT }] });
     if (s.body?.['model'] === DEFAULT && retryAnswers) return answer(s.url.pathname);
-    return s.body?.['model'] === DEFAULT ? json({ error: { message: 'Unauthorized' } }, 401) : json({ error: { message: 'No such model' } }, 400);
+    return s.body?.['model'] === DEFAULT ? json({ error: { message: 'Unauthorized' } }, 401) : json({ error: { message: 'gone/model is not a valid model ID', code: 400 } }, 400);
   };
   sent = [];
   record(sent, retiring(true));

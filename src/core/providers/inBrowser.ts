@@ -76,6 +76,7 @@ export async function complete(
   if (request.signal?.aborted) {
     throw request.signal.reason ?? new DOMException('Request cancelled.', 'AbortError');
   }
+  const id = crypto.randomUUID();
   const asked = askOffscreen<string>({
     target: 'proofkey-offscreen',
     op: 'complete',
@@ -83,6 +84,7 @@ export async function complete(
     userText: request.userText,
     maxTokens: connection.maxOutputTokens,
     liveCheck: request.liveCheck,
+    id,
   });
   // Prevent an unhandled rejection if `stop` wins the race and `asked` rejects later.
   asked.catch(() => undefined);
@@ -90,15 +92,20 @@ export async function complete(
   let timer: ReturnType<typeof setTimeout> | undefined;
   let onAbort: (() => void) | undefined;
   // The same ceiling every other transport has, so a stalled GPU cannot hold
-  // the fallback chain forever. The document is not told to stop: WebLLM
-  // finishes the reply, and the next request queues behind it.
+  // the fallback chain forever. On a timeout the document is not told to stop:
+  // WebLLM finishes the reply, and the next request queues behind it. A
+  // cancelled request (a newer live check superseded it) is stopped there too,
+  // so the check that replaced it does not wait behind a reply nobody reads.
   const stop = new Promise<never>((_, reject) => {
     timer = setTimeout(
       () => reject(new ProviderError(`The in-browser model did not answer within ${REQUEST_TIMEOUT_MS / 1000}s.`, connection.label)),
       REQUEST_TIMEOUT_MS,
     );
     if (request.signal) {
-      onAbort = () => reject(request.signal!.reason ?? new DOMException('Request cancelled.', 'AbortError'));
+      onAbort = () => {
+        reject(request.signal!.reason ?? new DOMException('Request cancelled.', 'AbortError'));
+        cancelOffscreen(id);
+      };
       request.signal.addEventListener('abort', onAbort, { once: true });
     }
   });
@@ -111,6 +118,19 @@ export async function complete(
   } finally {
     clearTimeout(timer);
     if (onAbort) request.signal?.removeEventListener('abort', onAbort);
+  }
+}
+
+/**
+ * Sent straight to the document, never creating one: with no document open
+ * there is nothing to stop, and the failed send is the expected answer.
+ */
+function cancelOffscreen(id: string): void {
+  const message: OffscreenRequest = { target: 'proofkey-offscreen', op: 'cancel', id };
+  try {
+    void Promise.resolve(chrome.runtime.sendMessage(message)).catch(() => undefined);
+  } catch {
+    // The worker is going away; so is whatever it asked for.
   }
 }
 

@@ -3,6 +3,7 @@ import type { Connection } from '../types';
 import {
   buildHeaders,
   buildUrl,
+  CONTEXT_WINDOW_EXCEEDED,
   getJson,
   postJson,
   ProviderError,
@@ -89,8 +90,14 @@ function parseMessage(connection: Connection, payload: unknown): CompletionResul
         .join('')
     : '';
 
+  // Stopped when the model's context window filled up: whatever came is the
+  // first part of a reply, and more output tokens would not help.
+  if (record['stop_reason'] === 'model_context_window_exceeded') {
+    throw new ProviderError(CONTEXT_WINDOW_EXCEEDED, connection.label);
+  }
+  const cut = record['stop_reason'] === 'max_tokens';
   if (!text.trim()) {
-    if (record['stop_reason'] === 'max_tokens') {
+    if (cut) {
       throw new ProviderError(
         'The reply hit the output token limit before producing any text. Raise "Max output tokens".',
         connection.label,
@@ -99,7 +106,7 @@ function parseMessage(connection: Connection, payload: unknown): CompletionResul
     throw new ProviderError('Claude returned an empty reply.', connection.label);
   }
   // A cut reply is the first part of the text: applied, it would drop the rest.
-  if (record['stop_reason'] === 'max_tokens') {
+  if (cut) {
     throw new ProviderError(
       'The reply hit the output token limit before it finished. Raise "Max output tokens".',
       connection.label,

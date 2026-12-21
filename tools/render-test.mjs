@@ -3129,6 +3129,36 @@ async function run() {
           moved.toast ? `toast bottom ${Math.round(moved.toast.bottom)}, field top ${Math.round(moved.field.y)}` : 'toast gone');
       }
     }
+
+    // (6) Gmail's and Outlook's shape: the composer is a frame on another
+    // origin along the bottom, Send beside it. Focus inside it leaves this
+    // document's activeElement on the <iframe>, which is no text field, and the
+    // offer to allow the frame's origin went to the corner: onto Send.
+    {
+      await page.goto(`${BASE}?field=plain`, { waitUntil: 'load' });
+      await page.waitForSelector('#pk-harness-ready', { timeout: 5000 }).catch(() => {});
+      await page.waitForTimeout(300);
+      await page.evaluate(() => {
+        window.__pkFrameNeeded = true;
+        const wrap = document.createElement('div');
+        wrap.innerHTML =
+          '<iframe id="pk-place" src="http://composer.mail-frame.localhost:8777/tools/no-such-page" '
+          + 'style="position:fixed;left:10px;bottom:10px;width:calc(100% - 100px);height:60px;margin:0;border:1px solid #999;box-sizing:border-box;"></iframe>'
+          + '<button id="pk-send" style="position:fixed;right:10px;bottom:10px;width:70px;height:44px;">Send</button>';
+        document.body.append(wrap);
+        document.getElementById('pk-place').focus();
+      });
+      await page.waitForTimeout(500);
+      const m = await measure();
+      await page.screenshot({ path: `${SHOTS}toast-placement-frame-composer.png` });
+      check('the frame offer is shown for a frame composer at the bottom', /Allow composer\.mail-frame\.localhost/.test(m.text), JSON.stringify(m.text));
+      if (m.toast) {
+        check('it does not cover the Send button beside the frame', !overlap(m.toast, m.send), `toast ${fmt(m.toast)}, send ${fmt(m.send)}`);
+        check('it sits above the frame', m.toast.bottom <= m.field.y, `toast bottom ${Math.round(m.toast.bottom)}, frame top ${Math.round(m.field.y)}`);
+        check('aligned to the frame\'s left edge', near(m.toast.x, m.field.x), `toast x ${Math.round(m.toast.x)}, frame x ${Math.round(m.field.x)}`);
+      }
+      await page.evaluate(() => { window.__pkFrameNeeded = false; });
+    }
   }
 
 

@@ -101,6 +101,10 @@ function startStubProvider() {
         const paraHost =
           `<!doctype html><title>para-host</title><p id="para">${MENU_PARAGRAPH}</p>`
           + `<iframe id="never-granted" src="http://127.0.0.1:${PORT}/frame-child"></iframe>`;
+        // The same frame one level down, inside a frame on the page's own
+        // origin: the page's focus stops at the middle frame.
+        const nestedHost = '<!doctype html><title>nested-host</title><iframe id="middle" src="/frame-middle"></iframe>';
+        const middle = `<!doctype html><title>middle</title><iframe id="never-granted" src="http://127.0.0.1:${PORT}/frame-child"></iframe>`;
         const srcdocHost =
           '<!doctype html><title>srcdoc-host</title>'
           + '<iframe id="srcdoc-ed" srcdoc="<!doctype html><body contenteditable=&quot;true&quot;>Their is a lot to do.</body>"></iframe>'
@@ -112,6 +116,10 @@ function startStubProvider() {
             ? paraHost
             : request.url.startsWith('/frame-host-srcdoc')
             ? srcdocHost
+            : request.url.startsWith('/frame-host-nested')
+            ? nestedHost
+            : request.url.startsWith('/frame-middle')
+            ? middle
             : request.url.startsWith('/frame-host-x')
               ? crossHost
               : request.url.startsWith('/frame-host')
@@ -2136,12 +2144,12 @@ async function run() {
     return String(seen[0]?.body?.messages?.[0]?.content ?? '');
   };
   const improveSystem = await systemFor('improve-writing');
-  check('a rewrite of Spanish text is told the English words in it', /- deadline\n- draft\s*$/.test(improveSystem), improveSystem.slice(-120));
+  check('a rewrite of Spanish text is told the English words in it', /- "deadline"\n- "draft"\s*$/.test(improveSystem), improveSystem.slice(-120));
   const fixSystem = await systemFor('fix-grammar');
   check('Fix grammar is not', !fixSystem.includes('- deadline'), fixSystem.slice(-120));
   // The other direction needs no word list: accents and a short list of words.
   const englishSystem = await systemFor('improve-writing', 'I told her mañana works better, pero she wants to meet today.');
-  check('a rewrite of English text is told the Spanish words in it', /- mañana\n- pero\s*$/.test(englishSystem), englishSystem.slice(-120));
+  check('a rewrite of English text is told the Spanish words in it', /- "mañana"\n- "pero"\s*$/.test(englishSystem), englishSystem.slice(-120));
   // A text that switches language clause by clause gets each part named.
   const clauses = 'Ya terminé el informe, I just need to send it to Laura before lunch.';
   const clauseSystem = await systemFor('improve-writing', clauses);
@@ -3614,8 +3622,9 @@ async function run() {
     check('the paragraph is left as it was', (await paragraph()) === MENU_PARAGRAPH, JSON.stringify(await paragraph()));
 
     // The same click with focus back on the page itself, the paragraph still
-    // selected: no frame to offer, so it asks for a selection, and still sends
-    // nothing for the one the page holds.
+    // selected: no frame to offer, and the click was not on this page, so it
+    // says the frame is out of reach rather than ask for a selection the page
+    // already holds, and still sends nothing for it.
     await paraPage.evaluate(() => {
       document.activeElement?.blur();
       getSelection().selectAllChildren(document.getElementById('para'));
@@ -3626,16 +3635,73 @@ async function run() {
     };
     from = seen.length;
     await click();
-    await paraPage.waitForFunction(() => /Select some text/.test(
+    await paraPage.waitForFunction(() => /cannot reach/.test(
       document.getElementById('proofkey-root')?.shadowRoot?.querySelector('.pk-toast')?.textContent ?? ''), null, { timeout: 4000 }).catch(() => {});
     const asked = await toastText();
     const controlRequests = await quiet(from);
-    check('the control: with focus on the page\'s body, it asks for a selection',
-      asked.includes('Select some text, or put the cursor in a text field first.')
+    check('with focus on the page\'s body, it says the frame clicked in is out of reach',
+      asked.includes('ProofKey cannot reach the frame you clicked in.') && !asked.includes('Select some text')
         && rearranged.selection === MENU_PARAGRAPH && rearranged.topActive === 'BODY',
       `${asked || 'no toast'} ${JSON.stringify(rearranged)}`);
     check('and sends nothing either', controlRequests.length === 0, `${controlRequests.length} request(s)`);
     await paraPage.close();
+  }
+
+  // The frame out of reach one level down, inside a frame on the page's own
+  // origin (a webmail that frames its composer, which frames its editor). The
+  // page's activeElement is the middle frame, which needs no grant, and the
+  // offer went silent. Dispatched as above.
+  console.log('\na menu click in an unallowed frame nested in a same-origin frame offers its origin:');
+  {
+    const origin = `http://localhost:${PORT}`;
+    const strangerOrigin = `http://127.0.0.1:${PORT}`;
+    const url = `${origin}/frame-host-nested`;
+    const completions = (from) => seen.slice(from).filter((entry) => entry.path?.includes('/chat/completions'));
+    await page.evaluate(async (settings) => chrome.storage.local.set({ 'proofkey:settings': settings }), settingsFor('chat_completions'));
+    await page.waitForTimeout(900);
+
+    const nestedPage = await context.newPage();
+    await nestedPage.goto(url);
+    await nestedPage.bringToFront();
+    await nestedPage.waitForTimeout(800);
+    const stranger = nestedPage.frames().find((frame) => frame.url().startsWith(`${strangerOrigin}/frame-child`));
+    const middleFrame = nestedPage.frames().find((frame) => frame.url().startsWith(`${origin}/frame-middle`));
+    await stranger?.locator('textarea').click();
+    const arranged = {
+      topActive: await nestedPage.evaluate(() => document.activeElement?.id ?? null),
+      middleActive: await middleFrame?.evaluate(() => document.activeElement?.id ?? null),
+      frameActive: await stranger?.evaluate(() => document.activeElement?.tagName ?? null),
+      strangerParent: stranger?.parentFrame() === middleFrame,
+    };
+    check('the fixture: the caret is in the frame\'s field, two frames down',
+      arranged.topActive === 'middle' && arranged.middleActive === 'never-granted' && arranged.frameActive === 'TEXTAREA' && arranged.strangerParent,
+      JSON.stringify(arranged));
+
+    const menuWorker = context.serviceWorkers()[0] ?? worker;
+    const from = seen.length;
+    const dispatched = await menuWorker.evaluate(async ([target, frameUrl]) => {
+      const [tab] = await chrome.tabs.query({ url: target });
+      if (!tab?.id) return { error: 'no tab' };
+      const frames = (await chrome.webNavigation.getAllFrames({ tabId: tab.id })) ?? [];
+      const frame = frames.find((each) => each.url.startsWith(frameUrl));
+      if (!frame) return { error: 'no frame', frames: frames.map((each) => each.url) };
+      chrome.contextMenus.onClicked.dispatch(
+        { menuItemId: 'proofkey:action:fix-grammar', frameId: frame.frameId, editable: true, pageUrl: target, frameUrl: frame.url },
+        tab,
+      );
+      return { tabId: tab.id, frameId: frame.frameId };
+    }, [url, `${strangerOrigin}/frame-child`]);
+    check('the click names the frame it was made in', typeof dispatched?.frameId === 'number' && dispatched.frameId !== 0,
+      JSON.stringify(dispatched));
+    await nestedPage.waitForFunction(() => !!document.getElementById('proofkey-root')?.shadowRoot?.querySelector('.pk-toast'),
+      null, { timeout: 4000 }).catch(() => {});
+    await nestedPage.waitForTimeout(1500);
+    const offer = await nestedPage.evaluate(() =>
+      document.getElementById('proofkey-root')?.shadowRoot?.querySelector('.pk-toast')?.textContent ?? '');
+    const requests = completions(from);
+    check('the top frame offers to allow the nested frame\'s origin', offer.includes(`Allow 127.0.0.1:${PORT}`), offer || 'no toast');
+    check('and sends nothing', requests.length === 0, `${requests.length} request(s)`);
+    await nestedPage.close();
   }
 
   // The keyboard command's other half. With focus outside the page (the

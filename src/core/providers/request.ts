@@ -22,15 +22,36 @@ export class ProviderError extends Error {
    * counts those.
    */
   readonly notSent: boolean;
+  /**
+   * The provider's own error code, when its body carried one: `error.code`
+   * (OpenAI's `model_not_found`), else `error.type` (Anthropic's
+   * `not_found_error`), read at the top level where the body has no `error`
+   * object (Mistral). Only `runCompletion` reads it, to tell a model that is
+   * gone from the other things a 400 means.
+   */
+  readonly code: string | undefined;
 
-  constructor(message: string, connectionLabel: string, status?: number, options: { notSent?: boolean } = {}) {
+  constructor(
+    message: string,
+    connectionLabel: string,
+    status?: number,
+    options: { notSent?: boolean; code?: string } = {},
+  ) {
     super(message);
     this.name = 'ProviderError';
     this.connectionLabel = connectionLabel;
     this.status = status;
     this.notSent = options.notSent === true;
+    this.code = options.code;
   }
 }
+
+/** A reply a provider's content filter stopped part way: what came is not the whole text. */
+export const CONTENT_FILTER_STOPPED = "The provider's content filter stopped the reply; ProofKey left your text as it was.";
+
+/** A reply stopped because the text filled the model's context window: what came is not the whole text. */
+export const CONTEXT_WINDOW_EXCEEDED =
+  "The text was too long for the model's context window; ProofKey left your text as it was. Select less text, or pick a model with a larger window.";
 
 export interface CompletionRequest {
   systemPrompt: string;
@@ -180,6 +201,7 @@ async function requestJson(
       capMessage(redactKey(extractErrorMessage(payload, response), connection.apiKey)),
       connection.label,
       response.status,
+      { code: extractErrorCode(payload) },
     );
   }
   return payload;
@@ -237,6 +259,23 @@ function describeNetworkFailure(cause: unknown, url: string): string {
     `Could not reach ${host}. Grant ProofKey access to this endpoint in the options page, ` +
     'and for a local server check that it is running and allows the extension origin.'
   );
+}
+
+/**
+ * Most providers nest the error (`{error: {code, type}}`); Mistral puts its
+ * fields at the top level, with a number for `code` ("1500") and the name in
+ * `type` (`invalid_model`). A numeric code names nothing here, so it is skipped.
+ */
+function extractErrorCode(payload: unknown): string | undefined {
+  const body = Array.isArray(payload) ? payload[0] : payload;
+  if (!body || typeof body !== 'object') return undefined;
+  const nested = (body as Record<string, unknown>)['error'];
+  const record = (nested && typeof nested === 'object' ? nested : body) as Record<string, unknown>;
+  for (const field of ['code', 'type', 'status']) {
+    const value = record[field];
+    if (typeof value === 'string' && value.trim() && !/^\d+$/.test(value.trim())) return value.trim();
+  }
+  return undefined;
 }
 
 function extractErrorMessage(payload: unknown, response: Response): string {

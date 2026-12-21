@@ -33,6 +33,28 @@ export interface FrameWatcher {
   destroy(): void;
 }
 
+/**
+ * The frame focus is in, followed down through frames on this page's own
+ * origin to the first one this script cannot read into. A webmail can frame
+ * its composer on its own origin and the editor inside that on another: this
+ * document's activeElement is then the middle frame, which needs no grant, and
+ * the offer said nothing. `localName`, not `instanceof`: an element of another
+ * frame's document is not an instance of this window's `HTMLIFrameElement`.
+ */
+export function innermostFocusedFrame(): HTMLIFrameElement | null {
+  let element = deepActiveElement();
+  while (element?.localName === 'iframe') {
+    const frame = element as HTMLIFrameElement;
+    // Null for a frame on another origin.
+    const inner = frame.contentDocument;
+    if (!inner) return frame;
+    element = inner.activeElement;
+    while (element?.shadowRoot?.activeElement) element = element.shadowRoot.activeElement;
+  }
+  // Focus rests on something this script can read: no frame is out of reach.
+  return null;
+}
+
 export function createFrameWatcher(shadow: ShadowRoot): FrameWatcher {
   let active = false;
   const offered = new Set<string>();
@@ -42,7 +64,8 @@ export function createFrameWatcher(shadow: ShadowRoot): FrameWatcher {
     const src = frame.getAttribute('src');
     if (!src) return null;
     try {
-      const url = new URL(src, location.href);
+      // Against the document the frame is in, which for a nested one is not this.
+      const url = new URL(src, frame.baseURI);
       if (url.protocol !== 'http:' && url.protocol !== 'https:') return null;
       // A same-origin frame is reached by the registration already, and if it
       // is not, the missing piece is not a grant.

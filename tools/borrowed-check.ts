@@ -103,7 +103,7 @@ const improve = BUILT_IN_ACTIONS.find((action) => action.id === 'improve-writing
 const text = 'El deadline es mañana pero todavia no tengo el draft.';
 const prompt = composeSystemPrompt(improve, emptyProfile(), text, borrowedWords(text, lexicon));
 check('a rewrite is told each word by name, last',
-  prompt.includes('- deadline\n- draft') && prompt.trim().endsWith('- draft'));
+  prompt.includes('- "deadline"\n- "draft"') && prompt.trim().endsWith('- "draft"'));
 equal('a word inside a quotation is not named twice',
   keptPassages('Le dije "we will ship it on Friday" y no se.', ['will', 'ship', 'Friday', 'deadline']),
   ['we will ship it on Friday', 'deadline']);

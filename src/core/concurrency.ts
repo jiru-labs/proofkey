@@ -96,3 +96,22 @@ export function readSingleCheck(reply: string): string | undefined {
   const correction = parseCheckReply(reply, 1)?.[0] ?? stripNumbering(reply);
   return correction.trim() ? correction : undefined;
 }
+
+/**
+ * Reads the reply to a batch check: one correction per sentence, `undefined`
+ * for one the reply did not check, or `null` when the model broke the numbered
+ * contract and the batch goes one sentence at a time.
+ *
+ * An empty correction would reach the page as a deletion of the whole sentence,
+ * underlined and one click away. One sentence has nothing to fall back to, so
+ * it is read like a fallback reply: blank, or a bare "1.", checked nothing. In
+ * a longer batch a blank line means the numbers no longer say which sentence a
+ * line is about, often because one line answered two, so the batch is retried
+ * one sentence at a time.
+ */
+export function readBatchCheck(reply: string, count: number): (string | undefined)[] | null {
+  if (count === 1) return [readSingleCheck(reply)];
+  const parsed = parseCheckReply(reply, count);
+  if (!parsed || parsed.some((correction) => !correction.trim())) return null;
+  return parsed;
+}

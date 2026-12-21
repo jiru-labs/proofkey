@@ -268,11 +268,14 @@ const SETTINGS_FIXES: readonly RegExp[] = [
   // "Open ProofKey settings", "open ProofKey settings and click…", and the in-browser model's download.
   /\bProofKey settings\b|\bTry again when settings say it is ready\b/,
   /\b(Grant ProofKey access to this endpoint|Set one under Profile) in the options page\b/,
-  /\bAdd a provider with an API key in settings\b/,
-  // Chrome's on-device model: missing, not downloaded, or not supported here.
-  /\bbuilt-in model\b/,
-  /\bNo (provider is configured|base URL set|model set)\b/,
-  /\brequires an API key\b/,
+  // Also the tail of "is not offered on Chrome's built-in model / the in-browser model".
+  /\b[Aa]dd a provider with an API key in settings\b/,
+  // Chrome's on-device model still downloading, or its API missing. The rest of
+  // its states say "ProofKey settings"; its failures to answer are not fixed
+  // there, and a provider's own text can name a built-in model too.
+  /\bChrome is still downloading the built-in model\b/,
+  /(?:^|: )No built-in model\.$/m,
+  /\bNo (provider is configured|base URL set|model set|API key set for)\b/,
   /must start with http:\/\/ or https:\/\/|is not a valid URL\./,
   /\b(Auth header name|Query parameter name) is required\b/,
 ];

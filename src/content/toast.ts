@@ -39,11 +39,17 @@ interface Entry {
 
 let current: Entry | null = null;
 
-/** The field being written in, if any: the toast is placed against it. */
+/**
+ * The field being written in, if any: the toast is placed against it. With
+ * focus inside a frame, the frame: Gmail's and Outlook's composers are frames,
+ * Send sits beside them, and a toast drawn out here (the offer to allow the
+ * frame's origin) went to the corner, onto Send.
+ */
 function focusedField(): HTMLElement | null {
   const active = deepActiveElement();
   if (isTextInput(active)) return active;
   if (active instanceof HTMLElement && active.isContentEditable) return outermostEditableHost(active);
+  if (active instanceof HTMLIFrameElement) return active;
   return null;
 }
 

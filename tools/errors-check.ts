@@ -223,6 +223,23 @@ console.log('\nWhich failures offer "Open settings":');
     "This browser's built-in translator is not available. Add a provider with an API key in settings, or use Google Chrome.",
   ]);
   fixedInSettings.push(['an action that needs a language', '"Translate" needs a language. Set one under Profile in the options page.']);
+  fixedInSettings.push([
+    'an action not offered on the built-in model',
+    '"Shorten" is not offered on Chrome\'s built-in model: measured on it, it did not do what its prompt promises. Fix grammar and Translate work there; for the rest, add a provider with an API key in settings.',
+  ]);
+  fixedInSettings.push([
+    'an action not offered on the in-browser model',
+    '"Shorten" is not offered on the in-browser model: measured on it, it did not do what its prompt promises. Fix grammar, bullet points and Translate work there; for the rest, add a provider with an API key in settings.',
+  ]);
+  // From chromeBuiltin.ts, when the API is missing but the state reads ready.
+  fixedInSettings.push(['no built-in model API', 'No built-in model.']);
+  // The key's sentence among a provider's own failure, which earns no button by itself.
+  globalThis.fetch = (async () => new Response('{}', { status: 429 })) as typeof fetch;
+  fixedInSettings.push([
+    'no API key, beside a provider\'s 429',
+    await thrown(() =>
+      runCompletion([withModel({ label: 'A', apiKey: '' }), withModel({ label: 'B' })], { systemPrompt: '', userText: 'x' })),
+  ]);
 
   for (const [name, message] of fixedInSettings) {
     check(`"Open settings" for ${name}`, typeof message === 'string' && failureNeedsSettings(message), String(message));
@@ -233,6 +250,16 @@ console.log('\nWhich failures offer "Open settings":');
     'Incorrect API key provided: sk-x***. You can find your API key at https://platform.openai.com/account/api-keys.',
     'The in-browser model returned an empty reply.',
     'The request timed out after 60 seconds.',
+    // A provider's own words can name a built-in model or a key requirement;
+    // ProofKey's settings fix neither.
+    'gpt-x is not a built-in model on this deployment. Deploy it first.',
+    'This endpoint requires an API key.',
+    'Every provider failed.\nAzure: The route requires an API key in the api-key header.\nGroq: 429 request failed',
+    // ProofKey's own built-in model failures that settings do not fix, from chromeBuiltin.ts.
+    'The built-in model returned an empty reply.',
+    'The built-in model did not answer within 60s.',
+    'Chrome could not start its built-in model: NotSupportedError: The device is busy.',
+    'The built-in model failed: UnknownError: Other generic failures occurred.',
   ];
   // A provider's own words can say "settings" about its own site: OpenRouter's
   // 404 for a model no endpoint serves under the account's data policy ends in
@@ -250,6 +277,9 @@ console.log('\nWhich failures offer "Open settings":');
   const dataPolicy = await thrown(() => postJson(withModel({}), 'https://openrouter.ai/api/v1/chat/completions', {}, {}));
   notSettings.push(String(dataPolicy));
   notSettings.push(`Every provider failed.\nOpenRouter: ${dataPolicy}\nGroq: 429 request failed`);
+  globalThis.fetch = (async () =>
+    new Response(JSON.stringify({ error: { message: 'This model requires an API key.' } }), { status: 401 })) as typeof fetch;
+  notSettings.push(String(await thrown(() => postJson(withModel({}), 'https://example.test/v1/chat/completions', {}, {}))));
 
   for (const message of notSettings) {
     check(`no button for "${message.slice(0, 40)}…"`, !failureNeedsSettings(message), message);

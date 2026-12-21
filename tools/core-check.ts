@@ -37,7 +37,7 @@ import {
   withSettingsLock,
   type SettingsLock,
 } from '../src/core/storage.ts';
-import { collectSentenceChecks, mapWithConcurrency, readSingleCheck } from '../src/core/concurrency.ts';
+import { collectSentenceChecks, mapWithConcurrency, readBatchCheck, readSingleCheck } from '../src/core/concurrency.ts';
 import type { Connection, PresetId } from '../src/core/types.ts';
 
 let failures = 0;
@@ -588,6 +588,32 @@ console.log('\nproviders — URL, headers, validation, abort:');
     check(`${name} with partial text rejects`, outcome === 'rejected', outcome);
   }
 
+  // Stopped for another reason, the partial text is just as much half the
+  // user's text. A content filter and a full context window each say so.
+  // Claude's refusal already failed with partial text (control).
+  const stopped: [string, () => Promise<unknown>, unknown, RegExp][] = [
+    ['chatCompletions finish_reason=content_filter', () => chatComplete(makeConn(), { systemPrompt: 's', userText: 'u' }),
+      { choices: [{ message: { content: cut }, finish_reason: 'content_filter' }] }, /^The provider's content filter stopped the reply; ProofKey left your text as it was\.$/],
+    ['responses status=incomplete content_filter', () => responsesComplete(makeConn({ transport: 'openai_responses' }), { systemPrompt: 's', userText: 'u' }),
+      { status: 'incomplete', incomplete_details: { reason: 'content_filter' }, output: [{ type: 'message', content: [{ type: 'output_text', text: cut }] }] }, /^The provider's content filter stopped the reply; ProofKey left your text as it was\.$/],
+    ['responses status=incomplete, another reason', () => responsesComplete(makeConn({ transport: 'openai_responses' }), { systemPrompt: 's', userText: 'u' }),
+      { status: 'incomplete', incomplete_details: { reason: 'something_new' }, output: [{ type: 'message', content: [{ type: 'output_text', text: cut }] }] }, /stopped|output token limit/],
+    ['anthropic stop_reason=model_context_window_exceeded', () => anthropicComplete(makeConn({ transport: 'anthropic_messages' }), { systemPrompt: 's', userText: 'u' }),
+      { content: [{ type: 'text', text: cut }], stop_reason: 'model_context_window_exceeded' }, /^The text was too long for the model's context window; ProofKey left your text as it was\. Select less text, or pick a model with a larger window\.$/],
+    ['anthropic stop_reason=model_context_window_exceeded, no text', () => anthropicComplete(makeConn({ transport: 'anthropic_messages' }), { systemPrompt: 's', userText: 'u' }),
+      { content: [], stop_reason: 'model_context_window_exceeded' }, /^The text was too long for the model's context window/],
+    ['anthropic stop_reason=refusal', () => anthropicComplete(makeConn({ transport: 'anthropic_messages' }), { systemPrompt: 's', userText: 'u' }),
+      { content: [{ type: 'text', text: cut }], stop_reason: 'refusal' }, /declined/],
+  ];
+  for (const [name, call, reply, words] of stopped) {
+    globalThis.fetch = (async () => new Response(JSON.stringify(reply), { status: 200 })) as typeof fetch;
+    const outcome = await call().then(
+      (r) => `resolved ${JSON.stringify((r as { text: string }).text)}`,
+      (err: unknown) => (err instanceof ProviderError && words.test(err.message) ? 'rejected' : `wrong error ${String(err)}`),
+    );
+    check(`${name} with partial text rejects, saying why`, outcome === 'rejected', outcome);
+  }
+
   // Inline reasoning some endpoints put in `content` (DeepSeek-R1 on Together)
   // is not the correction.
   globalThis.fetch = (async () =>
@@ -680,36 +706,50 @@ console.log('\nproviders — every request sent is counted, failed or not:');
 console.log('\nproviders — moving a refused model to the preset default:');
 {
   const DEFAULT = getPreset('openrouter').defaultModel;
+  const CONTEXT_LENGTH = { error: { message: "This endpoint's maximum context length is 131072 tokens." } };
   let requested: string[] = [];
-  // Refuses any model in `refused` with a 400 and answers every other one.
-  const openrouterStub = (refused: string[], catalogue: string[]) => {
+  let listed = 0;
+  // Refuses each model in `refused` with its status and body, answers every other one.
+  const stub = (refused: Record<string, [number, unknown]>, catalogue: string[]) => {
     requested = [];
+    listed = 0;
     globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
-      if (String(url).endsWith('/models')) {
+      if (String(url).includes('/models')) {
+        listed++;
         return new Response(JSON.stringify({ data: catalogue.map((id) => ({ id })) }), { status: 200 });
       }
       const model = String((JSON.parse(String(init?.body)) as Record<string, unknown>)['model']);
       requested.push(model);
-      if (refused.includes(model)) {
-        return new Response(JSON.stringify({ error: { message: "This endpoint's maximum context length is 131072 tokens." } }), { status: 400 });
-      }
-      return new Response(JSON.stringify({ model, choices: [{ message: { content: 'ok' }, finish_reason: 'stop' }] }), { status: 200 });
+      const refusal = refused[model];
+      if (refusal) return new Response(JSON.stringify(refusal[1]), { status: refusal[0] });
+      const reply = String(url).endsWith('/messages')
+        ? { model, content: [{ type: 'text', text: 'ok' }], stop_reason: 'end_turn' }
+        : String(url).endsWith('/responses')
+          ? { model, status: 'completed', output: [{ type: 'message', content: [{ type: 'output_text', text: 'ok' }] }] }
+          : { model, choices: [{ message: { content: 'ok' }, finish_reason: 'stop' }] };
+      return new Response(JSON.stringify(reply), { status: 200 });
     }) as typeof fetch;
   };
+  // A routing variant is refused for its context length while its base id is listed.
+  const openrouterStub = (refused: string[], catalogue: string[]) =>
+    stub(Object.fromEntries(refused.map((id) => [id, [400, CONTEXT_LENGTH]])), catalogue);
   const router = (overrides: Partial<Connection>): Connection => ({
     ...connectionFromPreset('openrouter'),
     id: 'or',
     apiKey: 'sk-test-123456',
     ...overrides,
   });
-  const run = (connection: Connection) =>
-    runCompletion([connection], { systemPrompt: 's', userText: 'u' }).then(
-      (r) => ({ moved: r.movedModel, error: '' }),
-      (err: unknown) => ({ moved: undefined, error: err instanceof Error ? err.message : String(err) }),
+  const run = async (connection: Connection) => {
+    let attempts = 0;
+    return runCompletion([connection], { systemPrompt: 's', userText: 'u' }, { onAttempt: () => attempts++ }).then(
+      (r) => ({ moved: r.movedModel, model: r.connection.model, error: '', attempts }),
+      (err: unknown) => ({ moved: undefined, model: connection.model, error: err instanceof Error ? err.message : String(err), attempts }),
     );
+  };
 
-  // Control: the measured case still moves.
-  openrouterStub(['openai/gpt-4.1-nano'], [DEFAULT, 'meta-llama/llama-3.3-70b-instruct']);
+  // Control: the measured case still moves. OpenRouter's answer to a retired id,
+  // measured 2026-11-04: HTTP 400, "<id> is not a valid model ID".
+  stub({ 'openai/gpt-4.1-nano': [400, { error: { message: 'openai/gpt-4.1-nano is not a valid model ID', code: 400 } }] }, [DEFAULT, 'meta-llama/llama-3.3-70b-instruct']);
   const retired = await run(router({ model: 'openai/gpt-4.1-nano' }));
   check('a retired OpenRouter model still moves to the default', retired.moved?.to === DEFAULT, JSON.stringify(retired));
 
@@ -721,6 +761,84 @@ console.log('\nproviders — moving a refused model to the preset default:');
     !variant.moved && /maximum context length/.test(variant.error) && !requested.includes(DEFAULT),
     JSON.stringify({ ...variant, requested }),
   );
+
+  // An OpenRouter preset (`@preset/…`) is the user's own routing, never in the
+  // catalogue: refused for any reason, it must not be swapped for a paid default.
+  for (const [why, body] of [
+    ['for its context length', CONTEXT_LENGTH],
+    ['as not a valid model', { error: { message: '@preset/zdr-only is not a valid model ID', code: 400 } }],
+  ] as const) {
+    stub({ '@preset/zdr-only': [400, body] }, [DEFAULT]);
+    const preset = await run(router({ model: '@preset/zdr-only' }));
+    check(
+      `an OpenRouter @preset refused ${why} keeps its model, one request, no catalogue lookup`,
+      !preset.moved && preset.model === '@preset/zdr-only' && preset.attempts === 1 && listed === 0 && requested.join() === '@preset/zdr-only',
+      JSON.stringify({ ...preset, requested, listed }),
+    );
+  }
+  stub({ 'gpt-4o': [400, { error: { message: 'gpt-4o is not a valid model ID', code: 400 } }] }, [DEFAULT]);
+  const bare = await run(router({ model: 'gpt-4o' }));
+  check('an id OpenRouter\'s vendor/model catalogue cannot list is not moved', !bare.moved && bare.attempts === 1, JSON.stringify({ ...bare, requested }));
+
+  // A 400 that says nothing about the model is about something else.
+  stub({ 'vendor/unlisted': [400, CONTEXT_LENGTH] }, [DEFAULT]);
+  const tooLong = await run(router({ model: 'vendor/unlisted' }));
+  check(
+    'a context-length 400 on an id the catalogue does not list moves nothing',
+    !tooLong.moved && tooLong.attempts === 1 && listed === 0 && /maximum context length/.test(tooLong.error),
+    JSON.stringify({ ...tooLong, requested, listed }),
+  );
+
+  // The other measured and documented answers to a model that is gone still move.
+  const goGone = { error: { type: 'server_error', message: 'Upstream request failed: Model is unavailable.' } };
+  stub({ 'kimi-k2': [400, goGone] }, ['kimi-k2.5', getPreset('opencode-go').defaultModel]);
+  const go = await run({ ...connectionFromPreset('opencode-go'), id: 'go', apiKey: 'sk-test-123456', model: 'kimi-k2' });
+  check('OpenCode Go\'s measured 400 "Model is unavailable" still moves', go.moved?.to === getPreset('opencode-go').defaultModel, JSON.stringify({ ...go, requested }));
+
+  const openaiGone = { error: { message: 'The model `gpt-4.1-nano-x` does not exist or you do not have access to it.', type: 'invalid_request_error', code: 'model_not_found' } };
+  for (const status of [404, 400]) {
+    stub({ 'gpt-4.1-nano-x': [status, openaiGone] }, [getPreset('openai').defaultModel]);
+    const openai = await run({ ...connectionFromPreset('openai'), id: 'oa', apiKey: 'sk-test-123456', model: 'gpt-4.1-nano-x' });
+    check(`OpenAI's model_not_found (HTTP ${status}) moves`, openai.moved?.to === getPreset('openai').defaultModel, JSON.stringify({ ...openai, requested }));
+  }
+  stub({ 'gpt-4.1-nano-x': [400, { error: { message: 'Invalid value for temperature.', type: 'invalid_request_error', code: 'invalid_value' } }] }, [getPreset('openai').defaultModel]);
+  const badParam = await run({ ...connectionFromPreset('openai'), id: 'oa', apiKey: 'sk-test-123456', model: 'gpt-4.1-nano-x' });
+  check('OpenAI\'s 400 for a bad parameter moves nothing', !badParam.moved && badParam.attempts === 1 && listed === 0, JSON.stringify({ ...badParam, requested, listed }));
+
+  stub({ 'claude-gone': [400, { type: 'error', error: { type: 'not_found_error', message: 'model: claude-gone' } }] }, [getPreset('anthropic').defaultModel]);
+  const claude = await run({ ...connectionFromPreset('anthropic'), id: 'an', apiKey: 'sk-test-123456', model: 'claude-gone' });
+  check('Anthropic\'s not_found_error moves', claude.moved?.to === getPreset('anthropic').defaultModel, JSON.stringify({ ...claude, requested }));
+
+  // Each preset with a default to move to, by its provider's own words for a
+  // model that is gone (sources in the commit message):
+  const others: [string, PresetId, number, unknown][] = [
+    // Groq, a decommissioned id: 400 (mem0ai/mem0#4694).
+    ['Groq\'s model_decommissioned', 'groq', 400, { error: { message: 'The model `llama3-70b-8192` has been decommissioned and is no longer supported.', type: 'invalid_request_error', code: 'model_decommissioned' } }],
+    // Groq, an unknown id: 404 with OpenAI's wording (continuedev/continue#10166).
+    ['Groq\'s unknown model (404)', 'groq', 404, { error: { message: 'The model `gpt-oss-120b` does not exist or you do not have access to it.', type: 'invalid_request_error', code: 'model_not_found' } }],
+    // Mistral: 400, code 1500, type invalid_model, "Invalid model: <name>", at the top level (docs.mistral.ai error glossary).
+    ['Mistral\'s "Invalid model"', 'mistral', 400, { object: 'error', message: 'Invalid model: gone-model', type: 'invalid_model', param: null, code: '1500' }],
+    // DeepSeek: "Model Not Exist" (forum.cursor.com/t/59554); its error-code page lists invalid parameters as 422.
+    ['DeepSeek\'s "Model Not Exist" (400)', 'deepseek', 400, { error: { message: 'Model Not Exist', type: 'invalid_request_error', param: null, code: 'invalid_request_error' } }],
+    ['DeepSeek\'s "Model Not Exist" (422)', 'deepseek', 422, { error: { message: 'Model Not Exist', type: 'invalid_request_error', param: null, code: 'invalid_request_error' } }],
+    // xAI: 404 for a model not found (docs.x.ai debugging page; its body is not documented, and any 404 counts).
+    ['xAI\'s 404', 'xai', 404, { error: 'The model gone-model was not found.' }],
+    // Ollama: 404 "model '<name>' not found" (ollama server/routes.go).
+    ['Ollama\'s 404', 'ollama', 404, { error: { message: "model 'gone-model' not found", type: 'api_error' } }],
+  ];
+  for (const [name, presetId, status, body] of others) {
+    const goneModel = presetId === 'groq' ? 'gone/model' : 'gone-model';
+    stub({ [goneModel]: [status, body] }, [getPreset(presetId).defaultModel]);
+    const outcome = await run({ ...connectionFromPreset(presetId), id: presetId, apiKey: 'sk-test-123456', model: goneModel });
+    check(`${name} moves`, outcome.moved?.to === getPreset(presetId).defaultModel, JSON.stringify({ ...outcome, requested }));
+  }
+  stub({ 'mistral-large': [400, { object: 'error', message: 'Prompt contains 40000 tokens, too large for model with 32768 maximum context length', type: 'invalid_request_error', param: null, code: '3051' }] }, [getPreset('mistral').defaultModel]);
+  const mistralLong = await run({ ...connectionFromPreset('mistral'), id: 'mi', apiKey: 'sk-test-123456', model: 'mistral-large' });
+  check('Mistral\'s 400 for a long text moves nothing', !mistralLong.moved && listed === 0, JSON.stringify({ ...mistralLong, listed }));
+
+  stub({ 'gemini-gone': [404, [{ error: { code: 404, status: 'NOT_FOUND', message: 'models/gemini-gone is not found for API version v1main' } }]] }, [`models/${getPreset('gemini').defaultModel}`]);
+  const gemini = await run({ ...connectionFromPreset('gemini'), id: 'ge', apiKey: 'sk-test-123456', model: 'gemini-gone' });
+  check('Gemini\'s measured 404 moves', gemini.moved?.to === getPreset('gemini').defaultModel, JSON.stringify({ ...gemini, requested }));
 }
 
 {
@@ -918,6 +1036,25 @@ console.log('\nthe per-sentence fallback:');
   const unnumbered = settle(['I has a cat.', 'She go home.'], ['I have a cat.', 'She goes home.'].map((reply) => ({ ok: true, value: readSingleCheck(reply) })));
   check('so a fallback of unnumbered replies checks every sentence',
     unnumbered.value?.corrections.join('|') === 'I have a cat.|She goes home.' && unnumbered.value.unchecked.length === 0, JSON.stringify(unnumbered));
+
+  // An empty correction is a deletion to the page: the whole sentence underlined,
+  // and one click away from gone. A one-sentence batch has nothing to fall back
+  // to, so a blank or bare "1." reply leaves its sentence unchecked, as the
+  // fallback's do; in a longer batch a blank line means the numbers no longer
+  // say which sentence a line is about, so the batch goes one at a time.
+  for (const [name, reply] of [['an empty', ''], ['a blank', ' \n '], ['a bare "1."', '1.'], ['a "1." with spaces', '1.   ']] as const) {
+    const read = readBatchCheck(reply, 1);
+    check(`${name} one-sentence batch reply checked nothing`, read !== null && read.length === 1 && read[0] === undefined, JSON.stringify(read));
+  }
+  const emptyBatch = settle(['She go home.'], (readBatchCheck('1.', 1) ?? []).map((value) => ({ ok: true, value })));
+  check('so the batch fails rather than delete the sentence', emptyBatch.value === undefined && emptyBatch.error instanceof Error, JSON.stringify(emptyBatch));
+  check('a one-sentence reply still reads, numbered or not',
+    readBatchCheck('1. She goes home.', 1)?.[0] === 'She goes home.' && readBatchCheck('She goes home.', 1)?.[0] === 'She goes home.',
+    JSON.stringify([readBatchCheck('1. She goes home.', 1), readBatchCheck('She goes home.', 1)]));
+  check('a blank line in a longer batch falls back to one sentence at a time',
+    readBatchCheck('1. I have a cat. She goes home.\n2.', 2) === null, JSON.stringify(readBatchCheck('1. I have a cat. She goes home.\n2.', 2)));
+  check('a full numbered batch reads as before',
+    readBatchCheck('1. I have a cat.\n2. She goes home.', 2)?.join('|') === 'I have a cat.|She goes home.', JSON.stringify(readBatchCheck('1. I have a cat.\n2. She goes home.', 2)));
 
   const aborted = await mapWithConcurrency(['a', 'b'], 2, async () => {
     throw new DOMException('Request cancelled.', 'AbortError');

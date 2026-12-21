@@ -1,4 +1,4 @@
-import { effectiveTransport, getPreset, replacementModel } from '../presets';
+import { catalogueMayList, effectiveTransport, getPreset, replacementModel } from '../presets';
 import type { Connection } from '../types';
 import * as anthropic from './anthropic';
 import * as chatCompletions from './chatCompletions';
@@ -72,13 +72,28 @@ function reachedProvider(connection: Connection, error: unknown): boolean {
 }
 
 /**
- * A refused request whose model may simply be gone: 404 is OpenAI's and
- * Gemini's answer, 400 OpenRouter's and OpenCode Go's (each measured
- * 2026-11-04). Both also mean many other things, which is why the catalogue,
- * not the status, decides.
+ * A refused request whose model may simply be gone. Any 404: OpenAI's,
+ * Anthropic's, Gemini's (measured 2026-11-04), xAI's, Ollama's and Groq's
+ * answer to an unknown model. A 400 (or DeepSeek's 422 for invalid parameters)
+ * only when it says so, because a 400 also means an over-long text, a bad
+ * parameter or a low balance, and on those the catalogue was asked and a paid
+ * default sent for nothing. Measured 2026-11-04: OpenRouter's "<id> is not a
+ * valid model ID" and OpenCode Go's "Model is unavailable". From the
+ * providers' docs or their users' reports: OpenAI's `model_not_found`,
+ * Anthropic's `not_found_error`, Groq's `model_decommissioned` ("has been
+ * decommissioned"), Mistral's `invalid_model` ("Invalid model: <name>") and
+ * DeepSeek's "Model Not Exist". The catalogue still decides whether the model
+ * is gone.
  */
+const MODEL_GONE_CODES = new Set(['model_not_found', 'not_found_error', 'model_decommissioned', 'invalid_model', 'unknown_model']);
+const MODEL_GONE_WORDS =
+  /is not a valid model id|model is unavailable|the model `[^`]*` does not exist|has been decommissioned|\binvalid model: |\bmodel not exist\b/i;
+
 function mayBeRetiredModel(error: unknown): boolean {
-  return error instanceof ProviderError && (error.status === 400 || error.status === 404);
+  if (!(error instanceof ProviderError)) return false;
+  if (error.status === 404) return true;
+  if (error.status !== 400 && error.status !== 422) return false;
+  return (!!error.code && MODEL_GONE_CODES.has(error.code)) || MODEL_GONE_WORDS.test(error.message);
 }
 
 /**
@@ -103,7 +118,7 @@ async function retryOnReplacement(
   request: CompletionRequest,
 ): Promise<ChainResult | undefined> {
   const preset = getPreset(connection.presetId);
-  if (!preset.defaultModel || connection.model.trim() === preset.defaultModel) {
+  if (!preset.defaultModel || connection.model.trim() === preset.defaultModel || !catalogueMayList(connection)) {
     return undefined;
   }
   const available = await listModels(connection, request.signal).catch((error: unknown) => {
@@ -221,7 +236,7 @@ export function validateConnection(
 
   const preset = getPreset(connection.presetId);
   if (preset.requiresApiKey && !connection.apiKey.trim()) {
-    return `${preset.label} requires an API key.`;
+    return `No API key set for ${preset.label}.`;
   }
 
   if (connection.authStyle === 'header' && !connection.authHeaderName?.trim()) {

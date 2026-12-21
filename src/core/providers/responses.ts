@@ -5,6 +5,7 @@ import {
   buildUrl,
   postJson,
   ProviderError,
+  CONTENT_FILTER_STOPPED,
   providerWords,
   type CompletionRequest,
   type CompletionResult,
@@ -75,7 +76,11 @@ function parseResponse(connection: Connection, payload: unknown): CompletionResu
     .join('');
 
   const details = record['incomplete_details'] as Record<string, unknown> | undefined;
-  const cut = record['status'] === 'incomplete' && details?.['reason'] === 'max_output_tokens';
+  // `incomplete` is a reply that stopped before its end, whatever the reason:
+  // the output limit, a content filter, or one not documented yet.
+  const incomplete = record['status'] === 'incomplete';
+  const filtered = incomplete && details?.['reason'] === 'content_filter';
+  const cut = incomplete && !filtered;
 
   if (!text.trim()) {
     const refusal = parts
@@ -84,6 +89,7 @@ function parseResponse(connection: Connection, payload: unknown): CompletionResu
     if (refusal) {
       throw new ProviderError(`The model declined this request: ${providerWords(refusal, connection)}`, connection.label);
     }
+    if (filtered) throw new ProviderError(CONTENT_FILTER_STOPPED, connection.label);
     if (cut) {
       throw new ProviderError(
         'The reply hit the output token limit before producing any text. Raise "Max output tokens".',
@@ -93,6 +99,7 @@ function parseResponse(connection: Connection, payload: unknown): CompletionResu
     throw new ProviderError('The model returned an empty reply.', connection.label);
   }
   // A cut reply is the first part of the text: applied, it would drop the rest.
+  if (filtered) throw new ProviderError(CONTENT_FILTER_STOPPED, connection.label);
   if (cut) {
     throw new ProviderError(
       'The reply hit the output token limit before it finished. Raise "Max output tokens".',

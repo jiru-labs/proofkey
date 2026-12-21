@@ -1,0 +1,79 @@
+// A stand-in for WebLLM for `tools/offscreen-check.ts`, which has no GPU: the
+// three functions the offscreen document loads, plus `interruptGenerate` and a
+// device that can be lost. Driven and read through `globalThis.__fake`.
+
+const fake = (globalThis.__fake = {
+  engines: 0,
+  /** userText of every generation that started, in order. */
+  generations: [],
+  interrupts: 0,
+  /** Chunks per reply and the pause before each: a reply takes chunks × chunkMs. */
+  chunks: 1,
+  chunkMs: 0,
+  /** Errors the next engine creations throw, one per creation. */
+  createErrors: [],
+  inCache: true,
+  /** Loses the device of every engine created so far, as WebLLM's `device.lost` handler does (`this.unload()`). */
+  lose: () => {},
+});
+
+function named(name, message) {
+  const error = new Error(message);
+  error.name = name;
+  return error;
+}
+
+export async function CreateMLCEngine(_model, config) {
+  const failure = fake.createErrors.shift();
+  if (failure) throw named(failure, `${failure} while loading`);
+  const id = ++fake.engines;
+  config?.initProgressCallback?.({ progress: 1, text: 'loaded' });
+  let loaded = true;
+  let interrupt = false;
+  const loseEarlier = fake.lose;
+  fake.lose = () => {
+    loseEarlier();
+    loaded = false;
+  };
+  return {
+    chat: {
+      completions: {
+        create: async (request) => {
+          if (!loaded) {
+            throw named('ModelNotLoadedError', 'Model not loaded before trying to complete ChatCompletionRequest.');
+          }
+          const userText = request.messages.at(-1).content;
+          fake.generations.push(userText);
+          interrupt = false; // as WebLLM's asyncGenerate does at its start
+          const chunks = fake.chunks;
+          return (async function* () {
+            for (let i = 0; i < chunks; i++) {
+              if (fake.chunkMs) await new Promise((resolve) => setTimeout(resolve, fake.chunkMs));
+              if (interrupt) {
+                yield { choices: [{ delta: { content: '' }, finish_reason: 'abort' }] };
+                return;
+              }
+              const last = i === chunks - 1;
+              yield { choices: [{ delta: { content: last ? `ok from engine ${id}` : '' }, finish_reason: last ? 'stop' : null }] };
+            }
+          })();
+        },
+      },
+    },
+    async interruptGenerate() {
+      fake.interrupts++;
+      interrupt = true;
+    },
+    async unload() {
+      loaded = false;
+    },
+  };
+}
+
+export async function hasModelInCache() {
+  return fake.inCache;
+}
+
+export async function deleteModelAllInfoInCache() {
+  fake.inCache = false;
+}
