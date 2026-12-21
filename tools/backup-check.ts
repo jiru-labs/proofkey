@@ -53,7 +53,7 @@ const defaults = {
   builtInOverrides: {},
   defaultActionId: 'fix',
   profile: { name: '' },
-  liveCheck: { enabledOrigins: [], blockedOrigins: [], debounceMs: 1000, minChars: 12, maxSentencesPerRequest: 8, dictionary: [], autoCorrect: false, capitaliseSentences: true },
+  liveCheck: { enabledOrigins: [], directOrigins: [], blockedOrigins: [], debounceMs: 1000, minChars: 12, maxSentencesPerRequest: 8, dictionary: [], autoCorrect: false, capitaliseSentences: true },
   shortcutOrigins: [],
   frameOrigins: {},
 } as unknown as Settings;
@@ -70,7 +70,7 @@ const settings = {
     connection('b', 'ollama', { extraBody: { reasoning_effort: 'none', api_key: 'body-secret' } }),
   ],
   activeConnectionId: 'a',
-  liveCheck: { ...defaults.liveCheck, enabledOrigins: ['https://mail.example'], dictionary: ['ProofKey'], connectionId: 'a' },
+  liveCheck: { ...defaults.liveCheck, enabledOrigins: ['https://mail.example'], directOrigins: ['https://mail.example'], dictionary: ['ProofKey'], connectionId: 'a' },
 } as Settings;
 
 const options = (includeSecrets: boolean): BackupOptions => ({
@@ -135,6 +135,8 @@ refuse('non-integer schemaVersion', JSON.stringify({ ...envelope, settings: { sc
 refuse('an unknown transport', JSON.stringify({ ...envelope, settings: { connections: [{ ...settings.connections[0], transport: 'bogus' }] } }));
 refuse('a non-string apiKey', JSON.stringify({ ...envelope, settings: { connections: [{ ...settings.connections[0], apiKey: 123 }] } }));
 refuse('a non-string shortcutOrigin entry', JSON.stringify({ ...envelope, settings: { shortcutOrigins: [42] } }));
+refuse('directOrigins that is not a list', JSON.stringify({ ...envelope, settings: { liveCheck: { directOrigins: 'https://a.test' } } }));
+refuse('a non-string directOrigins entry', JSON.stringify({ ...envelope, settings: { liveCheck: { directOrigins: [42] } } }));
 refuse('a bad frameOrigins value', JSON.stringify({ ...envelope, settings: { frameOrigins: { 'https://a.test': 'not-a-list' } } }));
 refuse('a customAction missing systemPrompt', JSON.stringify({ ...envelope, settings: { customActions: [{ id: 'c1', label: 'X', enabled: true }] } }));
 // Menu and shortcut ids are `<prefix><action id>`, `…|<language>` and `…::more`

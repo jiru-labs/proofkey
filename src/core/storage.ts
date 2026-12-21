@@ -52,6 +52,7 @@ export function defaultSettings(): Settings {
     profile: emptyProfile(),
     liveCheck: {
       enabledOrigins: [],
+      directOrigins: [],
       blockedOrigins: [],
       debounceMs: 1000,
       minChars: 12,
@@ -99,18 +100,37 @@ export function normalizeSettings(raw: Partial<Settings>, keys: Record<string, s
   const activeId = hasConnections && raw.activeConnectionId && connections.some((c) => c.id === raw.activeConnectionId)
     ? raw.activeConnectionId
     : connections[0]!.id;
+  const liveCheck = {
+    ...defaults.liveCheck,
+    ...(raw.liveCheck ?? {}),
+    capitaliseSentences: raw.liveCheck?.capitaliseSentences !== false,
+  };
+  liveCheck.directOrigins = Array.isArray(raw.liveCheck?.directOrigins)
+    ? [...raw.liveCheck.directOrigins]
+    : derivedDirectOrigins(liveCheck.enabledOrigins, raw.frameOrigins);
   return {
     ...defaults,
     ...raw,
     profile: { ...defaults.profile, ...(raw.profile ?? {}) },
-    liveCheck: {
-      ...defaults.liveCheck,
-      ...(raw.liveCheck ?? {}),
-      capitaliseSentences: raw.liveCheck?.capitaliseSentences !== false,
-    },
+    liveCheck,
     connections,
     activeConnectionId: activeId,
   };
+}
+
+/**
+ * `liveCheck.directOrigins` for settings written before it existed: every
+ * enabled site that no page lists among its frames. A frame origin the user
+ * had also switched on as a site of its own cannot be told apart from one that
+ * only follows its page, and reads as the latter; the next time they switch it
+ * on from its own tab, it is recorded.
+ */
+function derivedDirectOrigins(
+  enabledOrigins: readonly string[] | undefined,
+  frameOrigins: Partial<Settings>['frameOrigins'],
+): string[] {
+  const framed = new Set(Object.values(frameOrigins ?? {}).flatMap((list) => (Array.isArray(list) ? list : [])));
+  return (Array.isArray(enabledOrigins) ? enabledOrigins : []).filter((origin) => !framed.has(origin));
 }
 
 /**
@@ -265,7 +285,18 @@ export function mergeOnSave(
   const { liveCheck } = edited;
   edited.shortcutOrigins = merge(stored.shortcutOrigins, loaded.shortcutOrigins, edited.shortcutOrigins);
   if (!options.preserveFrameOrigins) edited.frameOrigins = stored.frameOrigins;
+  // A site typed into the list here is one the user switched on themselves; a
+  // site taken out of it is not any more. An imported file brings its own
+  // record, which a diff against the settings it replaces would misread.
+  let mineDirect = liveCheck.directOrigins ?? [];
+  if (!options.preserveFrameOrigins) {
+    const added = liveCheck.enabledOrigins.filter((origin) => !loaded.liveCheck.enabledOrigins.includes(origin));
+    const kept = mineDirect.filter((origin) => liveCheck.enabledOrigins.includes(origin));
+    mineDirect = [...new Set([...kept, ...added])];
+  }
   liveCheck.enabledOrigins = merge(stored.liveCheck.enabledOrigins, loaded.liveCheck.enabledOrigins, liveCheck.enabledOrigins);
+  liveCheck.directOrigins = merge(stored.liveCheck.directOrigins ?? [], loaded.liveCheck.directOrigins ?? [], mineDirect)
+    .filter((origin) => liveCheck.enabledOrigins.includes(origin));
   liveCheck.blockedOrigins = merge(stored.liveCheck.blockedOrigins, loaded.liveCheck.blockedOrigins, liveCheck.blockedOrigins);
   liveCheck.dictionary = merge(stored.liveCheck.dictionary, loaded.liveCheck.dictionary, liveCheck.dictionary);
   if (liveCheck.autoCorrect === loaded.liveCheck.autoCorrect) {

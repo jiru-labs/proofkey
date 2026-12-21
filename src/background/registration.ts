@@ -36,7 +36,8 @@ export async function writeContentScript<T extends { matchOriginAsFallback?: boo
  * with it.
  *
  * Switching off takes a frame origin with the page only when no other page
- * that is still on lists it. Before, a frame origin allowed from two pages
+ * that is still on lists it, and the user did not also switch it on as a site
+ * of its own (`directOrigins`). Before, a frame origin allowed from two pages
  * went off on both when one of them was switched off.
  */
 export function liveOriginsAfterSwitch(
@@ -44,6 +45,7 @@ export function liveOriginsAfterSwitch(
   frameOrigins: Readonly<Record<string, readonly string[]>>,
   origin: string,
   enabled: boolean,
+  directOrigins: readonly string[] = [],
 ): string[] {
   const next = new Set(enabledOrigins);
   const frames = frameOrigins[origin] ?? [];
@@ -56,7 +58,26 @@ export function liveOriginsAfterSwitch(
     const keptBy = Object.entries(frameOrigins).some(
       ([parent, list]) => parent !== origin && next.has(parent) && list.includes(frame),
     );
-    if (!keptBy) next.delete(frame);
+    if (!keptBy && !directOrigins.includes(frame)) next.delete(frame);
   }
   return [...next];
+}
+
+/**
+ * `liveCheck.directOrigins` after the same switch: the sites the user switched
+ * on for themselves, which a page going off must not take with it.
+ *
+ * Only a top-level page counts. The in-page switch can sit in a frame that is
+ * the whole application (iCloud Mail), where the user believes they are
+ * switching the page; that frame keeps following its page.
+ */
+export function directOriginsAfterSwitch(
+  directOrigins: readonly string[] | undefined,
+  origin: string,
+  enabled: boolean,
+  topLevel: boolean,
+): string[] {
+  const list = directOrigins ?? [];
+  if (!enabled) return list.filter((each) => each !== origin);
+  return topLevel && !list.includes(origin) ? [...list, origin] : [...list];
 }

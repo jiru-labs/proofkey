@@ -293,6 +293,77 @@ console.log('\nstorage & presets:');
   const parsedBad = parseBackup(JSON.stringify(badCapEnvelope), defaultSettings());
   check('backup refuses non-boolean capitaliseSentences', 'error' in parsedBad, 'error' in parsedBad ? parsedBad.error : 'accepted');
 
+  // The sites the user switched live checking on for themselves, kept apart
+  // from frame origins that only follow a page (`liveOriginsAfterSwitch`).
+  check('defaultSettings starts with no directly enabled sites', JSON.stringify(def.liveCheck.directOrigins) === '[]', JSON.stringify(def.liveCheck.directOrigins));
+  {
+    const P = 'https://www.icloud.test';
+    const F = 'https://mail.sandbox.test';
+    const D = 'https://mail.example';
+    const before = { liveCheck: { enabledOrigins: [P, F, D] } as typeof def.liveCheck, frameOrigins: { [P]: [F] } };
+    const derived = normalizeSettings(structuredClone(before), {});
+    check(
+      'settings stored before directOrigins treat every enabled site no page lists as a frame as direct',
+      JSON.stringify(derived.liveCheck.directOrigins) === JSON.stringify([P, D]),
+      JSON.stringify(derived.liveCheck.directOrigins),
+    );
+    check(
+      'and derive the same list on every load',
+      JSON.stringify(normalizeSettings(structuredClone(before), {}).liveCheck.directOrigins) === JSON.stringify(derived.liveCheck.directOrigins),
+    );
+    check('and leave enabledOrigins and frameOrigins as they were',
+      JSON.stringify(derived.liveCheck.enabledOrigins) === JSON.stringify([P, F, D]) && JSON.stringify(derived.frameOrigins) === JSON.stringify({ [P]: [F] }));
+    const kept = normalizeSettings({ liveCheck: { enabledOrigins: [P, F], directOrigins: [P, F] } as typeof def.liveCheck, frameOrigins: { [P]: [F] } }, {});
+    check('a stored directOrigins is kept as it is', JSON.stringify(kept.liveCheck.directOrigins) === JSON.stringify([P, F]), JSON.stringify(kept.liveCheck.directOrigins));
+
+    const withDirect = structuredClone(defaultSettings());
+    withDirect.liveCheck.enabledOrigins = [P, F];
+    withDirect.liveCheck.directOrigins = [F];
+    withDirect.frameOrigins = { [P]: [F] };
+    const backupDirect = exportBackup(withDirect, { includeSecrets: false, presetDefaults: () => undefined, extensionVersion: '0.1.33', now: new Date(Date.UTC(2026, 11, 21)) });
+    const parsedDirect = parseBackup(backupDirect.text, defaultSettings());
+    check(
+      'backup round-trips liveCheck.directOrigins',
+      'settings' in parsedDirect && JSON.stringify(parsedDirect.settings.liveCheck?.directOrigins) === JSON.stringify([F]),
+      'error' in parsedDirect ? parsedDirect.error : JSON.stringify(parsedDirect.settings.liveCheck),
+    );
+    const legacyDirect = JSON.parse(backupDirect.text) as { settings: { liveCheck: Record<string, unknown> } };
+    delete legacyDirect.settings.liveCheck['directOrigins'];
+    const parsedLegacyDirect = parseBackup(JSON.stringify(legacyDirect), defaultSettings());
+    check(
+      'a backup written before directOrigins imports, and derives it',
+      'settings' in parsedLegacyDirect &&
+        JSON.stringify(normalizeSettings(parsedLegacyDirect.settings, {}).liveCheck.directOrigins) === JSON.stringify([P]),
+      'error' in parsedLegacyDirect ? parsedLegacyDirect.error : JSON.stringify(normalizeSettings(parsedLegacyDirect.settings, {}).liveCheck),
+    );
+    for (const [name, value] of [['a non-list', 'https://a.test'], ['a list of non-text', [42]]] as const) {
+      const bad = JSON.parse(backupDirect.text) as { settings: { liveCheck: Record<string, unknown> } };
+      bad.settings.liveCheck['directOrigins'] = value;
+      const parsed = parseBackup(JSON.stringify(bad), defaultSettings());
+      check(`backup refuses ${name} directOrigins`, 'error' in parsed, 'error' in parsed ? parsed.error : 'accepted');
+    }
+
+    // The settings page: a site typed into the list is the user's own; a site
+    // removed from it is not direct any more; the worker's concurrent switch
+    // stays.
+    const pageBase = defaultSettings();
+    pageBase.liveCheck.enabledOrigins = [P, F];
+    pageBase.liveCheck.directOrigins = [P];
+    pageBase.frameOrigins = { [P]: [F] };
+    const pageLoaded = structuredClone(pageBase);
+    const pageStored = structuredClone(pageBase);
+    pageStored.liveCheck.enabledOrigins.push('https://worker.test');
+    pageStored.liveCheck.directOrigins!.push('https://worker.test');
+    const pageEdited = structuredClone(pageBase);
+    pageEdited.liveCheck.enabledOrigins = [F, D];
+    mergeOnSave(pageEdited, pageLoaded, pageStored);
+    check(
+      'mergeOnSave: a site added on the settings page becomes direct, a removed one stops, a worker switch stays',
+      JSON.stringify([...pageEdited.liveCheck.directOrigins!].sort()) === JSON.stringify([D, 'https://worker.test'].sort()),
+      JSON.stringify(pageEdited.liveCheck.directOrigins),
+    );
+  }
+
   // backup.ts keeps its own copy of the built-in ids (it loads without the rest of core).
   check(
     'backup knows every built-in action id',

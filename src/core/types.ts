@@ -163,6 +163,17 @@ export interface BuiltInOverride {
 export interface LiveCheckSettings {
   /** Origins where live checking runs, e.g. `https://mail.google.com`. */
   enabledOrigins: string[];
+  /**
+   * The ones of `enabledOrigins` the user switched on as sites of their own —
+   * from the toolbar, the switch on a top-level page, or the list on the
+   * settings page — rather than frame origins that only follow the page they
+   * were allowed from (`Settings.frameOrigins`). Switching that page off keeps
+   * a frame origin listed here.
+   *
+   * Settings and backups written before it existed lack it, and
+   * `normalizeSettings` derives it from the other two fields.
+   */
+  directOrigins?: string[];
   /** Never run here, even if the origin was enabled. */
   blockedOrigins: string[];
   /** Connection used for live checks. Falls back to the active connection. */

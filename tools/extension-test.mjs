@@ -2828,6 +2828,52 @@ async function run() {
     await popup.waitForTimeout(700);
     check('switching it off removes the site', !(await stored()).liveCheck.enabledOrigins.includes(origin), JSON.stringify((await stored()).liveCheck.enabledOrigins));
 
+    // A site the user switched on from its own tab is theirs: switching off a
+    // page that also lists it as one of its frames must not take it along.
+    {
+      const parent = `http://localhost:${ALT_PORT}`;
+      const parentPage = await context.newPage();
+      await parentPage.goto(`${parent}/frame-child`, { waitUntil: 'load' });
+      const parentTab = await page.evaluate(async (url) => (await chrome.tabs.query({ url }))[0]?.id ?? null, `${parent}/frame-child`);
+      const parentPopup = await context.newPage();
+      await parentPopup.goto(`chrome-extension://${extensionId}/popup/index.html?tabId=${parentTab}`);
+      await parentPopup.locator('#pk-live-toggle').waitFor({ timeout: 5000 });
+
+      await popup.locator('#pk-live-toggle').check();
+      await popup.waitForTimeout(1200);
+      await parentPopup.locator('#pk-live-toggle').check();
+      await parentPopup.waitForTimeout(1200);
+      const direct = (await stored()).liveCheck.directOrigins ?? [];
+      check('switching sites on from their own tabs records them as the user\'s', direct.includes(origin) && direct.includes(parent), JSON.stringify(direct));
+
+      // The site allowed as a frame of the parent page, as the Allow offer records it.
+      await page.evaluate(async ([parentOrigin, frameOrigin]) => {
+        const all = await chrome.storage.local.get('proofkey:settings');
+        const settings = all['proofkey:settings'];
+        settings.frameOrigins = { ...(settings.frameOrigins ?? {}), [parentOrigin]: [frameOrigin] };
+        await chrome.storage.local.set({ 'proofkey:settings': settings });
+      }, [parent, origin]);
+      await parentPopup.locator('#pk-live-toggle').uncheck();
+      await parentPopup.waitForTimeout(700);
+      const after = (await stored()).liveCheck;
+      check('switching off a page that lists it as a frame leaves it on',
+        !after.enabledOrigins.includes(parent) && after.enabledOrigins.includes(origin),
+        JSON.stringify(after.enabledOrigins));
+      check('and only the page leaves the user\'s list', JSON.stringify(after.directOrigins) === JSON.stringify([origin]), JSON.stringify(after.directOrigins));
+
+      await popup.locator('#pk-live-toggle').uncheck();
+      await popup.waitForTimeout(700);
+      check('switching the site itself off removes it', !(await stored()).liveCheck.enabledOrigins.includes(origin) && !(await stored()).liveCheck.directOrigins?.includes(origin));
+      await page.evaluate(async () => {
+        const all = await chrome.storage.local.get('proofkey:settings');
+        const settings = all['proofkey:settings'];
+        settings.frameOrigins = {};
+        await chrome.storage.local.set({ 'proofkey:settings': settings });
+      });
+      await parentPopup.close();
+      await parentPage.close();
+    }
+
     await popup.locator('#pk-autocorrect-toggle').check();
     await popup.waitForTimeout(500);
     check('the auto-correct toggle turns it on', (await stored()).liveCheck.autoCorrect === true, String((await stored()).liveCheck.autoCorrect));

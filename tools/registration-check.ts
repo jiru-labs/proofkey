@@ -12,7 +12,7 @@
  */
 
 import { coalesced } from '../src/background/coalesce.ts';
-import { liveOriginsAfterSwitch, writeContentScript } from '../src/background/registration.ts';
+import { directOriginsAfterSwitch, liveOriginsAfterSwitch, writeContentScript } from '../src/background/registration.ts';
 
 let failures = 0;
 function check(name: string, ok: boolean, detail?: string) {
@@ -163,6 +163,31 @@ console.log('\nswitching live checking off on a page:');
 
   const on = liveOriginsAfterSwitch([], frames, P, true);
   check('switching on brings the page frames with it', [P, F, G].every((origin) => on.includes(origin)), JSON.stringify(on));
+
+  // F is also a site the user switched on in its own right, as a top-level
+  // page: switching P off must not take it with P.
+  const offDirect = liveOriginsAfterSwitch([P, F, G], { [P]: [F, G] }, P, false, [P, F]);
+  check('a frame the user also switched on directly stays on', offDirect.includes(F), JSON.stringify(offDirect));
+  check('while a frame only that page listed still goes off', !offDirect.includes(G) && !offDirect.includes(P), JSON.stringify(offDirect));
+}
+
+console.log('\nsites the user switched on directly:');
+
+{
+  const P = 'https://www.icloud.test';
+  const F = 'https://mail.sandbox.test';
+  const on = directOriginsAfterSwitch([P], F, true, true);
+  check('switching a top-level page on records it', JSON.stringify(on) === JSON.stringify([P, F]), JSON.stringify(on));
+  const again = directOriginsAfterSwitch([P, F], F, true, true);
+  check('switching it on again records it once', JSON.stringify(again) === JSON.stringify([P, F]), JSON.stringify(again));
+  const fromFrame = directOriginsAfterSwitch([P], F, true, false);
+  check('switching on from inside a frame does not make the frame direct', JSON.stringify(fromFrame) === JSON.stringify([P]), JSON.stringify(fromFrame));
+  const keptFromFrame = directOriginsAfterSwitch([P, F], F, true, false);
+  check('nor takes a direct site off the list', JSON.stringify(keptFromFrame) === JSON.stringify([P, F]), JSON.stringify(keptFromFrame));
+  const off = directOriginsAfterSwitch([P, F], F, false, true);
+  check('switching a site off takes it off the list', JSON.stringify(off) === JSON.stringify([P]), JSON.stringify(off));
+  const fromNothing = directOriginsAfterSwitch(undefined, P, true, true);
+  check('settings with no list yet start one', JSON.stringify(fromNothing) === JSON.stringify([P]), JSON.stringify(fromNothing));
 }
 
 if (failures) {

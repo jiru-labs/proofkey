@@ -132,6 +132,7 @@ export const MIN_LIVE_CHECK_PAUSE_MS = 200;
 const STRING_ARRAY_FIELDS = new Set(['shortcutOrigins', 'fallbackConnectionIds']);
 const NESTED_STRING_ARRAY_FIELDS = new Set([
   'liveCheck.enabledOrigins',
+  'liveCheck.directOrigins',
   'liveCheck.blockedOrigins',
   'liveCheck.dictionary',
   'profile.neverFlag',

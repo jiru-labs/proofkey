@@ -69,7 +69,7 @@ import { keepLoadedBody } from '../core/presets';
 import { settleDelayMs } from '../core/localServers';
 import { coalesced } from './coalesce';
 import { deliverInvoke, ensureInjected } from './injection';
-import { liveOriginsAfterSwitch, writeContentScript } from './registration';
+import { directOriginsAfterSwitch, liveOriginsAfterSwitch, writeContentScript } from './registration';
 import { afterMigration } from './lifecycle';
 import {
   actionMenuItems,
@@ -991,12 +991,20 @@ async function setLive(
     // A frame origin allowed from this page follows the page. Live checking
     // spends the key, and a frame left running after the page was switched off
     // would be doing exactly what the user just asked it not to -- unless
-    // another page that is still on uses it too.
+    // another page that is still on uses it too, or the user switched it on as
+    // a site of its own.
     settings.liveCheck.enabledOrigins = liveOriginsAfterSwitch(
       settings.liveCheck.enabledOrigins,
       settings.frameOrigins,
       origin,
       enabled,
+      settings.liveCheck.directOrigins,
+    );
+    settings.liveCheck.directOrigins = directOriginsAfterSwitch(
+      settings.liveCheck.directOrigins,
+      origin,
+      enabled,
+      sender.frameId === 0,
     );
   });
   return { ok: true, value: enabled };
@@ -1541,7 +1549,10 @@ async function setTabLive(tabId: number, enabled: boolean): Promise<Result<TabLi
       settings.frameOrigins,
       origin,
       enabled,
+      settings.liveCheck.directOrigins,
     );
+    // The tab's own origin: the popup switches the top-level page.
+    settings.liveCheck.directOrigins = directOriginsAfterSwitch(settings.liveCheck.directOrigins, origin, enabled, true);
     // Switching it on from the toolbar is a clearer request than an old "never here".
     if (enabled) settings.liveCheck.blockedOrigins = settings.liveCheck.blockedOrigins.filter((o) => o !== origin);
   });

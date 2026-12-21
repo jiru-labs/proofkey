@@ -255,7 +255,11 @@ before anything is awaited.
 Once granted, the frame origin follows the page: the toolbar toggle on
 `www.icloud.com` switches `www-mail.icloud-sandbox.com` with it, so a frame the
 user switched off does not keep spending the key. That is `frameOrigins` in the
-settings, page origin to frame origins.
+settings, page origin to frame origins. Switching the page off leaves the frame
+origin on only when another page still on lists it, or when the user also
+switched it on as a site of its own, from its own tab or the settings page
+(`liveCheck.directOrigins`; `tools/registration-check.ts` and the popup section
+of `test:ext`).
 
 **Same-origin `about:srcdoc` / `about:blank` iframes (on `main`, not yet in a
 release, 2026-12-10).** Classic iframe editors such as TinyMCE render their
