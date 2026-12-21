@@ -75,6 +75,15 @@ export type Result<T> = { ok: true; value: T } | { ok: false; error: string };
 export interface CheckResult {
   /** One corrected sentence per input, in the same order. */
   corrections: string[];
+  /**
+   * Indices of sentences no model read: their request in the per-sentence
+   * fallback failed, or its reply could not be read. Their slot in
+   * `corrections` keeps the original text, so a content script from before
+   * this field, which ignores it, still gets a whole array. That script caches
+   * them as clean, as the worker that went with it handed them over, for the
+   * short while an updated worker answers a page that has not reloaded.
+   */
+  unchecked?: number[];
   /** Said once, when the provider no longer served the stored model and ProofKey moved the connection. */
   notice?: string;
 }

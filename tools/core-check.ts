@@ -34,7 +34,7 @@ import {
   withSettingsLock,
   type SettingsLock,
 } from '../src/core/storage.ts';
-import { mapWithConcurrency } from '../src/core/concurrency.ts';
+import { collectSentenceChecks, mapWithConcurrency } from '../src/core/concurrency.ts';
 import type { Connection, PresetId } from '../src/core/types.ts';
 
 let failures = 0;
@@ -684,22 +684,56 @@ console.log('\nthe per-sentence fallback:');
 {
   const upper = async (sentence: string) => sentence.toUpperCase();
   const all = await mapWithConcurrency(['a', 'b', 'c', 'd'], 3, upper);
-  check('answers come back in the order asked', all.join() === 'A,B,C,D', all.join());
+  const values = Array.isArray(all) ? all.map((outcome) => (outcome as { ok?: boolean; value?: string }).ok && (outcome as { value?: string }).value) : [];
+  check('answers come back in the order asked, one outcome each', values.join() === 'A,B,C,D', JSON.stringify(all));
 
   // A sentence whose request failed was handed back as its own text, which the
   // page then cached as checked and clean: a tick over text no model had read.
+  // Failing the whole batch for it threw away the sentences that were checked.
   const started: string[] = [];
-  const outcome = await mapWithConcurrency(['a', 'b', 'c'], 1, async (sentence) => {
+  const outcomes = await mapWithConcurrency(['a', 'b', 'c'], 1, async (sentence) => {
     started.push(sentence);
     if (sentence === 'b') throw new Error('429 Too Many Requests');
     return sentence.toUpperCase();
-  }).then(
-    (value) => ({ value, error: undefined }),
-    (error: unknown) => ({ value: undefined, error }),
-  );
-  check('one failed sentence fails the batch, not passes as clean', outcome.value === undefined, JSON.stringify(outcome.value));
-  check('with that request\'s error', outcome.error instanceof Error && outcome.error.message === '429 Too Many Requests', String(outcome.error));
-  check('and no request starts after the failure', started.join() === 'a,b', started.join());
+  }).catch((error: unknown) => error);
+  const failedOutcome = Array.isArray(outcomes) ? outcomes[1] : undefined;
+  check('one failed sentence is that sentence\'s outcome, not the batch\'s', Array.isArray(outcomes) && failedOutcome?.ok === false, String(outcomes));
+  check('with that request\'s error',
+    failedOutcome?.ok === false && failedOutcome.error instanceof Error && failedOutcome.error.message === '429 Too Many Requests', JSON.stringify(failedOutcome));
+  check('and the sentences after it are still checked', started.join() === 'a,b,c', started.join());
+
+  const settle = (sentences: string[], outcomes: unknown) => {
+    try {
+      return { value: collectSentenceChecks(sentences, outcomes as Parameters<typeof collectSentenceChecks>[1]), error: undefined };
+    } catch (error) {
+      return { value: undefined, error };
+    }
+  };
+  const rateLimited = new Error('429 Too Many Requests');
+  const partial = settle(['a', 'b', 'c'], [
+    { ok: true, value: 'A' },
+    { ok: false, error: rateLimited },
+    { ok: true, value: 'C' },
+  ]);
+  check('the checked sentences keep their corrections', partial.value?.corrections.join() === 'A,b,C', JSON.stringify(partial));
+  check('the failed one is listed as unchecked', JSON.stringify(partial.value?.unchecked) === '[1]', JSON.stringify(partial.value?.unchecked));
+  check('with its error, for the popup', partial.value?.error === rateLimited, String(partial.value?.error));
+
+  // A single reply that cannot be read checked nothing either.
+  const unreadable = settle(['a', 'b'], [{ ok: true, value: undefined }, { ok: true, value: 'B' }]);
+  check('an unreadable reply leaves its sentence unchecked, not clean',
+    JSON.stringify(unreadable.value?.unchecked) === '[0]' && unreadable.value?.corrections.join() === 'a,B', JSON.stringify(unreadable));
+  check('and carries an error to show', unreadable.value?.error instanceof Error, String(unreadable.value?.error));
+
+  const clean = settle(['a', 'b'], [{ ok: true, value: 'A' }, { ok: true, value: 'B' }]);
+  check('nothing unchecked when every sentence was checked',
+    clean.value?.unchecked.length === 0 && clean.value?.error === undefined, JSON.stringify(clean));
+
+  const first = new Error('401 Unauthorized');
+  const none = settle(['a', 'b'], [{ ok: false, error: first }, { ok: false, error: rateLimited }]);
+  check('when no sentence was checked the batch fails, with the first error', none.value === undefined && none.error === first, String(none.error));
+  const unread = settle(['a', 'b'], [{ ok: true, value: undefined }, { ok: true, value: undefined }]);
+  check('and when no reply could be read it fails too', unread.value === undefined && unread.error instanceof Error, JSON.stringify(unread));
 
   const aborted = await mapWithConcurrency(['a', 'b'], 2, async () => {
     throw new DOMException('Request cancelled.', 'AbortError');

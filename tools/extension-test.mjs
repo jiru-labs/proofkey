@@ -37,10 +37,26 @@ const check = (name, ok, detail = '') => {
   console.log(`  ${ok ? 'PASS' : 'FAIL'}  ${name}${detail ? ` — ${detail}` : ''}`);
 };
 
+/**
+ * Sentences for the live check's per-sentence fallback, with the stub's
+ * correction of each. A batch of them is answered unnumbered, which breaks the
+ * contract and sends each sentence again on its own; alone each is answered in
+ * the contract, except that PARTIAL_REFUSED is refused with a 429 while
+ * `partial.refuse` (set by the test) counts down.
+ */
+const PARTIAL = {
+  'Their is alot of rain today.': 'There is a lot of rain today.',
+  'He go to school every morning.': 'He goes to school every morning.',
+  'She dont like cold coffee.': "She doesn't like cold coffee.",
+  'The sky is blue today.': 'The sky is blue today.',
+};
+const PARTIAL_REFUSED = 'He go to school every morning.';
+
 /** Records every request so the test can assert on it. */
 function startStubProvider() {
   const seen = [];
   const mixAsked = new Set();
+  const partial = { refuse: 0 };
   const handle = (request, response) => {
     let body = '';
     request.on('data', (chunk) => (body += chunk));
@@ -89,6 +105,28 @@ function startStubProvider() {
       if (askedModel === 'retired-model' || askedModel === 'listed-model') {
         response.writeHead(askedModel === 'retired-model' ? 404 : 400, { 'content-type': 'application/json' });
         response.end(JSON.stringify({ error: { message: `The model \`${askedModel}\` does not exist or you do not have access to it.` } }));
+        return;
+      }
+
+      const partialLines = body && request.method === 'POST' && request.url.includes('/chat/completions')
+        ? String(JSON.parse(body).messages?.at(-1)?.content ?? '').split('\n').map((line) => /^\d+\. (.*)$/.exec(line)?.[1])
+        : [];
+      if (partialLines.length > 0 && partialLines.every((sentence) => sentence !== undefined && sentence in PARTIAL)) {
+        if (partialLines.length === 1 && partialLines[0] === PARTIAL_REFUSED && partial.refuse > 0) {
+          partial.refuse--;
+          response.writeHead(429, { 'content-type': 'application/json' });
+          response.end(JSON.stringify({ error: { message: 'Rate limit reached for requests.' } }));
+          return;
+        }
+        const content = partialLines.length > 1
+          ? 'Here are the corrected sentences, all of them fine now.'
+          : `1. ${PARTIAL[partialLines[0]]}`;
+        response.writeHead(200, { 'content-type': 'application/json' });
+        response.end(JSON.stringify({
+          model: 'stub-openai',
+          choices: [{ message: { content }, finish_reason: 'stop' }],
+          usage: { prompt_tokens: 10, completion_tokens: 5 },
+        }));
         return;
       }
 
@@ -217,7 +255,7 @@ function startStubProvider() {
   const alt = createServer(handle);
   return new Promise((resolve) =>
     server.listen(PORT, '127.0.0.1', () =>
-      alt.listen(ALT_PORT, '127.0.0.1', () => resolve({ server, alt, seen })),
+      alt.listen(ALT_PORT, '127.0.0.1', () => resolve({ server, alt, seen, partial })),
     ),
   );
 }
@@ -341,7 +379,7 @@ function geminiSettings() {
 }
 
 async function run() {
-  const { server, alt, seen } = await startStubProvider();
+  const { server, alt, seen, partial } = await startStubProvider();
   await buildTestExtension();
   await rm(PROFILE, { recursive: true, force: true });
 
@@ -2598,6 +2636,37 @@ async function run() {
     const todayText = await popup.locator('#pk-usage-today').textContent();
     check('the popup shows the count', /1 request · 15 tokens/.test(todayText ?? ''), JSON.stringify(todayText));
 
+    // A usage write while the popup is open (a check finishing in another tab)
+    // rebuilt all of #app: the provider list lost focus and closed under the
+    // user, and the whole popup was read out again.
+    await popup.evaluate(() => {
+      const select = document.getElementById('pk-provider');
+      select.focus();
+      window.__pkSelect = select;
+      window.__pkToday = document.getElementById('pk-usage-today');
+    });
+    const bumped = await usage();
+    bumped.today[first.id].requests += 1;
+    await page.evaluate(async (state) => chrome.storage.local.set({ 'proofkey:usage': state }), bumped);
+    await popup.waitForTimeout(500);
+    const inPlace = await popup.evaluate(() => ({
+      focused: document.activeElement?.id ?? null,
+      select: window.__pkSelect.isConnected,
+      today: window.__pkToday.isConnected,
+      text: window.__pkToday.textContent,
+      appLive: document.getElementById('app')?.getAttribute('aria-live') ?? null,
+      linesLive: document.querySelector('.usage__lines')?.getAttribute('aria-live') ?? null,
+    }));
+    check('a usage write leaves the focused provider list focused', inPlace.focused === 'pk-provider', JSON.stringify(inPlace));
+    check('and the list and the count in the page, not redrawn', inPlace.select && inPlace.today, JSON.stringify(inPlace));
+    check('with the new count shown', /2 requests · 15 tokens/.test(inPlace.text ?? ''), JSON.stringify(inPlace.text));
+    check('only the usage lines are a live region, not the whole popup',
+      inPlace.appLive === null && inPlace.linesLive === 'polite', JSON.stringify(inPlace));
+    await page.evaluate(async (state) => chrome.storage.local.set({ 'proofkey:usage': state }), bumped);
+    await popup.waitForTimeout(500);
+    check('the same value written again keeps the same node',
+      await popup.evaluate(() => document.getElementById('pk-usage-today') === window.__pkToday));
+
     await popup.locator('#pk-usage-reset').click();
     await popup.waitForTimeout(700);
     const afterReset = await usage();
@@ -2617,8 +2686,26 @@ async function run() {
     const banner = popup.locator('#pk-live-error');
     check('and shown in the popup', (await banner.isVisible()) && /^Closed: /.test((await banner.textContent()) ?? ''), JSON.stringify(await banner.textContent().catch(() => null)));
 
+    // The failure was about the connection live checking just left: switching
+    // drops it at once, before any check has passed on the new one.
     await popup.selectOption('#pk-provider', first.id);
     await popup.waitForTimeout(500);
+    check('switching provider clears the recorded failure, before any check', (await usage())?.lastLiveError === null, JSON.stringify((await usage())?.lastLiveError));
+    check('and the banner with it', (await banner.count()) === 0);
+
+    const seedError = (connectionId) => page.evaluate(async (id) => {
+      const state = (await chrome.storage.local.get('proofkey:usage'))['proofkey:usage'];
+      state.lastLiveError = { providerLabel: 'Closed', message: 'connection refused', at: Date.now(), ...(id ? { connectionId: id } : {}) };
+      await chrome.storage.local.set({ 'proofkey:usage': state });
+    }, connectionId);
+    await seedError('gone');
+    await popup.waitForTimeout(500);
+    check('a stored failure of a connection live checking no longer uses shows no banner', (await banner.count()) === 0);
+    await seedError(undefined);
+    await popup.waitForTimeout(500);
+    check('one stored by an earlier version, with no connection, is still shown',
+      (await banner.isVisible()) && /^Closed: connection refused/.test((await banner.textContent()) ?? ''), JSON.stringify(await banner.textContent().catch(() => null)));
+
     const passed = await page.evaluate(() => chrome.runtime.sendMessage({ type: 'proofkey:check', sentences: ['Their is alot to do.'] }));
     check('a check through the working connection succeeds', passed?.ok === true, JSON.stringify(passed));
     await popup.waitForTimeout(700);
@@ -2628,6 +2715,110 @@ async function run() {
 
     await popup.close();
     await sitePage.close();
+    await page.evaluate(async (settings) => {
+      await chrome.storage.local.set({ 'proofkey:settings': settings });
+      await chrome.storage.local.remove('proofkey:usage');
+    }, settingsFor('chat_completions'));
+  }
+
+  // The live check's per-sentence fallback when one sentence's own request
+  // fails. Handed back as its own text, that sentence was cached as checked and
+  // clean; failing the whole batch for it threw away the sentences that had
+  // been checked. It now comes back listed as unchecked and stays pending.
+  console.log('\nper-sentence fallback with one request refused:');
+  {
+    const usage = () => page.evaluate(async () => (await chrome.storage.local.get('proofkey:usage'))['proofkey:usage']);
+    const completions = (from) => seen.slice(from).filter((entry) => entry.path?.includes('/chat/completions'));
+    const sentences = Object.keys(PARTIAL).slice(0, 3);
+    const refusedIndex = sentences.indexOf(PARTIAL_REFUSED);
+
+    let from = seen.length;
+    partial.refuse = 1;
+    const reply = await page.evaluate((list) => chrome.runtime.sendMessage({ type: 'proofkey:check', sentences: list }), sentences);
+    check('the control: the batch went to one request per sentence, and one was refused',
+      partial.refuse === 0 && completions(from).length === 1 + sentences.length, `${completions(from).length} requests, refuse=${partial.refuse}`);
+    check('the check still answers', reply?.ok === true, JSON.stringify(reply));
+    check('with the refused sentence listed as unchecked', JSON.stringify(reply?.value?.unchecked) === `[${refusedIndex}]`, JSON.stringify(reply?.value));
+    check('and the others corrected',
+      sentences.every((sentence, index) => index === refusedIndex || reply?.value?.corrections?.[index] === PARTIAL[sentence]),
+      JSON.stringify(reply?.value?.corrections));
+    await page.waitForTimeout(500);
+    const recorded = (await usage())?.lastLiveError;
+    check('the refused request is recorded for the popup', /429|[Rr]ate limit/.test(recorded?.message ?? ''), JSON.stringify(recorded));
+
+    // The same in a page: the others underlined, the refused one neither
+    // underlined nor ticked, and not asked again until the user types.
+    const origin = `http://localhost:${PORT}`;
+    const base = settingsFor('chat_completions');
+    await page.evaluate(async (settings) => chrome.storage.local.set({ 'proofkey:settings': settings }),
+      { ...base, liveCheck: { ...base.liveCheck, enabledOrigins: [origin], debounceMs: 300 } });
+    await page.waitForTimeout(1200);
+    const livePage = await context.newPage();
+    await livePage.goto(`${origin}/frame-child`);
+    await livePage.bringToFront();
+    await livePage.waitForFunction(() => !!document.getElementById('proofkey-root'), null, { timeout: 5000 }).catch(() => {});
+    const drawn = () => livePage.evaluate(() => {
+      const shadow = document.getElementById('proofkey-root')?.shadowRoot;
+      const badge = shadow?.querySelector('.pk-badge');
+      return {
+        marks: [...(shadow?.querySelectorAll('.pk-u') ?? [])].map((mark) => mark.textContent),
+        badge: badge && !badge.hidden ? badge.className : null,
+        badgeText: badge?.textContent ?? null,
+      };
+    });
+    const settled = () => livePage.waitForFunction(() => {
+      const badge = document.getElementById('proofkey-root')?.shadowRoot?.querySelector('.pk-badge');
+      return !!badge && !badge.hidden && !badge.className.includes('pk-badge--checking');
+    }, null, { timeout: 8000 }).catch(() => {});
+
+    // Beside a sentence that is fine, the refused one leaves the field
+    // waiting, not ticked clean. The caret stays in the checked sentence, so
+    // the settle pass has nothing to send.
+    partial.refuse = 1;
+    await livePage.locator('textarea').fill(`${PARTIAL_REFUSED} The sky is blue today.`);
+    await livePage.waitForTimeout(400);
+    await settled();
+    const waiting = await drawn();
+    check('a refused sentence beside a clean one leaves the field waiting, not ticked',
+      partial.refuse === 0 && !!waiting.badge?.includes('pk-badge--waiting') && waiting.badgeText !== '✓' && waiting.marks.length === 0,
+      JSON.stringify({ ...waiting, refuse: partial.refuse }));
+    // A fresh page, so the sentence refused here is not cached by the case below.
+    await livePage.reload();
+    await livePage.bringToFront();
+    await livePage.waitForFunction(() => !!document.getElementById('proofkey-root'), null, { timeout: 5000 }).catch(() => {});
+
+    from = seen.length;
+    partial.refuse = 1;
+    await livePage.locator('textarea').fill(sentences.join(' '));
+    await livePage.waitForTimeout(400);
+    await settled();
+    const first = await drawn();
+    check('the control: the page asked the batch and then each sentence', completions(from).length === 1 + sentences.length && partial.refuse === 0,
+      `${completions(from).length} requests, refuse=${partial.refuse}`);
+    check('the checked sentences are underlined', first.marks.includes('Their') && first.marks.includes('dont'), JSON.stringify(first));
+    check('the refused one is not', !first.marks.includes('go'), JSON.stringify(first));
+    check('and the field is not called clean', first.badge?.includes('pk-badge--issues') && first.badgeText !== '✓', JSON.stringify(first));
+
+    const asked = completions(from).length;
+    await livePage.waitForTimeout(3000);
+    check('no request goes out again without typing', completions(from).length === asked, `${completions(from).length - asked} more`);
+
+    from = seen.length;
+    await livePage.locator('textarea').press('Control+End');
+    await livePage.keyboard.type(' ');
+    await livePage.waitForTimeout(400);
+    await settled();
+    await livePage.waitForTimeout(300);
+    const again = completions(from);
+    const after = await drawn();
+    check('typing asks for the refused sentence again',
+      again.some((entry) => JSON.stringify(entry.body).includes(PARTIAL_REFUSED)), `${again.length} request(s)`);
+    check('and only for it, the checked ones stay cached',
+      again.length > 0 && again.every((entry) => sentences.every((sentence) => sentence === PARTIAL_REFUSED || !JSON.stringify(entry.body).includes(sentence))),
+      JSON.stringify(again.map((entry) => entry.body?.messages?.at(-1)?.content)));
+    check('which is underlined once it is checked', after.marks.includes('go'), JSON.stringify(after));
+
+    await livePage.close();
     await page.evaluate(async (settings) => {
       await chrome.storage.local.set({ 'proofkey:settings': settings });
       await chrome.storage.local.remove('proofkey:usage');

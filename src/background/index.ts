@@ -47,7 +47,7 @@ import {
 } from '../core/prompts';
 import { originPattern, runCompletion, validateConnection, type ChainResult } from '../core/providers';
 import { baseLanguage, borrowedWords, foreignWordsInEnglish, isBorrowedBase, KEEPS_BORROWED_WORDS, loadLexicon, lostMixture, mixedClauses, splitMixedClauses, type Lexicon } from '../core/borrowed';
-import { mapWithConcurrency } from '../core/concurrency';
+import { collectSentenceChecks, mapWithConcurrency } from '../core/concurrency';
 import { appliedMayAsk, emptyReviewState, recordApplied, reviewUrl, type ReviewState } from '../core/review';
 import {
   clearLiveError,
@@ -842,7 +842,7 @@ async function check(sentences: string[], signal?: AbortSignal): Promise<Result<
     // queue and 60s timeout) and with bounded concurrency for remote endpoints.
     const transport = result.connection.transport;
     const concurrency = transport === 'in_browser' || transport === 'chrome_builtin' ? 1 : 3;
-    const individually = await mapWithConcurrency(sentences, concurrency, async (sentence) => {
+    const outcomes = await mapWithConcurrency(sentences, concurrency, async (sentence) => {
       if (signal?.aborted) throw signal.reason ?? new DOMException('Request cancelled.', 'AbortError');
       const single = await runCompletion(chain, {
         systemPrompt: composeCheckPrompt(settings.profile, 1),
@@ -851,11 +851,20 @@ async function check(sentences: string[], signal?: AbortSignal): Promise<Result<
         signal,
       });
       void noteUsage(single.connection.id, single);
+      // A reply that cannot be read checked nothing: handing the sentence back
+      // as its own correction would show it clean.
       const reply = parseCheckReply(single.text, 1)?.[0];
-      return reply === undefined ? sentence : dropAddedFullStops([sentence], [reply])[0]!;
+      return reply === undefined ? undefined : dropAddedFullStops([sentence], [reply])[0]!;
     });
-    void noteLiveSuccess();
-    return { ok: true, value: { corrections: individually, notice } };
+    // Throws when no sentence was checked, which the catch below reports.
+    const { corrections, unchecked, error } = collectSentenceChecks(sentences, outcomes);
+    if (unchecked.length === 0) {
+      void noteLiveSuccess();
+      return { ok: true, value: { corrections, notice } };
+    }
+    const message = error instanceof Error ? error.message : String(error);
+    void noteLiveError(chain[0]?.label ?? 'Provider', message, liveId);
+    return { ok: true, value: { corrections, unchecked, notice } };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     // A check superseded by newer typing, or a closed tab, is not a failure worth showing.

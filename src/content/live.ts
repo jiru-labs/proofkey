@@ -562,7 +562,21 @@ export function createLive(shadow: ShadowRoot, initialState: ContentState): Live
 
       if (result.value.notice) toast(shadow, { kind: 'info', text: result.value.notice });
 
+      // Sentences no model read stay out of the cache, so they are neither
+      // underlined nor counted clean and go out again with the next check. A
+      // batch that cached nothing counts as failed and schedules nothing (see
+      // `failed`), so every follow-up this check schedules comes after one
+      // that checked something new, and a sentence that keeps failing waits
+      // for typing instead of going out again on every debounce.
+      const unchecked = new Set(Array.isArray(result.value.unchecked) ? result.value.unchecked : []);
+      if (batch.every((_, index) => unchecked.has(index))) {
+        failed = true;
+        setBadge('error', 'The provider did not check this text');
+        return;
+      }
+
       batch.forEach((sentence, index) => {
+        if (unchecked.has(index)) return;
         const corrected = result.value.corrections[index];
         const original = sentence.text.trim();
         const fixed = capitaliseOn ? capitaliseStart(corrected ?? original) : corrected;
