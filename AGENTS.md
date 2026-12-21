@@ -62,7 +62,8 @@ xvfb-run -a npm run verify   # typecheck, Node checks, build, egress check, rend
   into a test fixture or a log.
 - **An update must not leave an installed user worse off.** Anything that changes
   what is stored also gets `npm run test:upgrade` (the last release updated in
-  place to `dist`).
+  place to `dist`). CI also runs it `-- v0.1.26` and `-- --self`, which `verify`
+  does not: after changing stored settings or `tools/upgrade-test.mjs`, run all three.
 - **Every claim is measured.** README, MODELS.md and COMPATIBILITY.md say how each
   capability is known; `Untested` is a legitimate answer. Never document something
   as working without the measurement behind it, and scope a number to the model
