@@ -8,7 +8,7 @@
  * marker left the tab without toolbar, menu or shortcut until a reload.
  */
 
-import { ensureInjected, type InjectionDeps } from '../src/background/injection.ts';
+import { deliverInvoke, ensureInjected, type InjectionDeps, type InvokeDeps } from '../src/background/injection.ts';
 
 let failures = 0;
 function check(name: string, ok: boolean, detail = ''): void {
@@ -48,6 +48,59 @@ console.log('content script injection');
   const { deps, calls } = rig({ alive: false, bareFinds: false });
   const result = await ensureInjected(deps);
   check('an orphaned marker with no listener is injected anyway', result === 'injected' && calls.join() === 'bare,target', `${result} ${calls.join()}`);
+}
+
+function invokeRig(reachable: number[]) {
+  const calls: string[] = [];
+  const deps: InvokeDeps = {
+    ensure: async (frameId) => {
+      calls.push(`ensure ${frameId}`);
+      return frameId !== undefined && reachable.includes(frameId);
+    },
+    send: async (frameId, broadcast) => {
+      calls.push(`send ${frameId ?? 'all'}${broadcast ? ' broadcast' : ''}`);
+    },
+    flash: async () => {
+      calls.push('flash');
+    },
+  };
+  return { deps, calls };
+}
+
+console.log('\ndelivering an action');
+{
+  // The keyboard command: the top frame is the one made sure of, and every frame
+  // is told it was a broadcast, so a frame without focus does not act on a stale
+  // selection while the top frame still hears it when focus is in a child frame.
+  const { deps, calls } = invokeRig([0]);
+  const result = await deliverInvoke(deps);
+  check('the command makes sure of the top frame and broadcasts', result === 'sent' && calls.join() === 'ensure 0,send all broadcast', `${result} ${calls.join()}`);
+}
+{
+  const { deps, calls } = invokeRig([3]);
+  const result = await deliverInvoke(deps);
+  check('the command with no script in the top frame flashes, never a subframe alone', result === 'failed' && calls.join() === 'ensure 0,flash', `${result} ${calls.join()}`);
+}
+{
+  const { deps, calls } = invokeRig([0, 3]);
+  const result = await deliverInvoke(deps, 3);
+  check('a menu click goes to the frame it was made in', result === 'sent' && calls.join() === 'ensure 3,send 3', `${result} ${calls.join()}`);
+}
+{
+  // A cross-origin frame ProofKey was never allowed on: the top frame can offer "Allow <host>".
+  const { deps, calls } = invokeRig([0]);
+  const result = await deliverInvoke(deps, 3);
+  check('a menu click in a frame that cannot be reached goes to the top frame', result === 'top-frame' && calls.join() === 'ensure 3,ensure 0,send 0', `${result} ${calls.join()}`);
+}
+{
+  const { deps, calls } = invokeRig([]);
+  const result = await deliverInvoke(deps, 3);
+  check('and when neither can be reached the badge says so', result === 'failed' && calls.join() === 'ensure 3,ensure 0,flash', `${result} ${calls.join()}`);
+}
+{
+  const { deps, calls } = invokeRig([]);
+  const result = await deliverInvoke(deps, 0);
+  check('a menu click in the top frame is not tried twice', result === 'failed' && calls.join() === 'ensure 0,flash', `${result} ${calls.join()}`);
 }
 
 console.log(failures === 0 ? '\nAll injection checks passed.' : `\n${failures} injection check(s) failed.`);

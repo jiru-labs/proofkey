@@ -21,3 +21,49 @@ export async function ensureInjected(deps: InjectionDeps): Promise<'present' | '
   await deps.injectTarget();
   return 'injected';
 }
+
+/** Dependencies of {@link deliverInvoke}; the worker wires them to chrome.*. */
+export interface InvokeDeps {
+  /** Gets a live content script into that frame; false when it cannot. */
+  ensure(frameId: number): Promise<boolean>;
+  /** Sends the invoke to one frame, or to every frame of the tab when `frameId` is undefined. */
+  send(frameId: number | undefined, broadcast: boolean): Promise<void>;
+  /** The badge, the only feedback left when no frame has the script. */
+  flash(): Promise<void>;
+}
+
+/**
+ * Hands an action to the page: from a menu click, to the frame it was made in
+ * (`frameId`); from the keyboard command, which knows no frame, to all of them.
+ *
+ * The command makes sure of the top frame, not of whichever frame answers a
+ * ping first, and its invoke is marked as a broadcast so that only a frame
+ * whose document has focus acts on it. A stale selection left in an iframe
+ * editor survives focus moving to a field in the top frame, and answering an
+ * unmarked broadcast cost two paid runs and rewrote the iframe unasked.
+ *
+ * A menu click in a frame the script cannot reach (a cross-origin frame
+ * ProofKey was never allowed on) goes to the top frame instead, whose script
+ * sees focus on that frame and offers "Allow <host>". Before, it only flashed
+ * the badge.
+ */
+export async function deliverInvoke(deps: InvokeDeps, frameId?: number): Promise<'sent' | 'top-frame' | 'failed'> {
+  if (frameId === undefined) {
+    if (!(await deps.ensure(0))) {
+      await deps.flash();
+      return 'failed';
+    }
+    await deps.send(undefined, true);
+    return 'sent';
+  }
+  if (await deps.ensure(frameId)) {
+    await deps.send(frameId, false);
+    return 'sent';
+  }
+  if (frameId !== 0 && (await deps.ensure(0))) {
+    await deps.send(0, false);
+    return 'top-frame';
+  }
+  await deps.flash();
+  return 'failed';
+}

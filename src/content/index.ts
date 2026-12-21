@@ -59,7 +59,7 @@ chrome.runtime.onMessage.addListener((message: WorkerRequest, _sender, sendRespo
       return false;
 
     case 'proofkey:invoke':
-      void invoke(message.actionId, message.targetLanguage);
+      void invoke(message.actionId, message.targetLanguage, message.broadcast === true);
       sendResponse(true);
       return false;
 
@@ -242,8 +242,14 @@ function showClipboardFallback(text: string, kind: 'ok' | 'info' | 'error', copi
   });
 }
 
-async function invoke(actionId: string, targetLanguage?: string): Promise<void> {
+async function invoke(actionId: string, targetLanguage?: string, broadcast = false): Promise<void> {
   if (running) return;
+  // The keyboard command reaches every frame. A frame without focus may still
+  // hold a selection from before focus moved on, and acting on it would rewrite
+  // text the user left behind, at a second paid request. The top frame keeps
+  // focus while it is inside a child frame, so it still answers for one it
+  // has to offer a grant for.
+  if (broadcast && !document.hasFocus()) return;
 
   const target = readTarget();
   if (!target) {

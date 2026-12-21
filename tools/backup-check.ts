@@ -137,6 +137,26 @@ refuse('a non-string apiKey', JSON.stringify({ ...envelope, settings: { connecti
 refuse('a non-string shortcutOrigin entry', JSON.stringify({ ...envelope, settings: { shortcutOrigins: [42] } }));
 refuse('a bad frameOrigins value', JSON.stringify({ ...envelope, settings: { frameOrigins: { 'https://a.test': 'not-a-list' } } }));
 refuse('a customAction missing systemPrompt', JSON.stringify({ ...envelope, settings: { customActions: [{ id: 'c1', label: 'X', enabled: true }] } }));
+// Menu and shortcut ids are `<prefix><action id>`, `…|<language>` and `…::more`
+// (background/menus.ts), so an imported id must not carry either separator, take a
+// built-in's id, or repeat: each of those collides with another item or breaks parsing.
+const customAction = (id: string) => ({ id, label: 'Tone', systemPrompt: 'Rewrite it.', enabled: true });
+const withCustom = (...ids: string[]) => JSON.stringify({ ...envelope, settings: { customActions: ids.map(customAction) } });
+refuse('a custom action id holding a bar', withCustom('custom-1a2b|French'));
+refuse('a custom action id holding "::"', withCustom('custom-1a2b::more'));
+refuse('a custom action that takes a built-in id', withCustom('fix-grammar'));
+refuse('two custom actions with one id', withCustom('custom-1a2b3c4d', 'custom-1a2b3c4d'));
+{
+  // The settings page makes custom ids as `custom-` plus 8 characters of a UUID (options/sections.ts).
+  const made = [`custom-${crypto.randomUUID().slice(0, 8)}`, `custom-${crypto.randomUUID().slice(0, 8)}`];
+  const withMade = { ...settings, customActions: made.map(customAction) } as unknown as Settings;
+  const parsedMade = parseBackup(exportBackup(withMade, options(false)).text, defaults);
+  check(
+    'custom actions made by the settings page still import',
+    'settings' in parsedMade && JSON.stringify(parsedMade.settings.customActions) === JSON.stringify(withMade.customActions),
+    'error' in parsedMade ? parsedMade.error : '',
+  );
+}
 // Values the settings page would never save; past import they reach the request builder.
 const withConnection = (extra: Record<string, unknown>) =>
   JSON.stringify({ ...envelope, settings: { connections: [{ ...settings.connections[0], ...extra }] } });

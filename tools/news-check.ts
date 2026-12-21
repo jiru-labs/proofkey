@@ -10,6 +10,7 @@
 import type { Settings } from '../src/core/types.ts';
 import {
   applyNewsAction,
+  claimNewsAction,
   newsLink,
   emptyNewsState,
   installedNewsState,
@@ -111,6 +112,20 @@ check(
   link.href,
 );
 check('Turn on opens nothing', newsLink('auto-correct', '9.8.7') === null);
+
+console.log('\nWhich button presses are carried out:');
+{
+  // The note's button runs in a page: a press the worker never offered is refused,
+  // so nothing in the page can turn automatic correction on by asking.
+  check('a note that was never handed out does nothing', claimNewsAction(emptyNewsState(), 'auto-correct').action === null);
+  const handed = takeNews(emptyNewsState(), user, NOW);
+  const claimed = claimNewsAction(handed.state, 'auto-correct');
+  check('the note just handed out does what its button says', claimed.action?.does === 'auto-correct', JSON.stringify(claimed.action));
+  check('once', claimNewsAction(claimed.state, 'auto-correct').action === null);
+  check('another note than the one handed out does nothing', claimNewsAction(handed.state, 'report-forms').action === null);
+  const plain = takeNews(emptyNewsState(), user, NOW, [always('plain')]);
+  check('a note without a button has nothing to carry out', claimNewsAction(plain.state, 'plain', [always('plain')]).action === null);
+}
 
 console.log(failures === 0 ? '\nNews checks passed.' : `\n${failures} FAILED`);
 process.exit(failures === 0 ? 0 : 1);

@@ -50,7 +50,8 @@ export const RECENT_LANGUAGES_KEY = 'proofkey:recent-languages';
 /**
  * Ids are `<prefix><action id>` for a plain item and `…|<language>` for a
  * language. An action id never holds a bar (they are `custom-` plus a UUID
- * fragment, or a built-in name) and a language never does either, because
+ * fragment, or a built-in name, and `parseBackup` refuses an imported one
+ * with a bar or `::`) and a language never does either, because
  * `cleanLanguage` refuses it.
  */
 const LANGUAGE_SEPARATOR = '|';

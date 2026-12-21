@@ -141,6 +141,23 @@ const NESTED_STRING_ARRAY_FIELDS = new Set([
 // below would drop them; the ones we know are listed with their type.
 const OPTIONAL_NESTED_STRINGS = new Set(['liveCheck.connectionId']);
 
+/**
+ * The ids of `BUILT_IN_ACTIONS` (core/prompts.ts), kept here so this module
+ * loads on its own in the Node checks; tools/core-check.ts fails if the two
+ * lists part.
+ */
+export const BUILT_IN_ACTION_IDS: readonly string[] = [
+  'fix-grammar',
+  'improve-writing',
+  'make-professional',
+  'make-friendly',
+  'simplify',
+  'summarize',
+  'expand',
+  'bullet-points',
+  'translate',
+];
+
 export function parseBackup(text: string, defaults: Settings): ParsedBackup {
   let file: unknown;
   try {
@@ -248,6 +265,7 @@ export function parseBackup(text: string, defaults: Settings): ParsedBackup {
 
   if (settings.customActions !== undefined) {
     const actions = settings.customActions as unknown[];
+    const customIds = new Set<string>();
     for (const action of actions) {
       if (
         !isObject(action) ||
@@ -259,6 +277,18 @@ export function parseBackup(text: string, defaults: Settings): ParsedBackup {
       ) {
         return { error: 'The file is damaged: a custom action is missing required fields.' };
       }
+      // Menu ids are `<prefix><action id>`, `…|<language>` and `…::more`
+      // (background/menus.ts): an id carrying either separator, or one a
+      // built-in or another custom action already has, runs the wrong action
+      // or none. The settings page never makes such an id.
+      if (action.id.includes('|') || action.id.includes('::')) {
+        return { error: `The file is damaged: the custom action id "${action.id}" holds a character ProofKey reserves.` };
+      }
+      if (BUILT_IN_ACTION_IDS.includes(action.id)) {
+        return { error: `The file is damaged: the custom action id "${action.id}" belongs to a built-in action.` };
+      }
+      if (customIds.has(action.id)) return { error: 'The file is damaged: two custom actions share one id.' };
+      customIds.add(action.id);
     }
   }
 

@@ -25,6 +25,7 @@ import type {
   TabLiveResult,
   WorkerRequest,
 } from '../core/messages';
+import { isExtensionPageSender } from '../core/messages';
 import {
   actionTitle,
   BUILT_IN_ACTIONS,
@@ -60,14 +61,15 @@ import {
   USAGE_STORAGE_KEY,
   type UsageState,
 } from '../core/usage';
-import { applyNewsAction, emptyNewsState, installedNewsState, NEWS, newsLink, takeNews, type NewsState } from '../core/news';
+import { applyNewsAction, claimNewsAction, emptyNewsState, installedNewsState, newsLink, takeNews, type NewsState } from '../core/news';
 import type { Connection, WritingAction } from '../core/types';
 import { askOffscreen, warmLiveCheck } from '../core/providers/inBrowser';
 import { warmUp } from '../core/providers/chatCompletions';
 import { keepLoadedBody } from '../core/presets';
 import { settleDelayMs } from '../core/localServers';
 import { coalesced } from './coalesce';
-import { ensureInjected } from './injection';
+import { deliverInvoke, ensureInjected } from './injection';
+import { liveOriginsAfterSwitch, writeContentScript } from './registration';
 import { afterMigration } from './lifecycle';
 import {
   actionMenuItems,
@@ -204,11 +206,24 @@ async function invokeInTab(
   frameId?: number,
   targetLanguage?: string,
 ): Promise<void> {
-  if (!(await ensureContentScript(tab, frameId))) {
-    await flashBadge('!', '#c2410c', tab?.id);
-    return;
-  }
-  await sendToTab(tab!.id!, { type: 'proofkey:invoke', actionId, ...(targetLanguage ? { targetLanguage } : {}) }, frameId);
+  await deliverInvoke(
+    {
+      ensure: async (frame) => !!(await ensureContentScript(tab, frame)),
+      send: (frame, broadcast) =>
+        sendToTab(
+          tab!.id!,
+          {
+            type: 'proofkey:invoke',
+            actionId,
+            ...(targetLanguage ? { targetLanguage } : {}),
+            ...(broadcast ? { broadcast: true as const } : {}),
+          },
+          frame,
+        ),
+      flash: () => flashBadge('!', '#c2410c', tab?.id),
+    },
+    frameId,
+  );
 }
 
 // ------------------------------------------------------- registered origins
@@ -286,8 +301,10 @@ async function syncRegistrationPass(): Promise<void> {
       matchOriginAsFallback: true,
     };
 
-    if (existing) await chrome.scripting.updateContentScripts([script]);
-    else await chrome.scripting.registerContentScripts([script]);
+    // Chrome 116 to 118 refuse matchOriginAsFallback; see writeContentScript.
+    await writeContentScript(script, (each) =>
+      existing ? chrome.scripting.updateContentScripts([each]) : chrome.scripting.registerContentScripts([each]),
+    );
   } catch (error) {
     console.warn('[ProofKey] could not sync shortcut origins', error);
   }
@@ -560,8 +577,7 @@ async function handle(
  * page cannot switch providers, reset counters or turn on checking elsewhere.
  */
 function isFromExtensionPage(sender: chrome.runtime.MessageSender): boolean {
-  const extensionOrigin = chrome.runtime.getURL('');
-  return sender.id === chrome.runtime.id && (!sender.tab || !!sender.url?.startsWith(extensionOrigin));
+  return isExtensionPageSender(sender, chrome.runtime.id, chrome.runtime.getURL(''));
 }
 
 // ------------------------------------------------------------------ rating
@@ -611,8 +627,20 @@ function takeNewsNote(): Promise<NewsResult> {
   return next;
 }
 
+/**
+ * Only for the note this worker handed out, and once (`claimNewsAction`): the
+ * button sits in a page, and before this a message naming any note, at any
+ * time, turned automatic correction on.
+ */
 async function newsAct(id: string): Promise<Result<string>> {
-  const action = NEWS.find((item) => item.id === id)?.action;
+  const claim = newsQueue.then(async () => {
+    const stored = (await chrome.storage.local.get(KEY_NEWS))[KEY_NEWS] as NewsState | undefined;
+    const { action, state } = claimNewsAction({ ...emptyNewsState(), ...stored }, id);
+    if (action) await chrome.storage.local.set({ [KEY_NEWS]: state });
+    return action;
+  });
+  newsQueue = claim.catch(() => undefined);
+  const action = await claim;
   if (!action) return { ok: false, error: 'Nothing to do for that note.' };
   const link = newsLink(action.does, chrome.runtime.getManifest().version);
   if (link) {
@@ -962,15 +990,16 @@ async function setLive(
   if (!origin) return { ok: false, error: 'This page has no origin ProofKey can remember.' };
 
   await updateSettings((settings) => {
-    const enabledOrigins = new Set(settings.liveCheck.enabledOrigins);
     // A frame origin allowed from this page follows the page. Live checking
     // spends the key, and a frame left running after the page was switched off
-    // would be doing exactly what the user just asked it not to.
-    for (const each of [origin, ...(settings.frameOrigins[origin] ?? [])]) {
-      if (enabled) enabledOrigins.add(each);
-      else enabledOrigins.delete(each);
-    }
-    settings.liveCheck.enabledOrigins = [...enabledOrigins];
+    // would be doing exactly what the user just asked it not to -- unless
+    // another page that is still on uses it too.
+    settings.liveCheck.enabledOrigins = liveOriginsAfterSwitch(
+      settings.liveCheck.enabledOrigins,
+      settings.frameOrigins,
+      origin,
+      enabled,
+    );
   });
   return { ok: true, value: enabled };
 }
@@ -1293,15 +1322,26 @@ async function buildContentState(sender: chrome.runtime.MessageSender): Promise<
   };
 }
 
-let badgeTimer: ReturnType<typeof setTimeout> | undefined;
+/**
+ * One clearing timer per tab (-1 for no tab): a shared one, reset by a failure
+ * in a second tab within 4 s, left the first tab's "!" up for good.
+ */
+const badgeTimers = new Map<number, ReturnType<typeof setTimeout>>();
 
 /** The only feedback channel available when no content script could be injected. */
 async function flashBadge(text: string, color: string, tabId?: number): Promise<void> {
-  clearTimeout(badgeTimer);
+  const key = tabId ?? -1;
+  clearTimeout(badgeTimers.get(key));
   const target = tabId !== undefined ? { tabId } : {};
   await chrome.action.setBadgeBackgroundColor({ ...target, color });
   await chrome.action.setBadgeText({ ...target, text });
-  badgeTimer = setTimeout(() => void chrome.action.setBadgeText({ ...target, text: '' }), 4000);
+  badgeTimers.set(
+    key,
+    setTimeout(() => {
+      badgeTimers.delete(key);
+      void chrome.action.setBadgeText({ ...target, text: '' });
+    }, 4000),
+  );
 }
 
 // ------------------------------------------------------------ local usage
@@ -1492,13 +1532,13 @@ async function setTabLive(tabId: number, enabled: boolean): Promise<Result<TabLi
   }
 
   await updateSettings((settings) => {
-    const enabledOrigins = new Set(settings.liveCheck.enabledOrigins);
     // Frame origins allowed from this page follow it, as with the in-page switch.
-    for (const each of [origin, ...(settings.frameOrigins[origin] ?? [])]) {
-      if (enabled) enabledOrigins.add(each);
-      else enabledOrigins.delete(each);
-    }
-    settings.liveCheck.enabledOrigins = [...enabledOrigins];
+    settings.liveCheck.enabledOrigins = liveOriginsAfterSwitch(
+      settings.liveCheck.enabledOrigins,
+      settings.frameOrigins,
+      origin,
+      enabled,
+    );
     // Switching it on from the toolbar is a clearer request than an old "never here".
     if (enabled) settings.liveCheck.blockedOrigins = settings.liveCheck.blockedOrigins.filter((o) => o !== origin);
   });

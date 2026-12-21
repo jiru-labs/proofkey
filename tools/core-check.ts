@@ -6,7 +6,9 @@
  *     node --experimental-strip-types tools/core-check.ts
  */
 
-import { exportBackup, parseBackup } from '../src/core/backup.ts';
+import { BUILT_IN_ACTION_IDS, exportBackup, parseBackup } from '../src/core/backup.ts';
+import { isExtensionPageSender } from '../src/core/messages.ts';
+import { BUILT_IN_ACTIONS } from '../src/core/prompts.ts';
 import { httpOrigin, isInjectableUrl, normalizeOrigin, originMatchPattern, senderOrigin } from '../src/core/browser.ts';
 import { getPreset, keepLoadedBody, liveModel, replacementModel } from '../src/core/presets.ts';
 import { complete as anthropicComplete } from '../src/core/providers/anthropic.ts';
@@ -21,6 +23,7 @@ import {
   connectionChain,
   connectionFromPreset,
   defaultSettings,
+  newConnectionId,
   loadSettings,
   mergeOnSave,
   migrateSettingsToLocal,
@@ -289,6 +292,23 @@ console.log('\nstorage & presets:');
   badCapEnvelope.settings.liveCheck['capitaliseSentences'] = 'yes';
   const parsedBad = parseBackup(JSON.stringify(badCapEnvelope), defaultSettings());
   check('backup refuses non-boolean capitaliseSentences', 'error' in parsedBad, 'error' in parsedBad ? parsedBad.error : 'accepted');
+
+  // backup.ts keeps its own copy of the built-in ids (it loads without the rest of core).
+  check(
+    'backup knows every built-in action id',
+    JSON.stringify([...BUILT_IN_ACTION_IDS].sort()) === JSON.stringify(BUILT_IN_ACTIONS.map((action) => action.id).sort()),
+    JSON.stringify(BUILT_IN_ACTION_IDS),
+  );
+  const withCustom = defaultSettings();
+  // As the settings page makes one (options/sections.ts).
+  withCustom.customActions = [{ id: `custom-${newConnectionId().slice(0, 8)}`, label: 'Tone', systemPrompt: 'Rewrite it.', enabled: true }];
+  const backupCustom = exportBackup(withCustom, { includeSecrets: false, presetDefaults: () => undefined, extensionVersion: '0.1.33', now: new Date(Date.UTC(2026, 11, 21)) });
+  const parsedCustom = parseBackup(backupCustom.text, defaultSettings());
+  check(
+    'default settings with a custom action round-trip through a backup',
+    'settings' in parsedCustom && JSON.stringify(parsedCustom.settings.customActions) === JSON.stringify(withCustom.customActions),
+    'error' in parsedCustom ? parsedCustom.error : JSON.stringify(parsedCustom.settings.customActions),
+  );
 
   const withShortcuts = defaultSettings();
   withShortcuts.connections = [makeConn({ id: 'c1' })];
@@ -739,6 +759,22 @@ console.log('\nthe per-sentence fallback:');
     throw new DOMException('Request cancelled.', 'AbortError');
   }).catch((error: unknown) => error);
   check('a cancelled check is still reported as cancelled', aborted instanceof DOMException && aborted.name === 'AbortError', String(aborted));
+}
+
+console.log('\nWho counts as a ProofKey page:');
+{
+  const EXT = 'abcdefghijklmnopabcdefghijklmnop';
+  const BASE = `chrome-extension://${EXT}/`;
+  const ORIGIN = `chrome-extension://${EXT}`;
+  const page = (sender: Parameters<typeof isExtensionPageSender>[0]) => isExtensionPageSender(sender, EXT, BASE);
+  check('the toolbar popup', page({ id: EXT, origin: ORIGIN, url: `${BASE}popup.html` }));
+  check('the settings page open in a tab', page({ id: EXT, tab: { id: 4 }, origin: ORIGIN, url: `${BASE}options.html` }));
+  check('an extension page from a browser without sender.origin', page({ id: EXT, url: `${BASE}options.html` }));
+  check('not a content script in a web tab', !page({ id: EXT, tab: { id: 4 }, origin: 'https://evil.test', url: 'https://evil.test/' }));
+  check('not a content script in a frame the browser gives no tab', !page({ id: EXT, origin: 'https://evil.test', url: 'https://evil.test/frame' }));
+  check('not a sender with no tab, origin or url', !page({ id: EXT }));
+  check('not another extension', !page({ id: 'other', origin: 'chrome-extension://other', url: 'chrome-extension://other/popup.html' }));
+  check('not a page whose origin is not ours, whatever its url says', !page({ id: EXT, origin: 'https://evil.test', url: `${BASE}options.html` }));
 }
 
 console.log(failures === 0 ? '\nCore checks passed.' : `\n${failures} core check(s) FAILED.`);

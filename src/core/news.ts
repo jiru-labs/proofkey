@@ -77,6 +77,8 @@ export interface NewsState {
   seen: string[];
   /** When a note was last shown, in ms since the epoch. */
   lastShownAt: number;
+  /** The note handed out last whose button has not been pressed yet (`claimNewsAction`). */
+  offered?: string;
 }
 
 export const NEWS_GAP_MS = 24 * 60 * 60 * 1000;
@@ -104,7 +106,8 @@ export function takeNews(
   if (now - state.lastShownAt < NEWS_GAP_MS) return { item: null, state };
   const item = items.find((candidate) => !state.seen.includes(candidate.id) && candidate.relevant(settings)) ?? null;
   if (!item) return { item: null, state };
-  return { item, state: { seen: [...state.seen, item.id], lastShownAt: now } };
+  const { offered: _previous, ...rest } = state;
+  return { item, state: { ...rest, seen: [...state.seen, item.id], lastShownAt: now, ...(item.action ? { offered: item.id } : {}) } };
 }
 
 /** The page a note's button opens in a new tab, or null when the button changes a setting instead. */
@@ -135,4 +138,22 @@ export function reportFormUrl(kind: 'site' | 'provider', version: string): strin
   url.searchParams.set('template', `${kind}-report.yml`);
   url.searchParams.set('version', version);
   return url.href;
+}
+
+/**
+ * The button of the note last handed out, carried out at most once.
+ *
+ * The note shows in a page, and the press arrives as a message from the
+ * content script there: a press for a note the worker did not hand out, or a
+ * second press, is refused, so nothing but that one button can turn a setting
+ * on through this route.
+ */
+export function claimNewsAction(
+  state: NewsState,
+  id: string,
+  items: readonly NewsItem[] = NEWS,
+): { action: NonNullable<NewsItem['action']> | null; state: NewsState } {
+  if (state.offered === undefined || state.offered !== id) return { action: null, state };
+  const { offered: _claimed, ...rest } = state;
+  return { action: items.find((item) => item.id === id)?.action ?? null, state: rest };
 }

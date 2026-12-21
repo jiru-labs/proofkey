@@ -12,6 +12,7 @@
  */
 
 import { coalesced } from '../src/background/coalesce.ts';
+import { liveOriginsAfterSwitch, writeContentScript } from '../src/background/registration.ts';
 
 let failures = 0;
 function check(name: string, ok: boolean, detail?: string) {
@@ -101,6 +102,67 @@ console.log('\nregistration passes:');
   await sync();
   await sync();
   check('calls made after a pass finished each get their own', runs === 2, `${runs} runs`);
+}
+
+console.log('\nregistering on Chrome 116–118:');
+
+{
+  // Chrome 116 to 118 (the manifest minimum is 116) reject matchOriginAsFallback,
+  // added in 119, and a rejected registration left no script on any site.
+  const written: Record<string, unknown>[] = [];
+  const oldChrome = async (script: Record<string, unknown>) => {
+    if ('matchOriginAsFallback' in script) throw new Error("Unexpected property: 'matchOriginAsFallback'.");
+    written.push(script);
+  };
+  const script = { id: 'proofkey-shortcuts', matches: ['https://a.test/*'], allFrames: true, matchOriginAsFallback: true };
+  const outcome = await writeContentScript(script, oldChrome).catch((error: unknown) => `threw ${error}`);
+  check('a browser that rejects matchOriginAsFallback still gets a registration', written.length === 1, String(outcome));
+  check(
+    'the same one, without that field',
+    written.length === 1 && !('matchOriginAsFallback' in written[0]!) && written[0]!.allFrames === true && JSON.stringify(written[0]!.matches) === JSON.stringify(script.matches),
+    JSON.stringify(written),
+  );
+  check('and the script it was handed is left as it was', script.matchOriginAsFallback === true);
+}
+
+{
+  const written: Record<string, unknown>[] = [];
+  const outcome = await writeContentScript({ id: 'x', matchOriginAsFallback: true }, async (script) => {
+    written.push(script);
+  });
+  check('a browser that takes the field is written once, with it', written.length === 1 && written[0]!.matchOriginAsFallback === true && outcome === 'full', `${outcome} ${JSON.stringify(written)}`);
+}
+
+{
+  let calls = 0;
+  const outcome = await writeContentScript({ id: 'x', matchOriginAsFallback: true }, async () => {
+    calls++;
+    throw new Error('quota');
+  }).then(
+    () => 'resolved',
+    () => 'rejected',
+  );
+  check('an error that is not about the field still reaches the caller after one retry', outcome === 'rejected' && calls === 2, `${outcome}, ${calls} calls`);
+}
+
+console.log('\nswitching live checking off on a page:');
+
+{
+  const P = 'https://www.icloud.test';
+  const P2 = 'https://other.test';
+  const F = 'https://mail.sandbox.test';
+  const G = 'https://only-p.test';
+  const frames = { [P]: [F, G], [P2]: [F] };
+  const off = liveOriginsAfterSwitch([P, P2, F, G], frames, P, false);
+  check('the page itself goes off', !off.includes(P), JSON.stringify(off));
+  check('a frame only that page listed goes off with it', !off.includes(G), JSON.stringify(off));
+  check('a frame another page that is still on lists stays on', off.includes(F) && off.includes(P2), JSON.stringify(off));
+
+  const offAlone = liveOriginsAfterSwitch([P, F, G], frames, P, false);
+  check('a frame listed by a page that is off too goes off', !offAlone.includes(F) && !offAlone.includes(G), JSON.stringify(offAlone));
+
+  const on = liveOriginsAfterSwitch([], frames, P, true);
+  check('switching on brings the page frames with it', [P, F, G].every((origin) => on.includes(origin)), JSON.stringify(on));
 }
 
 if (failures) {

@@ -61,8 +61,12 @@ export type ContentRequest =
 /** Service worker → content script. */
 export type WorkerRequest =
   | { type: 'proofkey:ping' }
-  /** Menu or shortcut fired; the content script decides what text that means. */
-  | { type: 'proofkey:invoke'; actionId: string; targetLanguage?: string }
+  /**
+   * Menu or shortcut fired; the content script decides what text that means.
+   * `broadcast` marks the keyboard command, sent to every frame of the tab:
+   * only a frame whose document has focus acts on it.
+   */
+  | { type: 'proofkey:invoke'; actionId: string; targetLanguage?: string; broadcast?: true }
   /**
    * The toolbar button. `injected` is true when the click had to bring the
    * script into the page, which means live checking was not running here
@@ -221,4 +225,23 @@ export async function askWorker<T>(request: ContentRequest): Promise<Result<T>> 
     // The service worker can be asleep or the extension mid-reload.
     return { ok: false, error: error instanceof Error ? error.message : String(error) };
   }
+}
+
+/**
+ * Whether a message comes from one of ProofKey's own pages (Options, the
+ * toolbar popup), never a content script. A sender with no tab used to pass
+ * on that alone; a content script's origin is its frame's, so the origin is
+ * what decides, with or without a tab. `extensionUrl` is
+ * `chrome.runtime.getURL('')`; `sender.url` stands in where a browser leaves
+ * `origin` out.
+ */
+export function isExtensionPageSender(
+  sender: { id?: string; tab?: unknown; url?: string; origin?: string },
+  extensionId: string,
+  extensionUrl: string,
+): boolean {
+  if (sender.id !== extensionId) return false;
+  const base = extensionUrl.endsWith('/') ? extensionUrl : `${extensionUrl}/`;
+  if (sender.origin !== undefined) return sender.origin === base.slice(0, -1);
+  return !!sender.url?.startsWith(base);
 }
