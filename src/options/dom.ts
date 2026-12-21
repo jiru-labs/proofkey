@@ -83,7 +83,12 @@ export function field(
   } else if (hint instanceof Node) {
     hintNode = el('p', { class: 'field__hint', id: `${id}-hint` }, hint);
   }
-  if (hintNode) control.setAttribute('aria-describedby', hintNode.id);
+  // Kept with whatever the control already points at, such as an error shown
+  // before the field was assembled.
+  if (hintNode) {
+    const already = control.getAttribute('aria-describedby');
+    control.setAttribute('aria-describedby', already ? `${hintNode.id} ${already}` : hintNode.id);
+  }
 
   return el(
     'div',
@@ -160,7 +165,7 @@ export function checkbox(label: string, checked: boolean, onChange: (value: bool
 export function section(title: string, subtitle: string, ...children: (Node | null)[]): HTMLElement {
   return el(
     'section',
-    { class: 'card' },
+    { class: 'card', dataset: { focusScope: title } },
     el('h2', { class: 'card__title', text: title }),
     el('p', { class: 'card__subtitle', text: subtitle }),
     ...children,
@@ -204,4 +209,169 @@ export function lines(raw: string): string[] {
 
 export function plural(count: number, one: string, many: string): string {
   return `${count} ${count === 1 ? one : many}`;
+}
+
+/**
+ * A whole number of 1 or more, or null. A token limit of 0.4 used to pass as
+ * "greater than 0" and be stored rounded to 0, which the worker then treats as
+ * unset and a backup refuses to import.
+ */
+export function parsePositiveInt(raw: string): number | null {
+  const text = raw.trim();
+  if (!text) return null;
+  const value = Number(text);
+  return Number.isSafeInteger(value) && value >= 1 ? value : null;
+}
+
+/** An empty inline error for a field, with an id so the field can point at it while it shows. */
+export function errorNode(): HTMLParagraphElement {
+  const node = el('p', {
+    class: 'field__hint field__hint--error',
+    id: `${nextFieldId()}-error`,
+    attrs: { role: 'alert' },
+  });
+  node.hidden = true;
+  return node;
+}
+
+/**
+ * Shows or clears a field's error. The error joins the field's description
+ * while it shows, so it is read with the field and not only once as an alert;
+ * the text is only written when it changes, so typing on in a field that is
+ * still wrong does not announce it again on every key.
+ */
+export function setFieldError(control: HTMLElement, error: HTMLElement, message: string): void {
+  const invalid = message !== '';
+  control.classList.toggle('input--invalid', invalid);
+  control.setAttribute('aria-invalid', String(invalid));
+  error.hidden = !invalid;
+  if (error.textContent !== message) error.textContent = message;
+  if (!error.id) return;
+  const ids = (control.getAttribute('aria-describedby') ?? '').split(/\s+/).filter((id) => id && id !== error.id);
+  if (invalid) ids.push(error.id);
+  if (ids.length) control.setAttribute('aria-describedby', ids.join(' '));
+  else control.removeAttribute('aria-describedby');
+}
+
+/**
+ * A destructive button that asks once before it acts: the click swaps it for
+ * "confirm" and "Cancel", and focus follows the swap both ways, so a keyboard
+ * user is never dropped onto the page body.
+ */
+export function confirmButton(
+  label: string,
+  confirmLabel: string,
+  onConfirm: () => void,
+  variant: 'ghost' | 'danger' = 'danger',
+): HTMLElement {
+  const wrap = el('div', { class: 'row' });
+  const showInitial = (focus: boolean): void => {
+    const first = button(label, ask, variant);
+    wrap.replaceChildren(first);
+    if (focus) first.focus();
+  };
+  const ask = (): void => {
+    const yes = button(confirmLabel, onConfirm, 'danger');
+    wrap.replaceChildren(yes, button('Cancel', () => showInitial(true), 'ghost'));
+    yes.focus();
+  };
+  showInitial(false);
+  return wrap;
+}
+
+/**
+ * Reads a notice out through the page's own live regions, which sit outside
+ * #app and so survive every render. A notice drawn by a render arrives inside a
+ * brand-new element, which screen readers do not announce.
+ */
+export function announce(text: string, kind: 'status' | 'alert' = 'status'): void {
+  const region = document.getElementById(kind === 'alert' ? 'pk-alert' : 'pk-status');
+  if (!region) return;
+  const other = document.getElementById(kind === 'alert' ? 'pk-status' : 'pk-alert');
+  if (other) other.textContent = '';
+  if (region.textContent !== text) {
+    region.textContent = text;
+    return;
+  }
+  // The same words again are not a change: clear first so they are read again.
+  region.textContent = '';
+  setTimeout(() => (region.textContent = text), 100);
+}
+
+// ------------------------------------------------------------------ focus
+//
+// render() rebuilds #app from scratch, so the element that had focus is gone
+// afterwards. Each control is found again by a key: its scope (a card, a
+// provider, an action) plus `data-focus-key` where it has one, its label or
+// text otherwise, and its place among controls of the same name in that scope.
+
+const FOCUSABLE = 'input, textarea, select, button, summary, a[href]';
+
+function focusName(node: HTMLElement): string {
+  if (node.dataset.focusKey) return node.dataset.focusKey;
+  const labelled = node as HTMLElement & { labels?: NodeListOf<HTMLLabelElement> | null };
+  const label = labelled.labels?.[0]?.textContent;
+  return `${node.tagName}:${label ?? node.getAttribute('aria-label') ?? node.textContent ?? ''}`;
+}
+
+function scopeOf(node: HTMLElement): string {
+  return node.closest<HTMLElement>('[data-focus-scope]')?.dataset.focusScope ?? '';
+}
+
+/** Every control in `root` with its key, in one pass. */
+function focusKeys(root: HTMLElement): Map<HTMLElement, string> {
+  const seen = new Map<string, number>();
+  const keys = new Map<HTMLElement, string>();
+  for (const node of root.querySelectorAll<HTMLElement>(FOCUSABLE)) {
+    const base = `${scopeOf(node)}\u0000${focusName(node)}`;
+    const nth = seen.get(base) ?? 0;
+    seen.set(base, nth + 1);
+    keys.set(node, `${base}\u0000${nth}`);
+  }
+  return keys;
+}
+
+export interface FocusMark {
+  key: string;
+  scope: string;
+  selection: [number, number] | null;
+}
+
+/** What has focus inside `root` now, to find again after it is rebuilt. */
+export function captureFocus(root: HTMLElement): FocusMark | null {
+  const active = document.activeElement;
+  if (!(active instanceof HTMLElement) || active === root || !root.contains(active)) return null;
+  let selection: [number, number] | null = null;
+  if (active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement) {
+    try {
+      if (active.selectionStart !== null && active.selectionEnd !== null) {
+        selection = [active.selectionStart, active.selectionEnd];
+      }
+    } catch {
+      // Inputs such as checkboxes have no selection.
+    }
+  }
+  const key = focusKeys(root).get(active);
+  return key ? { key, scope: scopeOf(active), selection } : null;
+}
+
+/**
+ * Focuses the control that `mark` named, or failing that the first control of
+ * the scope it was in (a button that went away with what it did).
+ */
+export function restoreFocus(root: HTMLElement, mark: FocusMark | null): void {
+  if (!mark) return;
+  const keys = [...focusKeys(root)];
+  const target =
+    keys.find(([, key]) => key === mark.key)?.[0] ??
+    (mark.scope ? keys.find(([node]) => scopeOf(node) === mark.scope)?.[0] : undefined);
+  if (!target) return;
+  target.focus({ preventScroll: true });
+  if (mark.selection && (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement)) {
+    try {
+      target.setSelectionRange(mark.selection[0], mark.selection[1]);
+    } catch {
+      // Number inputs refuse a selection; the focus is what matters there.
+    }
+  }
 }

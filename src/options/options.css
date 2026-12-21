@@ -6,6 +6,8 @@
   --muted: #505868;
   --border: #dfe3ea;
   --border-strong: #c6ccd8;
+  /* A field's edge has to be seen to find the field: 3.3:1 on the card, 3.1:1 on the page. */
+  --input-border: #858d9e;
   --accent: #4f46e5;
   --accent-hover: #4338ca;
   --accent-fg: #ffffff;
@@ -26,8 +28,10 @@
     --muted: #9aa3b5;
     --border: #2a2f3a;
     --border-strong: #3a4150;
+    --input-border: #6b7385;
     --accent: #818cf8;
-    --accent-hover: #6366f1;
+    /* Lighter, not darker: the dark text on a primary button reads 9.6:1 on it, 4.3:1 on #6366f1. */
+    --accent-hover: #a5b4fc;
     --accent-fg: #0d0f14;
     --ok: #4ade80;
     --warn: #fbbf24;
@@ -133,6 +137,16 @@ body {
   display: none !important;
 }
 
+/* Read by screen readers, not drawn: the page's announcements (index.html). */
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
 .field__progress {
   display: block;
   width: 100%;
@@ -148,7 +162,7 @@ body {
 .input {
   width: 100%;
   padding: 8px 11px;
-  border: 1px solid var(--border-strong);
+  border: 1px solid var(--input-border);
   border-radius: 7px;
   background: var(--bg);
   color: var(--fg);
@@ -161,6 +175,7 @@ body {
 .conn__header:focus-visible,
 summary:focus-visible,
 .checkbox input:focus-visible,
+.action__enabled:focus-visible,
 .reports a:focus-visible,
 .field__hint a:focus-visible {
   outline: 2px solid var(--accent);
@@ -208,7 +223,8 @@ summary:focus-visible,
   border-color: var(--accent);
 }
 
-.btn:disabled {
+.btn:disabled,
+.btn[aria-disabled='true'] {
   opacity: 0.55;
   cursor: default;
 }
@@ -481,9 +497,44 @@ summary:focus-visible,
 
 .action__summary::before {
   content: '▸';
+  /* A fixed width, so the enable box (.action__toggle) can be placed on the row. */
+  flex: none;
+  width: 5.5px;
   font-size: 11px;
   color: var(--muted);
   transition: transform 120ms ease;
+}
+
+/* The enable box is not inside <summary> (sections.ts says why) but is drawn on
+   its row, over the slot the summary leaves for it: action border 1 + padding
+   14 + chevron 5.5 + gap 10 + the 4 px of margin the box had in a label. */
+.action-item {
+  position: relative;
+}
+
+.action__toggle {
+  position: absolute;
+  top: 11px;
+  left: 34.5px;
+  height: 24px;
+  display: flex;
+  align-items: center;
+}
+
+.action__enabled {
+  margin: 0;
+  cursor: pointer;
+}
+
+.action__check-slot {
+  flex: none;
+  width: 18px;
+  /* The height the row had with the box in it. */
+  height: 25.5px;
+}
+
+.action__name {
+  font-weight: 500;
 }
 
 .action[open] .action__summary::before {

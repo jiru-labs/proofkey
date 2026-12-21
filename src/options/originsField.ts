@@ -1,5 +1,5 @@
 import { normalizeOrigin } from '../core/browser';
-import { el, field, lines, textarea } from './dom';
+import { el, field, lines, nextFieldId, textarea } from './dom';
 
 export interface OriginsFieldOptions {
   label: string;
@@ -17,14 +17,23 @@ export interface OriginsFieldOptions {
 export function renderOriginsField(options: OriginsFieldOptions): HTMLElement {
   const problems = el('p', {
     class: 'field__hint field__hint--error',
+    id: `${nextFieldId()}-problems`,
     attrs: { role: 'status', 'aria-live': 'polite' },
   });
 
+  // Runs on every key: the live region is written only when its words change,
+  // and the field points at it only while it names a problem.
   const validate = (raw: string): void => {
     const unusable = lines(raw).filter((line) => normalizeOrigin(line) === null);
-    problems.textContent = unusable.length
+    const text = unusable.length
       ? `Not a site address, so ${unusable.length === 1 ? 'it' : 'they'} will be ignored: ${unusable.join(', ')}`
       : '';
+    if (problems.textContent !== text) problems.textContent = text;
+    box.setAttribute('aria-invalid', String(text !== ''));
+    const ids = (box.getAttribute('aria-describedby') ?? '').split(/\s+/).filter((id) => id && id !== problems.id);
+    if (text) ids.push(problems.id);
+    if (ids.length) box.setAttribute('aria-describedby', ids.join(' '));
+    else box.removeAttribute('aria-describedby');
   };
 
   const box = textarea(options.values.join('\n'), {
@@ -48,7 +57,8 @@ export function renderOriginsField(options: OriginsFieldOptions): HTMLElement {
     },
   });
 
+  const wrapped = field(options.label, box, options.hint);
   validate(box.value);
 
-  return el('div', {}, field(options.label, box, options.hint), problems);
+  return el('div', {}, wrapped, problems);
 }

@@ -19,6 +19,9 @@ const app = document.getElementById('app')!;
 let targetTabId: number | undefined;
 /** What the popup shows now; null until drawn, and after an error replaced it. */
 let shown: PopupState | null = null;
+/** The control the user was last on: each disables itself while it acts, which can take focus from it. */
+let lastFocused: HTMLElement | null = null;
+app.addEventListener('focusin', (event) => (lastFocused = event.target as HTMLElement));
 
 function el<K extends keyof HTMLElementTagNameMap>(
   tag: K,
@@ -87,14 +90,20 @@ function hostOf(pattern: string): string {
 
 function renderProvider(state: PopupState): HTMLElement {
   const section = el('section', { className: 'section' });
+
+  if (state.connections.length === 0) {
+    // No list to label: a <label for> naming a control that is not there.
+    section.append(
+      el('span', { className: 'section__label', text: 'Provider' }),
+      el('p', { className: 'muted', text: 'No provider set up yet.' }),
+      button('Open settings', openSettings, { primary: true }),
+    );
+    return section;
+  }
+
   const label = el('label', { className: 'section__label', text: 'Provider' });
   label.htmlFor = 'pk-provider';
   section.append(label);
-
-  if (state.connections.length === 0) {
-    section.append(el('p', { className: 'muted', text: 'No provider set up yet.' }), button('Open settings', openSettings, { primary: true }));
-    return section;
-  }
 
   const select = el('select', { id: 'pk-provider' });
   for (const conn of state.connections) {
@@ -200,6 +209,7 @@ function renderUsage(state: PopupState): HTMLElement {
     },
     { id: 'pk-usage-reset' },
   );
+  reset.setAttribute('aria-label', 'Reset the usage counts');
   return el('section', { className: 'section usage', id: 'pk-usage' }, lines, reset);
 }
 
@@ -260,7 +270,17 @@ function render(state: PopupState): void {
   const error = state.usage.lastLiveError;
   if (error) parts.push(renderError(error));
   parts.push(renderUsage(state));
+  // The control the user just used is replaced with a new one: focus goes to
+  // its replacement, found by id, rather than to the popup's body.
+  const active = document.activeElement;
+  const focusedId =
+    active && active !== app && app.contains(active)
+      ? active.id
+      : lastFocused && (lastFocused as HTMLInputElement).disabled
+        ? lastFocused.id
+        : '';
   app.replaceChildren(...parts);
+  if (focusedId) document.getElementById(focusedId)?.focus();
 }
 
 /** `full` redraws whatever changed, as a user's own action does; otherwise only what moved is touched. */

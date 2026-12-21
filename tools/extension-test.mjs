@@ -1050,8 +1050,26 @@ async function run() {
       (await downloadPage.locator('[data-builtin-state]').textContent())?.startsWith('Downloading…'),
       await downloadPage.locator('[data-builtin-state]').textContent(),
     );
+    check('the bar has a name', !!(await bar.getAttribute('aria-label')), String(await bar.getAttribute('aria-label')));
+
+    // The download ends while the user is typing elsewhere on the page: the
+    // field they are in stays theirs, caret and all.
+    const typing = downloadPage.locator('section.card', { hasText: 'Your writing rules' }).locator('textarea').first();
+    await typing.click();
+    await downloadPage.keyboard.type('Keep this line.');
+    await typing.evaluate((node) => {
+      node.setSelectionRange(5, 9);
+      window.__pkTyping = node;
+    });
 
     await downloadPage.waitForTimeout(2000);
+    const kept = await downloadPage.evaluate(() => ({
+      same: document.activeElement === window.__pkTyping && window.__pkTyping.isConnected,
+      start: document.activeElement?.selectionStart,
+      end: document.activeElement?.selectionEnd,
+    }));
+    check('a download that ends while the user types leaves the field, focus and caret alone',
+      kept.same && kept.start === 5 && kept.end === 9, JSON.stringify(kept));
     check('the bar goes away when the download ends', !(await bar.isVisible()));
     check(
       'and the card reports the model ready',
@@ -2361,6 +2379,8 @@ async function run() {
       !plain.text.includes('backup-key-77') && !plain.text.includes('gateway-secret-42') && plain.text.includes(connection.baseUrl),
       plain.text.slice(0, 200));
     check('and the page says what it left out', /Left out: 1 API key and 1 extra field/.test(await notice()), await notice());
+    check('which is read out', /^Exported /.test((await page.locator('#pk-status').textContent().catch(() => '')) ?? ''));
+    check('and focus stays on Export', (await page.evaluate(() => document.activeElement?.textContent)) === 'Export to a file');
 
     await page.locator('[data-settings-file="secrets"] input').check();
     const full = await exportFile();
@@ -2374,10 +2394,16 @@ async function run() {
     await page.locator('[data-settings-file="input"]').setInputFiles({ name: 'bad.json', mimeType: 'application/json', buffer: Buffer.from('{"connections":[]}') });
     await page.waitForTimeout(300);
     check('a file that is not ours is refused', /Nothing was imported/.test(await notice()), await notice());
+    check('as an alert', /Nothing was imported/.test((await page.locator('#pk-alert').textContent().catch(() => '')) ?? ''));
 
+    // The file picker opens from the Import button, which is where focus is
+    // when the file arrives and the page is drawn again.
+    await page.locator('button', { hasText: 'Import from a file…' }).focus();
     await page.locator('[data-settings-file="input"]').setInputFiles(plain.path);
     await page.waitForTimeout(300);
     check('a plain file loads and asks for its key again', /Loaded .*Save.*1 provider needs its API key/.test(await notice()), await notice());
+    check('focus is still on Import after the import', (await page.evaluate(() => document.activeElement?.textContent)) === 'Import from a file…',
+      String(await page.evaluate(() => document.activeElement?.tagName)));
     check('nothing is stored before Save', (await storedSettings()) === undefined);
     await page.locator('button', { hasText: 'Save' }).last().click();
     await page.waitForTimeout(600);
@@ -2486,6 +2512,13 @@ async function run() {
     const go = hint.getByRole('button', { name: 'Open browser shortcut settings' });
     check('the clash is explained with a button to free the key', (await go.count()) > 0,
       (await hint.textContent().catch(() => '')) ?? '');
+    check('the recording key is named by what it shows', /: Press a key…$/.test((await recorder.getAttribute('aria-label')) ?? ''),
+      String(await recorder.getAttribute('aria-label')));
+    await clashPage.keyboard.press('Tab');
+    check('Tab reaches that button, and the recorder stays armed',
+      (await clashPage.evaluate(() => document.activeElement?.textContent)) === 'Open browser shortcut settings' &&
+        (await recorder.textContent()) === 'Press a key…',
+      `${await clashPage.evaluate(() => document.activeElement?.textContent)} / ${await recorder.textContent()}`);
 
     const [shortcutsTab] = await Promise.all([
       context.waitForEvent('page', { timeout: 5000 }).catch(() => null),
@@ -2506,6 +2539,18 @@ async function run() {
     check('once cleared, the same key is accepted',
       (await clashPage.locator('[data-shortcut-for="fix-grammar"]').textContent()) === 'Alt+Shift+J',
       (await clashPage.locator('[data-shortcut-for="fix-grammar"]').textContent()) ?? '');
+
+    // A keyboard user leaves the recorder with Tab, as from any other control.
+    await clashPage.locator('[data-shortcut-for="fix-grammar"]').click();
+    await clashPage.keyboard.press('Tab');
+    await clashPage.waitForTimeout(100);
+    const left = await clashPage.evaluate(() => ({
+      focused: document.activeElement?.textContent,
+      onKey: document.activeElement?.hasAttribute('data-shortcut-for'),
+      key: document.querySelector('[data-shortcut-for="fix-grammar"]')?.textContent,
+    }));
+    check('Tab ends recording and moves on, the key unchanged',
+      left.onKey === false && left.key === 'Alt+Shift+J' && !!left.focused, JSON.stringify(left));
     await clashPage.close();
   }
 
@@ -2563,8 +2608,156 @@ async function run() {
       await actionPage.waitForTimeout(400);
       const persisted = await actionPage.locator('details.action summary', { hasText: 'Make concise' }).count();
       check('renamed custom action persists across Save and reload', persisted === 1, `${persisted} match(es)`);
+
+      // Delete asks first, and focus follows it both ways.
+      const custom = actionPage.locator('details.action', { hasText: 'Make concise' });
+      await custom.evaluate((node) => (node.open = true));
+      await custom.locator('button', { hasText: /^Delete$/ }).click();
+      const focused = () => actionPage.evaluate(() => document.activeElement?.textContent ?? '');
+      check('Delete asks before it deletes', (await custom.count()) === 1 && (await focused()) === 'Confirm delete', await focused());
+      await custom.locator('button', { hasText: /^Cancel$/ }).click({ timeout: 2000 }).catch(() => {});
+      check('Cancel keeps the action, focus back on Delete', (await custom.count()) === 1 && (await focused()) === 'Delete', await focused());
+      await custom.locator('button', { hasText: /^Delete$/ }).click({ timeout: 2000 }).catch(() => {});
+      await custom.locator('button', { hasText: 'Confirm delete' }).click({ timeout: 2000 }).catch(() => {});
+      check('Confirm deletes it and focus goes to "+ Add action"',
+        (await custom.count()) === 0 && (await focused()) === '+ Add action', await focused());
     }
     await actionPage.close();
+  }
+
+  // ------------------------------------------- settings page, keyboard and screen reader
+  // Review E (2026-12-21): every render rebuilt the page and dropped focus on
+  // the body, a write from another tab rebuilt it under a field being typed
+  // in, a value that was not valid yet was dropped without a word, and the
+  // notices drawn by a render were never read out.
+  console.log('\nsettings page, keyboard and screen reader:');
+  {
+    const base = settingsFor('chat_completions');
+    const keyless = { ...base.connections[0], id: 'keyless-connection', label: 'Keyless', apiKey: '' };
+    await page.evaluate(async (settings) => chrome.storage.local.set({ 'proofkey:settings': settings }),
+      { ...base, connections: [base.connections[0], keyless] });
+    const a11y = await context.newPage();
+    await a11y.goto(`chrome-extension://${extensionId}/options/index.html`);
+    await a11y.locator('.conn__header').first().waitFor({ timeout: 10_000 }).catch(() => {});
+    await a11y.waitForTimeout(400);
+    await a11y.evaluate(() => { chrome.permissions.request = async () => true; });
+    const header = (name) => a11y.locator('.conn__header').filter({ has: a11y.locator('.conn__name', { hasText: new RegExp(`^${name}$`) }) });
+    const stored = () => page.evaluate(async () => (await chrome.storage.local.get('proofkey:settings'))['proofkey:settings']);
+    const focusedText = () => a11y.evaluate(() => document.activeElement?.textContent ?? '');
+    const footer = () => a11y.locator('.footer .status').textContent();
+
+    // A write from elsewhere (the toolbar, "Always allow" in a page) while a
+    // field has focus waits until the field is left.
+    const styleGuide = a11y.locator('section.card', { hasText: 'Your writing rules' }).locator('textarea').first();
+    await styleGuide.focus();
+    await a11y.evaluate(() => (window.__pkFocused = document.activeElement));
+    await page.evaluate(async () => {
+      const settings = (await chrome.storage.local.get('proofkey:settings'))['proofkey:settings'];
+      settings.liveCheck.dictionary = ['Elsewhereword'];
+      await chrome.storage.local.set({ 'proofkey:settings': settings });
+    });
+    await a11y.waitForTimeout(500);
+    check('a write from another tab leaves the focused field focused, the same field',
+      await a11y.evaluate(() => document.activeElement === window.__pkFocused && window.__pkFocused.isConnected));
+    await a11y.locator('h1').click();
+    await a11y.waitForTimeout(400);
+    const dictionary = await a11y.locator('textarea[placeholder^="Words you clicked"]').inputValue();
+    check('and the page takes the write in once the field is left', dictionary === 'Elsewhereword', JSON.stringify(dictionary));
+
+    // Removing a provider asks first even without a key, and focus follows.
+    await header('Keyless').click();
+    const keylessRemove = a11y.locator('.conn--open button', { hasText: /^Remove$/ });
+    await keylessRemove.click();
+    check('removing a provider with no key asks first',
+      (await header('Keyless').count()) === 1 && (await focusedText()) === 'Confirm remove', await focusedText());
+    await a11y.locator('.conn--open button', { hasText: /^Cancel$/ }).click({ timeout: 2000 }).catch(() => {});
+    check('Cancel puts focus back on Remove', (await focusedText()) === 'Remove', await focusedText());
+    await keylessRemove.click({ timeout: 2000 }).catch(() => {});
+    await a11y.locator('.conn--open button', { hasText: 'Confirm remove' }).click({ timeout: 2000 }).catch(() => {});
+    const afterRemove = await a11y.evaluate(() => ({
+      tag: document.activeElement?.tagName,
+      toggle: document.activeElement?.getAttribute('data-conn-toggle'),
+    }));
+    check('after the removal focus is on a provider, not the page body',
+      (await header('Keyless').count()) === 0 && afterRemove.toggle === 'test-connection', JSON.stringify(afterRemove));
+
+    // A value that is not valid yet keeps the page unsaved after its card is
+    // closed, and Save says which field holds it. Saved first, so that value
+    // is the only thing unsaved.
+    await a11y.locator('button', { hasText: 'Save' }).last().click();
+    await a11y.waitForTimeout(400);
+    check('the control: the page is saved before the bad value is typed', !(await a11y.title()).startsWith('●'), await a11y.title());
+    const openStub = async () => {
+      if ((await a11y.locator('.conn--open').count()) === 0) await header('Stub').click();
+      await a11y.locator('.conn--open details.advanced').evaluate((node) => (node.open = true));
+    };
+    await openStub();
+    const headers = a11y.getByRole('textbox', { name: 'Extra headers' });
+    await headers.fill('{"X-Broken": ');
+    const describedBy = await headers.evaluate((node) =>
+      (node.getAttribute('aria-describedby') ?? '').split(' ').map((id) => document.getElementById(id)?.textContent ?? ''));
+    check('the error is part of the field\'s description while it shows',
+      describedBy.some((text) => /^Must be a JSON object/.test(text)), JSON.stringify(describedBy));
+    await header('Stub').click();
+    check('with its card closed the page still counts as unsaved', (await a11y.title()).startsWith('●'), await a11y.title());
+    await a11y.locator('button', { hasText: 'Save' }).last().click();
+    await a11y.waitForTimeout(400);
+    check('Save refuses and names the field', /Extra headers/.test((await footer()) ?? ''), JSON.stringify(await footer()));
+    check('the refusal is announced', /Extra headers/.test((await a11y.locator('#pk-alert').textContent().catch(() => '')) ?? ''));
+    check('storage is unchanged', JSON.stringify((await stored())?.connections?.[0]?.extraHeaders) === '{}', JSON.stringify((await stored())?.connections?.[0]?.extraHeaders));
+    check('the card opens again on the field, with what was typed',
+      await headers.evaluate((node) => node === document.activeElement && node.value === '{"X-Broken": ', null, { timeout: 2000 }).catch(() => false),
+      await headers.inputValue({ timeout: 2000 }).catch(() => 'field not shown'));
+    await openStub();
+    await headers.fill('{}');
+
+    // Max output tokens: a whole number of 1 or more, and a value that is not
+    // one holds Save back instead of being stored rounded.
+    const maxTokens = a11y.getByRole('spinbutton', { name: 'Max output tokens' });
+    await maxTokens.fill('0.4');
+    check('0.4 output tokens is refused on the spot', await a11y.locator('.conn--open .field__hint--error:visible', { hasText: 'whole number' }).count() === 1);
+    await a11y.locator('button', { hasText: 'Save' }).last().click();
+    await a11y.waitForTimeout(400);
+    check('and Save stores nothing', (await stored())?.connections?.[0]?.maxOutputTokens === 512, String((await stored())?.connections?.[0]?.maxOutputTokens));
+    await openStub();
+    await maxTokens.fill('512');
+
+    // The unsaved line is a live region: written on every key, it was read out on every key.
+    const nameField = a11y.locator('[data-conn-name-for="test-connection"]');
+    await nameField.click();
+    await nameField.press('End');
+    await a11y.keyboard.type('x');
+    await a11y.waitForTimeout(100);
+    await a11y.evaluate(() => {
+      window.__pkMutations = 0;
+      new MutationObserver((records) => (window.__pkMutations += records.length))
+        .observe(document.querySelector('.footer .status'), { attributes: true, childList: true, characterData: true, subtree: true });
+    });
+    await a11y.keyboard.type('abcde');
+    await a11y.waitForTimeout(200);
+    const mutations = await a11y.evaluate(() => window.__pkMutations);
+    check('five more keys leave the unsaved line alone', mutations <= 1, `${mutations} mutation record(s)`);
+
+    // The enable box is not inside <summary>, and still sits on its row.
+    await a11y.locator('h1').click();
+    const inSummary = await a11y.locator('details.action summary input').count();
+    check('no action has a control inside its summary', inSummary === 0, `${inSummary} inside`);
+    const enable = a11y.getByRole('checkbox', { name: 'Fix grammar', exact: true });
+    const row = await a11y.locator('details.action summary').first().boundingBox();
+    const box = await enable.boundingBox().catch(() => null);
+    check('the enable box keeps the action\'s name and its place on the row',
+      !!box && !!row && box.y >= row.y && box.y + box.height <= row.y + row.height && box.x > row.x && box.x < row.x + 40,
+      JSON.stringify({ box, row }));
+
+    // A notice drawn by a render is read out through the page's own region.
+    await a11y.locator('details.action').first().evaluate((node) => (node.open = true));
+    await a11y.locator('.shortcut button', { hasText: /^Suggest (one|another)$/ }).first().click();
+    const said = (await a11y.locator('#pk-status').textContent().catch(() => '')) ?? '';
+    check('a key set by "Suggest" is announced', /^Set to /.test(said), JSON.stringify(said));
+    check('and focus stays on the key', await a11y.evaluate(() => document.activeElement?.getAttribute('data-shortcut-for') === 'fix-grammar'));
+
+    await a11y.close();
+    await page.evaluate(async (settings) => chrome.storage.local.set({ 'proofkey:settings': settings }), settingsFor('chat_completions'));
   }
 
   // ------------------------------------------ toolbar popup and local usage
@@ -2625,6 +2818,20 @@ async function run() {
     await popup.locator('#pk-autocorrect-toggle').uncheck();
     await popup.waitForTimeout(500);
     check('and off', (await stored()).liveCheck.autoCorrect === false, String((await stored()).liveCheck.autoCorrect));
+
+    // From the keyboard: the popup redraws after the switch, and the switch
+    // that was pressed keeps focus rather than handing it to the popup's body.
+    await popup.locator('#pk-autocorrect-toggle').focus();
+    await popup.keyboard.press('Space');
+    await popup.waitForTimeout(500);
+    check('Space on a switch keeps focus on that switch after the redraw',
+      (await popup.evaluate(() => document.activeElement?.id)) === 'pk-autocorrect-toggle' && (await stored()).liveCheck.autoCorrect === true,
+      String(await popup.evaluate(() => document.activeElement?.id || document.activeElement?.tagName)));
+    await popup.keyboard.press('Space');
+    await popup.waitForTimeout(500);
+    check('and pressed again, turns it off still focused',
+      (await popup.evaluate(() => document.activeElement?.id)) === 'pk-autocorrect-toggle' && (await stored()).liveCheck.autoCorrect === false);
+    check('the usage Reset says what it resets', /usage/i.test((await popup.locator('#pk-usage-reset').getAttribute('aria-label')) ?? ''));
 
     const run = await page.evaluate(() => chrome.runtime.sendMessage({ type: 'proofkey:run', actionId: 'fix-grammar', text: 'Their is alot to do.' }));
     check('a run through the stub succeeds', run?.ok === true, JSON.stringify(run));

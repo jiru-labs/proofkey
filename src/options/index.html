@@ -16,6 +16,11 @@
       <div id="app"></div>
     </main>
 
+    <!-- Outside #app, which every render replaces: a live region drawn already
+         filled is not read out, so notices are written here after a render. -->
+    <div id="pk-status" class="visually-hidden" role="status" aria-live="polite"></div>
+    <div id="pk-alert" class="visually-hidden" role="alert"></div>
+
     <script type="module" src="./options.ts"></script>
   </body>
 </html>

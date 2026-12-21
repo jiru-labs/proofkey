@@ -7,6 +7,7 @@
   --muted: #505868;
   --border: #dfe3ea;
   --border-strong: #c6ccd8;
+  --input-border: #858d9e;
   --accent: #4f46e5;
   --accent-hover: #4338ca;
   --accent-fg: #ffffff;
@@ -25,8 +26,9 @@
     --muted: #9aa3b5;
     --border: #2a2f3a;
     --border-strong: #3a4150;
+    --input-border: #6b7385;
     --accent: #818cf8;
-    --accent-hover: #6366f1;
+    --accent-hover: #a5b4fc;
     --accent-fg: #0d0f14;
     --warn: #fbbf24;
     --warn-bg: #2d2410;
@@ -90,7 +92,7 @@ select {
   font: inherit;
   color: var(--fg);
   background: var(--bg);
-  border: 1px solid var(--border-strong);
+  border: 1px solid var(--input-border);
   border-radius: 6px;
 }
 

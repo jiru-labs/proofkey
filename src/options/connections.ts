@@ -22,23 +22,29 @@ import {
 import { connectionFromPreset } from '../core/storage';
 import type { AuthStyle, Connection, PresetId } from '../core/types';
 import {
+  announce,
   button,
   checkbox,
   clear,
+  confirmButton,
   el,
+  errorNode,
   field,
   input,
   nextFieldId,
   parseJsonObject,
+  parsePositiveInt,
   parseStringRecord,
   section,
   select,
   textarea,
 } from './dom';
 import {
+  bindDraft,
   BUILTIN_POLL_MS,
   BUILTIN_STALL_MS,
   builtinCardProblem,
+  dropDrafts,
   ensureOriginPermission,
   store,
 } from './state';
@@ -65,17 +71,21 @@ export function renderConnections(): HTMLElement {
     el(
       'div',
       { class: 'row row--end' },
-      button(
-        '+ Add provider',
-        () => {
-          const connection = connectionFromPreset('custom', 'New provider');
-          store.settings.connections.push(connection);
-          store.expandedConnectionId = connection.id;
-          store.pendingFocusSelector = `[data-conn-name-for="${CSS.escape(connection.id)}"]`;
-          store.render();
-        },
-        'ghost',
-      ),
+      (() => {
+        const add = button(
+          '+ Add provider',
+          () => {
+            const connection = connectionFromPreset('custom', 'New provider');
+            store.settings.connections.push(connection);
+            store.expandedConnectionId = connection.id;
+            store.pendingFocusSelector = `[data-conn-name-for="${CSS.escape(connection.id)}"]`;
+            store.render();
+          },
+          'ghost',
+        );
+        add.dataset.addProvider = '';
+        return add;
+      })(),
     ),
   );
 }
@@ -180,7 +190,7 @@ function renderConnectionCard(connection: Connection, index: number): HTMLElemen
     {
       class: 'conn__header',
       type: 'button',
-      dataset: { connToggle: connection.id },
+      dataset: { connToggle: connection.id, focusKey: 'toggle' },
       attrs: { 'aria-expanded': String(isExpanded), 'aria-controls': bodyId },
       on: { click: () => toggle(connection.id) },
     },
@@ -206,7 +216,11 @@ function renderConnectionCard(connection: Connection, index: number): HTMLElemen
   problemNotice.hidden = !problem;
 
   const handles: CardHeaderHandles = { nameEl, modelEl, warnBadge, problemNotice };
-  const card = el('div', { class: `conn ${isExpanded ? 'conn--open' : ''}` }, header);
+  const card = el(
+    'div',
+    { class: `conn ${isExpanded ? 'conn--open' : ''}`, dataset: { focusScope: `conn:${connection.id}` } },
+    header,
+  );
   if (isExpanded) {
     const body = renderConnectionBody(connection, index, handles);
     body.id = bodyId;
@@ -223,7 +237,9 @@ function syncCardLive(connection: Connection, handles: CardHeaderHandles): void 
   const problem = validateConnection(connection) ?? builtinCardProblem(connection);
   handles.warnBadge.hidden = !problem;
   handles.problemNotice.hidden = !problem;
-  handles.problemNotice.textContent = problem ?? '';
+  // A live region: written on every key typed in the card, it would be read
+  // out again on every key.
+  if (handles.problemNotice.textContent !== (problem ?? '')) handles.problemNotice.textContent = problem ?? '';
 }
 
 function toggle(id: string): void {
@@ -365,57 +381,48 @@ function renderRemoteFields(connection: Connection, handles: CardHeaderHandles):
   apiKeyInput.setAttribute('aria-describedby', keyHint.id);
 
   // Numeric fields with explicit inline validation.
-  const maxTokensError = el('p', {
-    class: 'field__hint field__hint--error',
-    attrs: { role: 'alert' },
-  });
-  maxTokensError.hidden = true;
+  const revealAdvanced = (): void => {
+    store.expandedConnectionId = connection.id;
+    store.openAdvancedIds.add(connection.id);
+  };
+  const maxTokensError = errorNode();
   const maxTokensInput = input(String(connection.maxOutputTokens), {
     type: 'number',
     attrs: { min: '1', step: '1' },
-    on: {
-      input: (e) => {
-        const node = e.target as HTMLInputElement;
-        const parsed = Number(node.value);
-        const valid = node.value.trim() !== '' && Number.isFinite(parsed) && parsed > 0;
-        node.classList.toggle('input--invalid', !valid);
-        node.setAttribute('aria-invalid', String(!valid));
-        maxTokensError.hidden = valid;
-        maxTokensError.textContent = valid ? '' : 'Enter a number greater than 0.';
-        if (valid) connection.maxOutputTokens = Math.round(parsed);
-      },
+  });
+  bindDraft(
+    maxTokensInput,
+    maxTokensError,
+    {
+      key: `${connection.id}:maxOutputTokens`,
+      label: 'Max output tokens',
+      reveal: revealAdvanced,
+      check: (raw) => (parsePositiveInt(raw) === null ? 'Enter a whole number, 1 or more.' : ''),
     },
-  });
+    (raw) => (connection.maxOutputTokens = parsePositiveInt(raw)!),
+  );
 
-  const tempError = el('p', {
-    class: 'field__hint field__hint--error',
-    attrs: { role: 'alert' },
-  });
-  tempError.hidden = true;
+  const tempError = errorNode();
   const tempInput = input(connection.temperature === undefined ? '' : String(connection.temperature), {
     placeholder: 'leave empty to omit',
-    on: {
-      input: (e) => {
-        const node = e.target as HTMLInputElement;
-        const raw = node.value.trim();
-        if (!raw) {
-          node.classList.remove('input--invalid');
-          node.setAttribute('aria-invalid', 'false');
-          tempError.hidden = true;
-          tempError.textContent = '';
-          connection.temperature = undefined;
-          return;
-        }
-        const parsed = Number(raw);
-        const valid = Number.isFinite(parsed) && parsed >= 0 && parsed <= 2;
-        node.classList.toggle('input--invalid', !valid);
-        node.setAttribute('aria-invalid', String(!valid));
-        tempError.hidden = valid;
-        tempError.textContent = valid ? '' : 'Enter a number between 0 and 2, or leave empty.';
-        if (valid) connection.temperature = parsed;
+  });
+  bindDraft(
+    tempInput,
+    tempError,
+    {
+      key: `${connection.id}:temperature`,
+      label: 'Temperature',
+      reveal: revealAdvanced,
+      check: (raw) => {
+        if (!raw.trim()) return '';
+        const parsed = Number(raw.trim());
+        return Number.isFinite(parsed) && parsed >= 0 && parsed <= 2
+          ? ''
+          : 'Enter a number between 0 and 2, or leave empty.';
       },
     },
-  });
+    (raw) => (connection.temperature = raw.trim() ? Number(raw.trim()) : undefined),
+  );
 
   const advancedDetails = el(
     'details',
@@ -506,6 +513,8 @@ function renderRemoteFields(connection: Connection, handles: CardHeaderHandles):
       thinkingNote(connection),
     ),
     jsonField(
+      connection,
+      'extraHeaders',
       'Extra headers',
       connection.extraHeaders,
       true,
@@ -515,6 +524,8 @@ function renderRemoteFields(connection: Connection, handles: CardHeaderHandles):
       'JSON object with text values. Added to every request — useful for gateways that need attribution or routing headers.',
     ),
     jsonField(
+      connection,
+      'extraBody',
       'Extra body fields',
       connection.extraBody,
       false,
@@ -522,6 +533,8 @@ function renderRemoteFields(connection: Connection, handles: CardHeaderHandles):
       'JSON object merged into the request body, e.g. provider routing preferences.',
     ),
     jsonField(
+      connection,
+      'extraQuery',
       'Extra query parameters',
       connection.extraQuery,
       true,
@@ -583,38 +596,40 @@ function renderRemoteFields(connection: Connection, handles: CardHeaderHandles):
 }
 
 function jsonField(
+  connection: Connection,
+  name: 'extraHeaders' | 'extraBody' | 'extraQuery',
   label: string,
   value: Record<string, unknown>,
   stringValuesOnly: boolean,
   onValid: (value: Record<string, unknown>) => void,
   hint: string,
 ): HTMLElement {
-  const errNode = el('p', {
-    class: 'field__hint field__hint--error',
-    attrs: { role: 'alert' },
-  });
-  errNode.hidden = true;
+  const errNode = errorNode();
+  const parse = (raw: string) => (stringValuesOnly ? parseStringRecord(raw) : parseJsonObject(raw));
 
   const area = textarea(Object.keys(value).length ? JSON.stringify(value, null, 2) : '', {
     rows: 3,
     placeholder: '{}',
-    on: {
-      input: (e) => {
-        const node = e.target as HTMLTextAreaElement;
-        const parsed = stringValuesOnly ? parseStringRecord(node.value) : parseJsonObject(node.value);
-        const valid = parsed !== null;
-        node.classList.toggle('input--invalid', !valid);
-        node.setAttribute('aria-invalid', String(!valid));
-        errNode.hidden = valid;
-        errNode.textContent = valid
+  });
+  bindDraft(
+    area,
+    errNode,
+    {
+      key: `${connection.id}:${name}`,
+      label,
+      reveal: () => {
+        store.expandedConnectionId = connection.id;
+        store.openAdvancedIds.add(connection.id);
+      },
+      check: (raw) =>
+        parse(raw) !== null
           ? ''
           : stringValuesOnly
             ? 'Must be a JSON object of plain values (e.g. {"X-Key": "value"}).'
-            : 'Must be a valid JSON object (e.g. {"key": "value"}).';
-        if (parsed) onValid(parsed);
-      },
+            : 'Must be a valid JSON object (e.g. {"key": "value"}).',
     },
-  });
+    (raw) => onValid(parse(raw)!),
+  );
 
   return el('div', {}, field(label, area, hint), errNode);
 }
@@ -666,7 +681,13 @@ function removeConnection(connection: Connection): void {
   fetchControllers.delete(connection.id);
   document.getElementById(`models-${connection.id}`)?.remove();
   store.openAdvancedIds.delete(connection.id);
+  dropDrafts(`${connection.id}:`);
+  // Focus goes to the card that took this one's place, else the one above,
+  // else "+ Add provider": never to the page body with the removed card.
+  const at = store.settings.connections.findIndex((c) => c.id === connection.id);
   store.settings.connections = store.settings.connections.filter((c) => c.id !== connection.id);
+  const next = store.settings.connections[at] ?? store.settings.connections[at - 1];
+  store.pendingFocusSelector = next ? `[data-conn-toggle="${CSS.escape(next.id)}"]` : '[data-add-provider]';
   store.settings.fallbackConnectionIds = store.settings.fallbackConnectionIds.filter(
     (id) => id !== connection.id,
   );
@@ -694,33 +715,10 @@ function connectionActions(
     'secondary',
   );
 
-  // Two-step inline confirmation when removing a provider that holds an API key.
-  let removeControl: HTMLElement | null = null;
-  if (total > 1) {
-    if (connection.apiKey.trim()) {
-      const wrap = el('div', { class: 'row' });
-      const showInitial = (): void => {
-        clear(wrap);
-        wrap.append(
-          button(
-            'Remove',
-            () => {
-              clear(wrap);
-              wrap.append(
-                button('Confirm remove', () => removeConnection(connection), 'danger'),
-                button('Cancel', showInitial, 'ghost'),
-              );
-            },
-            'danger',
-          ),
-        );
-      };
-      showInitial();
-      removeControl = wrap;
-    } else {
-      removeControl = button('Remove', () => removeConnection(connection), 'danger');
-    }
-  }
+  // Two-step inline confirmation: a provider holds settings that took typing
+  // to get right even when it holds no key, and there is no undo.
+  const removeControl =
+    total > 1 ? confirmButton('Remove', 'Confirm remove', () => removeConnection(connection)) : null;
 
   const moveUp =
     total > 1 && index > 0
@@ -798,19 +796,22 @@ function renderInBrowserFields(): (Node | null)[] {
     max: 1,
     value: 0,
     dataset: { inBrowserProgress: '' },
+    attrs: { 'aria-label': 'In-browser model download' },
   });
   let confirmingDelete = false;
 
   const download = button(
     `Download model (${(IN_BROWSER_DOWNLOAD_BYTES / 1e9).toFixed(1)} GB from ${IN_BROWSER_DOWNLOAD_HOST})`,
-    () => void act('download'),
+    () => void act('download', true),
     'primary',
   );
+  // Each of these hides the button that was clicked, so each says where focus goes.
   const remove = button(
     'Remove the downloaded model',
     () => {
       confirmingDelete = true;
       paint();
+      confirmRemove.focus();
     },
     'danger',
   );
@@ -818,7 +819,7 @@ function renderInBrowserFields(): (Node | null)[] {
     `Confirm remove (${(IN_BROWSER_DOWNLOAD_BYTES / 1e9).toFixed(1)} GB)`,
     () => {
       confirmingDelete = false;
-      void act('delete');
+      void act('delete', true);
     },
     'danger',
   );
@@ -827,6 +828,7 @@ function renderInBrowserFields(): (Node | null)[] {
     () => {
       confirmingDelete = false;
       paint();
+      remove.focus();
     },
     'ghost',
   );
@@ -866,7 +868,7 @@ function renderInBrowserFields(): (Node | null)[] {
     }
   };
 
-  const act = async (op: 'download' | 'delete'): Promise<void> => {
+  const act = async (op: 'download' | 'delete', refocus = false): Promise<void> => {
     download.disabled = remove.disabled = confirmRemove.disabled = true;
     try {
       store.inBrowserState = await askInBrowser(op);
@@ -875,6 +877,11 @@ function renderInBrowserFields(): (Node | null)[] {
     }
     if (!state.isConnected) return;
     paint();
+    if (refocus) {
+      // Mid-download neither button shows: the card's own toggle holds focus then.
+      const next = [download, remove].find((b) => !b.hidden) ?? state.closest('.conn')?.querySelector<HTMLElement>('[data-conn-toggle]');
+      next?.focus();
+    }
     void refresh();
   };
 
@@ -896,17 +903,20 @@ function renderInBrowserFields(): (Node | null)[] {
 // ------------------------------------------------------ local model finder
 
 function renderLocalFinder(): HTMLElement {
-  const status = el('div', {
-    dataset: { localFinderStatus: '' },
-    attrs: { role: 'status', 'aria-live': 'polite' },
-  });
+  // Not a live region: it is drawn already filled, which is not read out, so
+  // findLocalModel announces the result itself.
+  const status = el('div', { dataset: { localFinderStatus: '' } });
   if (store.localFinder) {
     status.className =
       store.localFinder.kind === 'error' ? 'field__hint field__hint--error' : 'field__hint';
     for (const line of store.localFinder.lines) status.append(el('p', { text: line }));
   }
-  const find = button('Find a model on this computer', findLocalModel, 'primary');
-  find.disabled = !!store.localFinder?.searching;
+  // aria-disabled rather than disabled: a disabled button drops focus, and the
+  // search re-renders the card twice while the user waits on this button.
+  const find = button('Find a model on this computer', () => {
+    if (!store.localFinder?.searching) findLocalModel();
+  }, 'primary');
+  find.setAttribute('aria-disabled', String(!!store.localFinder?.searching));
   const inside = button('Run a model inside this browser', useInBrowserModel, 'secondary');
   return el(
     'div',
@@ -931,6 +941,7 @@ function useInBrowserModel(): void {
   }
   store.settings.activeConnectionId = connection.id;
   store.expandedConnectionId = connection.id;
+  store.pendingFocusSelector = `[data-conn-toggle="${CSS.escape(connection.id)}"]`;
   store.render();
 }
 
@@ -954,7 +965,12 @@ function findLocalModel(): void {
     .catch((error: unknown) => {
       store.localFinder = { searching: false, lines: [String(error)], kind: 'error' };
     })
-    .finally(() => store.render());
+    .finally(() => {
+      store.render();
+      if (store.localFinder) {
+        announce(store.localFinder.lines.join(' '), store.localFinder.kind === 'error' ? 'alert' : 'status');
+      }
+    });
 }
 
 function adoptLocalServer(probes: LocalServerProbe[]): { lines: string[]; kind: 'ok' | 'error' | 'info' } {
@@ -1003,6 +1019,9 @@ function startBuiltinDownload(): void {
   });
   store.builtinDownload = { fraction: 0, movedAt: Date.now() };
   store.builtinDownloadError = null;
+  // The Download button hides once the download starts.
+  const card = store.settings.connections.find((c) => c.transport === 'chrome_builtin');
+  if (card) store.pendingFocusSelector = `[data-conn-toggle="${CSS.escape(card.id)}"]`;
   store.render();
   clearInterval(store.builtinDownloadPoll);
   store.builtinDownloadPoll = setInterval(() => {
@@ -1011,7 +1030,7 @@ function startBuiltinDownload(): void {
       if (state === 'available') {
         finishBuiltinDownload();
         store.builtinState = state;
-        store.render();
+        builtinChanged();
       } else {
         paintBuiltinProgress();
       }
@@ -1022,14 +1041,26 @@ function startBuiltinDownload(): void {
       if (!store.builtinDownload) return;
       finishBuiltinDownload();
       store.builtinState = await builtinAvailability();
-      store.render();
+      builtinChanged();
     },
     (error: unknown) => {
       if (!store.builtinDownload) return;
       finishBuiltinDownload(error);
-      store.render();
+      builtinChanged();
     },
   );
+}
+
+/** Repaints the open built-in card's model line, for a change nobody clicked. */
+let paintBuiltinCard: (() => void) | null = null;
+
+/**
+ * The card shows the new state at once, in place; the rest of the page (the
+ * card's badge, its warning) waits for a render until nobody is typing.
+ */
+function builtinChanged(): void {
+  paintBuiltinCard?.();
+  store.renderWhenIdle();
 }
 
 function paintBuiltinProgress(): void {
@@ -1065,6 +1096,7 @@ function renderBuiltinFields(): (Node | null)[] {
     max: 1,
     value: store.builtinDownload?.fraction ?? 0,
     dataset: { builtinProgress: '' },
+    attrs: { 'aria-label': "Chrome's model download" },
   });
   const download = button('Download model', startBuiltinDownload, 'primary');
   const finder = renderLocalFinder();
@@ -1098,6 +1130,9 @@ function renderBuiltinFields(): (Node | null)[] {
             : (builtinProblem(current) ?? '');
   };
   paint();
+  paintBuiltinCard = () => {
+    if (state.isConnected) paint();
+  };
 
   clearTimeout(store.builtinBgPoll);
   const poll = async (): Promise<void> => {
@@ -1106,7 +1141,8 @@ function renderBuiltinFields(): (Node | null)[] {
     if (!state.isConnected || store.builtinDownload) return;
     if (latest !== store.builtinState) {
       store.builtinState = latest;
-      if (!store.cancelRecording) store.render();
+      paint();
+      if (!store.cancelRecording) store.renderWhenIdle();
     } else if (latest === 'downloading') {
       store.builtinBgPoll = setTimeout(() => void poll(), BUILTIN_POLL_MS);
     }
@@ -1132,6 +1168,8 @@ function applyPreset(connection: Connection, presetId: PresetId): void {
   fetchControllers.get(connection.id)?.abort();
   fetchControllers.delete(connection.id);
   switchPreset(connection, presetId, LOCAL_SERVERS);
+  // The fields those drafts belonged to may not exist for the new provider.
+  dropDrafts(`${connection.id}:`);
   store.render();
 }
 

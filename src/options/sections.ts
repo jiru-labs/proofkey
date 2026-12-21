@@ -13,9 +13,12 @@ import {
 } from '../core/storage';
 import type { PresetId, WritingProfile } from '../core/types';
 import {
+  announce,
   button,
   checkbox,
+  confirmButton,
   el,
+  errorNode,
   field,
   input,
   lines,
@@ -27,6 +30,7 @@ import {
 import { renderOriginsField } from './originsField';
 import { renderShortcutRow, takenChords } from './shortcutRecorder';
 import {
+  bindDraft,
   DEFAULT_ACTION_COMMAND,
   IS_MAC,
   isDirty,
@@ -167,17 +171,28 @@ export function renderActions(): HTMLElement {
     const overridden = isBuiltIn && !!store.settings.builtInOverrides[action.id]?.systemPrompt;
     const conflicted = !!action.shortcut && conflicts.has(action.shortcut);
 
-    const enabledBox = checkbox(action.label, action.enabled, (enabled) => {
-      setActionEnabled(action.id, isBuiltIn, enabled);
-      // Re-evaluate shortcut conflicts and stranded-key counts when toggling an action with a shortcut.
-      if (action.shortcut) {
-        store.pendingFocusSelector = `[data-action-enabled="${CSS.escape(action.id)}"]`;
-        store.render();
-      }
+    // The box sits outside <summary>, drawn over its row (options.css): a
+    // control inside a summary is announced as part of the summary's name,
+    // and its clicks fight the summary's own toggle.
+    const nameId = `action-name-${action.id}`;
+    const summaryLabelSpan = el('span', { class: 'action__name', id: nameId, text: action.label });
+    const enabledInput = el('input', {
+      type: 'checkbox',
+      class: 'action__enabled',
+      checked: action.enabled,
+      dataset: { actionEnabled: action.id, focusKey: 'enabled' },
+      attrs: { 'aria-labelledby': nameId },
+      on: {
+        change: (event) => {
+          setActionEnabled(action.id, isBuiltIn, (event.target as HTMLInputElement).checked);
+          // Re-evaluate shortcut conflicts and stranded-key counts when toggling an action with a shortcut.
+          if (action.shortcut) {
+            store.pendingFocusSelector = `[data-action-enabled="${CSS.escape(action.id)}"]`;
+            store.render();
+          }
+        },
+      },
     });
-    const enabledInput = enabledBox.querySelector('input');
-    if (enabledInput) enabledInput.dataset.actionEnabled = action.id;
-    const summaryLabelSpan = enabledBox.querySelector('span');
 
     const nameField = isBuiltIn
       ? null
@@ -199,82 +214,92 @@ export function renderActions(): HTMLElement {
 
     list.append(
       el(
-        'details',
-        {
-          class: 'action',
-          open: store.openActionIds.has(action.id),
-          on: {
-            toggle: (event) => {
-              const open = (event.target as HTMLDetailsElement).open;
-              if (open) store.openActionIds.add(action.id);
-              else store.openActionIds.delete(action.id);
+        'div',
+        { class: 'action-item', dataset: { focusScope: `action:${action.id}` } },
+        el('span', { class: 'action__toggle' }, enabledInput),
+        el(
+          'details',
+          {
+            class: 'action',
+            open: store.openActionIds.has(action.id),
+            on: {
+              toggle: (event) => {
+                const open = (event.target as HTMLDetailsElement).open;
+                if (open) store.openActionIds.add(action.id);
+                else store.openActionIds.delete(action.id);
+              },
             },
           },
-        },
-        el(
-          'summary',
-          { class: 'action__summary' },
-          el('span', { on: { click: (event) => event.stopPropagation() } }, enabledBox),
-          overridden ? el('span', { class: 'badge', text: 'edited' }) : null,
-          action.shortcut
-            ? el('span', {
-                class: `badge badge--key ${conflicted ? 'badge--warn' : ''}`,
-                text: shortcutLabel(action.shortcut),
-              })
-            : null,
-          store.settings.defaultActionId === action.id
-            ? el('span', {
-                class: 'badge badge--active',
-                text: globalCommand ? `${shortcutLabel(globalCommand.chord)} · default` : 'default',
-              })
-            : null,
-        ),
-        nameField,
-        textarea(action.systemPrompt, {
-          rows: 8,
-          attrs: { 'aria-label': `Prompt for ${action.label}` },
-          on: {
-            input: (e) => setActionPrompt(action.id, isBuiltIn, (e.target as HTMLTextAreaElement).value),
-          },
-        }),
-        renderShortcutRow(action, conflicts),
-        el(
-          'div',
-          { class: 'row row--end' },
-          store.settings.defaultActionId === action.id
-            ? null
-            : button(
-                globalCommand ? `Run this on ${shortcutLabel(globalCommand.chord)}` : 'Make default',
-                () => {
-                  store.settings.defaultActionId = action.id;
-                  store.render();
-                },
-                'ghost',
-              ),
-          overridden
-            ? button(
-                'Reset to default',
-                () => {
-                  delete store.settings.builtInOverrides[action.id]?.systemPrompt;
-                  store.render();
-                },
-                'ghost',
-              )
-            : null,
-          isBuiltIn
-            ? null
-            : button(
-                'Delete',
-                () => {
+          el(
+            'summary',
+            { class: 'action__summary' },
+            el('span', { class: 'action__check-slot' }),
+            summaryLabelSpan,
+            overridden ? el('span', { class: 'badge', text: 'edited' }) : null,
+            action.shortcut
+              ? el('span', {
+                  class: `badge badge--key ${conflicted ? 'badge--warn' : ''}`,
+                  text: shortcutLabel(action.shortcut),
+                })
+              : null,
+            store.settings.defaultActionId === action.id
+              ? el('span', {
+                  class: 'badge badge--active',
+                  text: globalCommand ? `${shortcutLabel(globalCommand.chord)} · default` : 'default',
+                })
+              : null,
+          ),
+          nameField,
+          textarea(action.systemPrompt, {
+            rows: 8,
+            dataset: { actionPromptFor: action.id, focusKey: 'prompt' },
+            attrs: { 'aria-label': `Prompt for ${action.label}` },
+            on: {
+              input: (e) => setActionPrompt(action.id, isBuiltIn, (e.target as HTMLTextAreaElement).value),
+            },
+          }),
+          renderShortcutRow(action, conflicts),
+          el(
+            'div',
+            { class: 'row row--end' },
+            store.settings.defaultActionId === action.id
+              ? null
+              : button(
+                  globalCommand ? `Run this on ${shortcutLabel(globalCommand.chord)}` : 'Make default',
+                  () => {
+                    store.settings.defaultActionId = action.id;
+                    store.render();
+                  },
+                  'ghost',
+                ),
+            overridden
+              ? confirmButton(
+                  'Reset to default',
+                  'Confirm reset',
+                  () => {
+                    delete store.settings.builtInOverrides[action.id]?.systemPrompt;
+                    store.pendingFocusSelector = `[data-action-prompt-for="${CSS.escape(action.id)}"]`;
+                    store.render();
+                  },
+                  'ghost',
+                )
+              : null,
+            isBuiltIn
+              ? null
+              : confirmButton('Delete', 'Confirm delete', () => {
+                  const next = actions[actions.findIndex((a) => a.id === action.id) + 1];
                   store.settings.customActions = store.settings.customActions.filter((a) => a.id !== action.id);
                   store.openActionIds.delete(action.id);
                   if (store.settings.defaultActionId === action.id) {
                     store.settings.defaultActionId = DEFAULT_ACTION_ID;
                   }
+                  // Into the action that took its place; the last one goes to "+ Add action".
+                  store.pendingFocusSelector = next
+                    ? `[data-focus-scope="action:${CSS.escape(next.id)}"] summary`
+                    : '[data-add-action]';
                   store.render();
-                },
-                'danger',
-              ),
+                }),
+          ),
         ),
       ),
     );
@@ -344,25 +369,31 @@ export function renderActions(): HTMLElement {
       'div',
       { class: 'row row--end' },
       button('Browser shortcut settings', openShortcutSettings, 'ghost'),
-      button(
-        '+ Add action',
-        () => {
-          const id = `custom-${newConnectionId().slice(0, 8)}`;
-          store.settings.customActions.push({
-            id,
-            label: 'My action',
-            systemPrompt: 'Rewrite the text so that…',
-            enabled: true,
-          });
-          store.openActionIds.add(id);
-          store.pendingFocusSelector = `[data-action-name-for="${CSS.escape(id)}"]`;
-          store.render();
-        },
-        'ghost',
-      ),
+      addActionButton(),
     ),
     renderShortcutOrigins(),
   );
+}
+
+function addActionButton(): HTMLButtonElement {
+  const add = button(
+    '+ Add action',
+    () => {
+      const id = `custom-${newConnectionId().slice(0, 8)}`;
+      store.settings.customActions.push({
+        id,
+        label: 'My action',
+        systemPrompt: 'Rewrite the text so that…',
+        enabled: true,
+      });
+      store.openActionIds.add(id);
+      store.pendingFocusSelector = `[data-action-name-for="${CSS.escape(id)}"]`;
+      store.render();
+    },
+    'ghost',
+  );
+  add.dataset.addAction = '';
+  return add;
 }
 
 function renderShortcutOrigins(): HTMLElement {
@@ -463,27 +494,33 @@ export function renderLiveCheck(): HTMLElement {
     }
   };
 
-  const debounceErr = el('p', { class: 'field__hint field__hint--error', attrs: { role: 'alert' } });
-  debounceErr.hidden = true;
+  const revealTiming = (): void => {
+    store.liveTimingOpen = true;
+  };
+  const debounceErr = errorNode();
   const debounceInput = input(String(liveCheck.debounceMs), {
     type: 'number',
     attrs: { min: String(MIN_LIVE_CHECK_PAUSE_MS), step: '50' },
-    on: {
-      input: (e) => {
-        const node = e.target as HTMLInputElement;
-        const value = Number(node.value);
-        const valid = node.value.trim() !== '' && Number.isFinite(value) && value >= MIN_LIVE_CHECK_PAUSE_MS;
-        node.classList.toggle('input--invalid', !valid);
-        node.setAttribute('aria-invalid', String(!valid));
-        debounceErr.hidden = valid;
-        debounceErr.textContent = valid ? '' : `Enter at least ${MIN_LIVE_CHECK_PAUSE_MS} ms.`;
-        if (valid) {
-          liveCheck.debounceMs = Math.round(value);
-          syncPaceUI();
-        }
+  });
+  const syncDebounce = bindDraft(
+    debounceInput,
+    debounceErr,
+    {
+      key: 'live:debounceMs',
+      label: 'Wait after typing (milliseconds)',
+      reveal: revealTiming,
+      check: (raw) => {
+        const value = Number(raw);
+        return raw.trim() !== '' && Number.isFinite(value) && value >= MIN_LIVE_CHECK_PAUSE_MS
+          ? ''
+          : `Enter at least ${MIN_LIVE_CHECK_PAUSE_MS} ms.`;
       },
     },
-  });
+    (raw) => {
+      liveCheck.debounceMs = Math.round(Number(raw));
+      syncPaceUI();
+    },
+  );
 
   const paceRow = el(
     'div',
@@ -503,13 +540,8 @@ export function renderLiveCheck(): HTMLElement {
         attrs: { 'aria-pressed': String(liveCheck.debounceMs === ms) },
         on: {
           click: () => {
-            liveCheck.debounceMs = ms;
             debounceInput.value = String(ms);
-            debounceInput.classList.remove('input--invalid');
-            debounceInput.setAttribute('aria-invalid', 'false');
-            debounceErr.hidden = true;
-            debounceErr.textContent = '';
-            syncPaceUI();
+            syncDebounce(String(ms));
           },
         },
       });
@@ -518,24 +550,25 @@ export function renderLiveCheck(): HTMLElement {
     }),
   );
 
-  const minCharsErr = el('p', { class: 'field__hint field__hint--error', attrs: { role: 'alert' } });
-  minCharsErr.hidden = true;
+  const minCharsErr = errorNode();
   const minCharsInput = input(String(liveCheck.minChars), {
     type: 'number',
     attrs: { min: '0', step: '1' },
-    on: {
-      input: (e) => {
-        const node = e.target as HTMLInputElement;
-        const value = Number(node.value);
-        const valid = node.value.trim() !== '' && Number.isFinite(value) && value >= 0;
-        node.classList.toggle('input--invalid', !valid);
-        node.setAttribute('aria-invalid', String(!valid));
-        minCharsErr.hidden = valid;
-        minCharsErr.textContent = valid ? '' : 'Enter 0 or more.';
-        if (valid) liveCheck.minChars = Math.round(value);
+  });
+  bindDraft(
+    minCharsInput,
+    minCharsErr,
+    {
+      key: 'live:minChars',
+      label: 'Skip text shorter than (characters)',
+      reveal: revealTiming,
+      check: (raw) => {
+        const value = Number(raw);
+        return raw.trim() !== '' && Number.isFinite(value) && value >= 0 ? '' : 'Enter 0 or more.';
       },
     },
-  });
+    (raw) => (liveCheck.minChars = Math.round(Number(raw))),
+  );
 
   return section(
     'Live checking',
@@ -682,12 +715,12 @@ export function renderBackup(): HTMLElement {
       button('Import from a file…', () => fileInput.click()),
       fileInput,
     ),
+    // Drawn already filled, so not a live region: showBackupNotice reads it out.
     store.backupNotice
       ? el('p', {
           class: `status status--${store.backupNotice.kind}`,
           text: store.backupNotice.text,
           dataset: { settingsFile: 'notice' },
-          attrs: { role: 'status', 'aria-live': 'polite' },
         })
       : null,
   );
@@ -714,11 +747,16 @@ function exportSettingsFile(): void {
     file.leftOut.fields ? plural(file.leftOut.fields, 'extra field', 'extra fields') : '',
   ].filter(Boolean);
   const unsaved = isDirty() ? ' It holds this page as it is now, including changes not saved yet.' : '';
-  store.backupNotice = {
+  showBackupNotice({
     kind: 'ok',
     text: `Exported ${file.fileName}.${parts.length ? ` Left out: ${parts.join(' and ')}.` : ''}${unsaved}`,
-  };
+  });
+}
+
+function showBackupNotice(notice: NonNullable<typeof store.backupNotice>): void {
+  store.backupNotice = notice;
   store.render();
+  announce(notice.text, notice.kind === 'error' ? 'alert' : 'status');
 }
 
 async function importSettingsFile(file: File): Promise<void> {
@@ -726,18 +764,16 @@ async function importSettingsFile(file: File): Promise<void> {
   try {
     text = await file.text();
   } catch (error) {
-    store.backupNotice = {
+    showBackupNotice({
       kind: 'error',
       text: `Could not read ${file.name}: ${error instanceof Error ? error.message : String(error)}`,
-    };
-    store.render();
+    });
     return;
   }
 
   const parsed = parseBackup(text, defaultSettings());
   if ('error' in parsed) {
-    store.backupNotice = { kind: 'error', text: `Nothing was imported. ${parsed.error}` };
-    store.render();
+    showBackupNotice({ kind: 'error', text: `Nothing was imported. ${parsed.error}` });
     return;
   }
   const imported = normalizeSettings(parsed.settings, carriedKeys(store.settings.connections, parsed.settings.connections ?? []));
@@ -747,17 +783,18 @@ async function importSettingsFile(file: File): Promise<void> {
 
   store.settings = imported;
   store.importedPending = true;
+  // Half-typed values belong to the settings just replaced.
+  store.invalidDrafts.clear();
   store.expandedConnectionId = store.settings.activeConnectionId;
   const missing = store.settings.connections.filter(
     (c) => !c.apiKey && getPreset(c.presetId).requiresApiKey,
   ).length;
-  store.backupNotice = {
+  showBackupNotice({
     kind: 'warn',
     text:
       `Loaded ${file.name}. Check it, then click Save to keep it.` +
       (missing ? ` ${plural(missing, 'provider needs its', 'providers need their')} API key typed in again.` : ''),
-  };
-  store.render();
+  });
 }
 
 // ----------------------------------------------------------------- reports

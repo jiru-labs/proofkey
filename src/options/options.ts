@@ -11,13 +11,14 @@ import {
 } from '../core/storage';
 import type { Settings } from '../core/types';
 import { renderConnections } from './connections';
-import { button, clear, el } from './dom';
+import { announce, button, captureFocus, clear, el, restoreFocus } from './dom';
 import { renderActions, renderBackup, renderLiveCheck, renderProfile, renderReports } from './sections';
-import { BASE_TITLE, builtinCardProblem, isDirty, store, UNSAVED_NOTICE } from './state';
+import { BASE_TITLE, builtinCardProblem, draftSelector, isDirty, store, UNSAVED_NOTICE } from './state';
 
 const app = document.querySelector<HTMLDivElement>('#app')!;
 
 store.render = render;
+store.renderWhenIdle = () => whenIdle(render);
 store.refreshUnsaved = refreshUnsaved;
 
 void init();
@@ -40,50 +41,100 @@ async function init(): Promise<void> {
 
   // Stay in sync with worker-side updates (toolbar live-check toggle, dictionary
   // additions, retired-model moves) whenever the page has no unsaved edits.
+  // Not while a field has focus: the fields hold the objects they edit, so new
+  // settings swapped in under a focused field would take its next keys nowhere.
   chrome.storage.onChanged.addListener((changes, area) => {
     if (area !== 'local' || !(SETTINGS_STORAGE_KEY in changes)) return;
-    if (store.saving || store.cancelRecording || isDirty()) return;
-    void loadSettings().then((fresh) => {
-      if (store.saving || store.cancelRecording || isDirty()) return;
-      // The echo of this page's own Save: nothing new to show, and a redraw
-      // would wipe the "Saved." line.
-      if (JSON.stringify(fresh) === store.savedSnapshot) return;
-      store.settings = fresh;
-      store.savedSnapshot = JSON.stringify(fresh);
-      if (!fresh.connections.some((c) => c.id === store.expandedConnectionId)) {
-        store.expandedConnectionId = fresh.activeConnectionId;
-      }
-      render();
-    });
+    whenIdle(syncFromStorage);
   });
+  app.addEventListener('focusout', () => setTimeout(runIdleTasks, 0));
+}
+
+function syncFromStorage(): void {
+  if (store.saving || store.cancelRecording || isDirty()) return;
+  void loadSettings().then((fresh) => {
+    if (store.saving || store.cancelRecording || isDirty()) return;
+    if (typingInApp()) {
+      whenIdle(syncFromStorage);
+      return;
+    }
+    // The echo of this page's own Save: nothing new to show, and a redraw
+    // would wipe the "Saved." line.
+    if (JSON.stringify(fresh) === store.savedSnapshot) return;
+    store.settings = fresh;
+    store.savedSnapshot = JSON.stringify(fresh);
+    if (!fresh.connections.some((c) => c.id === store.expandedConnectionId)) {
+      store.expandedConnectionId = fresh.activeConnectionId;
+    }
+    render();
+  });
+}
+
+const TEXT_INPUT_TYPES = new Set(['text', 'password', 'number', 'search', 'url', 'email', 'tel']);
+
+/** Whether focus is in a field of the page that takes typing. */
+function typingInApp(): boolean {
+  const active = document.activeElement;
+  if (!active || !app.contains(active)) return false;
+  return active instanceof HTMLTextAreaElement || (active instanceof HTMLInputElement && TEXT_INPUT_TYPES.has(active.type));
+}
+
+const idleTasks = new Set<() => void>();
+
+/** Runs `task` now, or once focus leaves the field being typed in. */
+function whenIdle(task: () => void): void {
+  if (!typingInApp()) {
+    task();
+    return;
+  }
+  idleTasks.add(task);
+}
+
+function runIdleTasks(): void {
+  if (idleTasks.size === 0 || typingInApp()) return;
+  const tasks = [...idleTasks];
+  idleTasks.clear();
+  // One render serves every task that asked for one.
+  for (const task of tasks) task();
 }
 
 async function refreshCommandChords(): Promise<void> {
   const before = JSON.stringify(store.commandChords);
   await loadCommandChords();
-  if (JSON.stringify(store.commandChords) !== before && !store.cancelRecording) render();
+  if (JSON.stringify(store.commandChords) !== before && !store.cancelRecording) whenIdle(render);
 }
+
+/** Set while the footer explains why Save refused; the next edit clears it. */
+let saveRefused = false;
 
 function refreshUnsaved(): void {
   const dirty = isDirty();
   document.title = dirty ? `● ${BASE_TITLE}` : BASE_TITLE;
   const footer = store.footerStatus?.parentElement;
   footer?.classList.toggle('footer--dirty', dirty);
-  if (!store.footerStatus) return;
+  if (!store.footerStatus || (saveRefused && store.footerStatus.textContent)) return;
+  // Runs after every key typed anywhere on the page. A live region written on
+  // every key, even with the same words, is read out again on every key.
   if (dirty) {
-    store.footerStatus.className = 'status status--warn';
-    store.footerStatus.textContent = UNSAVED_NOTICE;
+    setStatus(store.footerStatus, 'status status--warn', UNSAVED_NOTICE);
     store.unsavedNoticeShown = true;
   } else if (!dirty && store.unsavedNoticeShown) {
-    store.footerStatus.className = 'status';
-    store.footerStatus.textContent = '';
+    setStatus(store.footerStatus, 'status', '');
     store.unsavedNoticeShown = false;
   }
 }
 
+function setStatus(node: HTMLElement, className: string, text: string): void {
+  if (node.className !== className) node.className = className;
+  if (node.textContent !== text) node.textContent = text;
+}
+
 function watchUnsavedChanges(): void {
   for (const type of ['input', 'change', 'click']) {
-    app.addEventListener(type, () => setTimeout(refreshUnsaved, 0));
+    app.addEventListener(type, () => {
+      if (type !== 'click') saveRefused = false;
+      setTimeout(refreshUnsaved, 0);
+    });
   }
   window.addEventListener('beforeunload', (event) => {
     if (isDirty()) event.preventDefault();
@@ -126,6 +177,7 @@ function render(): void {
   // an async poll or download triggers a re-render.
   store.cancelRecording?.();
 
+  const focused = captureFocus(app);
   clear(app);
   app.append(
     renderConnections(),
@@ -141,6 +193,8 @@ function render(): void {
     const target = app.querySelector<HTMLElement>(store.pendingFocusSelector);
     target?.focus();
     store.pendingFocusSelector = null;
+  } else {
+    restoreFocus(app, focused);
   }
   if (store.savedSnapshot) refreshUnsaved();
 }
@@ -161,15 +215,17 @@ function renderFooter(): HTMLElement {
 async function save(saveBtn: HTMLButtonElement): Promise<void> {
   if (store.saving) return;
 
-  // Refuse to silently discard invalid JSON or out-of-range numeric drafts.
-  const firstInvalid = app.querySelector<HTMLElement>('.input--invalid');
-  if (firstInvalid) {
-    firstInvalid.closest('details')?.setAttribute('open', '');
-    firstInvalid.focus();
-    if (store.footerStatus) {
-      store.footerStatus.className = 'status status--error';
-      store.footerStatus.textContent = 'Fix the highlighted field before saving.';
-    }
+  // Refuse to silently discard invalid JSON or out-of-range numeric drafts,
+  // including those in a provider card that has since been closed.
+  const [draftKey, draft] = [...store.invalidDrafts][0] ?? [];
+  if (draftKey && draft) {
+    draft.reveal();
+    store.pendingFocusSelector = draftSelector(draftKey);
+    render();
+    const message = `Not saved: "${draft.label}" is not valid. Fix it, then click Save.`;
+    saveRefused = true;
+    if (store.footerStatus) setStatus(store.footerStatus, 'status status--error', message);
+    announce(message, 'alert');
     return;
   }
 
