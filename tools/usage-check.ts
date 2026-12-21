@@ -172,6 +172,11 @@ for (const [n, want] of [
 ] as const) {
   check(`formatTokens(${n}) is ${want}`, formatTokens(n) === want, formatTokens(n));
 }
+// A damaged count must not print as "NaN" or "-3" in the footer.
+for (const n of [Number.NaN, Number.POSITIVE_INFINITY, -3]) {
+  check(`formatTokens(${n}) is 0`, formatTokens(n) === '0', formatTokens(n));
+}
+check('formatTokens rounds to a whole token first', formatTokens(999.6) === '1k' && formatTokens(41.4) === '41', `${formatTokens(999.6)} ${formatTokens(41.4)}`);
 
 console.log(failures === 0 ? '\nUsage checks passed.' : `\n${failures} usage check(s) FAILED.`);
 process.exit(failures === 0 ? 0 : 1);

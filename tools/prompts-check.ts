@@ -51,6 +51,7 @@
  */
 
 import {
+  askAgainForMixture,
   changedLanguage,
   actionTitle,
   keptWordShare,
@@ -60,6 +61,7 @@ import {
   dropAddedFullStops,
   dropAddedTrailingSpaces,
   composeCheckPrompt,
+  composeExplainPrompt,
   emptyProfile,
   keepOuterWhitespace,
   keptPassages,
@@ -597,6 +599,46 @@ console.log('\nNumbered Expand — clause-mixed expansion contract:');
     ),
     'Ya terminé todo el informe detallado.\n\nI just need to send it right away.',
   );
+}
+
+console.log('\nThe writing profile in the prompt:');
+{
+  const fix = BUILT_IN_ACTIONS.find((action) => action.id === 'fix-grammar')!;
+  const translate = BUILT_IN_ACTIONS.find((action) => action.id === 'translate')!;
+  const bare = composeSystemPrompt(fix, emptyProfile());
+  const contract = 'Output only the resulting text.';
+  const full = composeSystemPrompt(fix, profileWith({
+    styleGuide: '  Use the Oxford comma.  ',
+    neverFlag: [' ProofKey ', '', '   ', 'Kubernetes'],
+    nativeLanguage: ' Spanish ',
+  }));
+  check('the style guide follows the action, trimmed, introduced as the author\'s own rules',
+    full.includes("The author's own writing rules follow.") && full.includes('\n\nUse the Oxford comma.\n\n'));
+  check('never-flag terms are listed trimmed, one per line, blanks dropped',
+    full.includes('Leave the following exactly as written.') && full.includes('- ProofKey\n- Kubernetes') && !/^- \s*$/m.test(full));
+  check('the first language is named, trimmed, in the interference block',
+    full.includes("The author's first language is Spanish. When they write in another") && full.includes('When they write in Spanish itself, this changes nothing.'));
+  const at = (needle: string) => full.indexOf(needle);
+  check('order: action, style guide, never-flag, first language, then the output contract',
+    at(fix.systemPrompt.trim().slice(0, 40)) === 0 &&
+      at("The author's own writing rules") < at('Leave the following exactly') &&
+      at('Leave the following exactly') < at("The author's first language") &&
+      at("The author's first language") < at(contract),
+    JSON.stringify([at("The author's own writing rules"), at('Leave the following exactly'), at("The author's first language"), at(contract)]));
+  check('with nothing after it, the output contract ends the prompt', full.trimEnd().endsWith('return it unchanged.'));
+  check('profile fields holding only whitespace add nothing',
+    composeSystemPrompt(fix, profileWith({ styleGuide: ' \n ', neverFlag: ['', '  '], nativeLanguage: '  ' })) === bare);
+  const translated = composeSystemPrompt(translate, profileWith({ translateLanguage: 'German', nativeLanguage: 'Spanish', neverFlag: ['ProofKey'] }));
+  check('Translate gets no first-language block', !translated.includes('first language is'));
+  check('but keeps the never-flag terms', translated.includes('- ProofKey'));
+  const live = composeCheckPrompt(profileWith({ neverFlag: ['Jiru'], styleGuide: 'Spell it "e-mail".' }));
+  check('the live check carries the never-flag terms and the style guide too', live.includes('- Jiru') && live.includes('Spell it "e-mail".'));
+
+  check('askAgainForMixture leaves a prompt without a parts block as it was', askAgainForMixture(bare) === bare);
+  const explainIn = composeExplainPrompt(profileWith({ explainLanguage: ' Italian ' }));
+  check('the explanation is asked for in the explain language, trimmed', explainIn.includes('Write the explanation in Italian, whatever language the phrase itself is in.'));
+  check('without one, in the language of the phrase',
+    composeExplainPrompt(emptyProfile()).includes('Write the explanation in the same language as the phrase.') && !composeExplainPrompt(emptyProfile()).includes('{{'));
 }
 
 console.log(failures === 0 ? '\nPrompt checks passed.' : `\n${failures} FAILED`);

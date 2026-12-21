@@ -622,6 +622,188 @@ console.log('\nproviders — URL, headers, validation, abort:');
   check('chatCompletions drops an inline <think> block from content', thought.text === 'There is a problem.', JSON.stringify(thought.text));
 }
 
+console.log('\nproviders — the key goes where its auth style says, and nowhere else:');
+{
+  const KEY = 'sk-only-here-123456';
+  const carries = (headers: Record<string, string>) => Object.values(headers).some((value) => value.includes(KEY));
+  const base = 'https://api.example.test/v1';
+
+  const custom = buildHeaders(makeConn({ apiKey: KEY, authStyle: 'header', authHeaderName: 'api-key' }), {});
+  check('a custom header carries the bare key under its own name, with no Authorization',
+    custom['api-key'] === KEY && !Object.keys(custom).some((k) => k.toLowerCase() === 'authorization'), JSON.stringify(custom));
+  check('a custom header style with no header name sends no key at all',
+    !carries(buildHeaders(makeConn({ apiKey: KEY, authStyle: 'header', authHeaderName: '' }), {})));
+  check('query auth puts no key in a header', !carries(buildHeaders(makeConn({ apiKey: KEY, authStyle: 'query', authQueryParam: 'key' }), {})));
+  check('auth style none sends a stored key nowhere',
+    !carries(buildHeaders(makeConn({ apiKey: KEY, authStyle: 'none' }), {})) &&
+      !buildUrl(makeConn({ apiKey: KEY, authStyle: 'none', authQueryParam: 'key' }), '/models').includes(KEY));
+  const xApi = buildHeaders(makeConn({ apiKey: KEY, authStyle: 'x-api-key' }), {});
+  check('x-api-key sends the key there and not as a Bearer', xApi['x-api-key'] === KEY && !('authorization' in xApi), JSON.stringify(xApi));
+  check('a bearer key is trimmed', buildHeaders(makeConn({ apiKey: `  ${KEY}\n` }), {})['authorization'] === `Bearer ${KEY}`);
+  check('a bearer key never goes into the URL, even with a query parameter name stored',
+    !buildUrl(makeConn({ apiKey: KEY, authStyle: 'bearer', authQueryParam: 'key', baseUrl: base }), '/chat/completions').includes(KEY));
+  const overridden = buildHeaders(makeConn({ apiKey: KEY, extraHeaders: { 'Anthropic-Version': '2099-01-01' } }), { 'anthropic-version': '2023-06-01' });
+  check("the user's extra header replaces a transport header of the same name, whatever its case",
+    Object.keys(overridden).filter((k) => k.toLowerCase() === 'anthropic-version').length === 1 && overridden['Anthropic-Version'] === '2099-01-01',
+    JSON.stringify(overridden));
+
+  // Azure's Target URI carries its own api-version; the preset's default must not replace it.
+  const pasted = new URL(buildUrl(makeConn({ baseUrl: `${base}?api-version=2025-04-01`, extraQuery: { 'api-version': '2024-02-01', team: 'x' } }), '/chat/completions'));
+  check('a query parameter pasted into the base URL wins over extraQuery', pasted.searchParams.getAll('api-version').join() === '2025-04-01', pasted.href);
+  check('and the other extraQuery parameters are still added', pasted.searchParams.get('team') === 'x', pasted.href);
+  const joined = buildUrl(makeConn({ baseUrl: `${base}///` }), '//models?limit=5');
+  check('base and path join with one slash, and a query in the path is kept', joined === `${base}/models?limit=5`, joined);
+
+  // A failure that never reached the server names the origin only: the path and
+  // query, where query auth puts the key, stay out of the message.
+  globalThis.fetch = (async () => {
+    throw new TypeError('Failed to fetch');
+  }) as typeof fetch;
+  const queryConn = makeConn({ apiKey: KEY, authStyle: 'query', authQueryParam: 'key', baseUrl: 'https://gw.example.test:8443/v1' });
+  let unreachable: ProviderError | undefined;
+  try {
+    await postJson(queryConn, buildUrl(queryConn, '/chat/completions'), {}, {});
+  } catch (error) {
+    unreachable = error as ProviderError;
+  }
+  check('an unreachable query-auth endpoint is named by origin, without the key',
+    !!unreachable && unreachable.message.includes('https://gw.example.test:8443') && !unreachable.message.includes(KEY) && !unreachable.message.includes('/chat/completions'),
+    unreachable?.message);
+  check('and is marked as not sent', unreachable?.notSent === true);
+
+  globalThis.fetch = (async () => {
+    throw new DOMException('The operation timed out.', 'TimeoutError');
+  }) as typeof fetch;
+  let timedOut: ProviderError | undefined;
+  try {
+    await postJson(makeConn(), `${base}/chat/completions`, {}, {});
+  } catch (error) {
+    timedOut = error as ProviderError;
+  }
+  check('a timed-out request says so and counts as sent', timedOut?.message === 'The request timed out after 60 seconds.' && timedOut.notSent === false,
+    JSON.stringify({ message: timedOut?.message, notSent: timedOut?.notSent }));
+
+  let contentTypes: string[] = [];
+  globalThis.fetch = (async (_url: string | URL | Request, init?: RequestInit) => {
+    contentTypes = Object.entries(init?.headers as Record<string, string>).filter(([k]) => k.toLowerCase() === 'content-type').map(([, v]) => v);
+    return new Response('{}', { status: 200 });
+  }) as typeof fetch;
+  await postJson(makeConn(), `${base}/x`, { 'Content-Type': 'application/vnd.test+json' }, {});
+  check("postJson keeps the caller's Content-Type and adds no second one", contentTypes.join() === 'application/vnd.test+json', JSON.stringify(contentTypes));
+  await postJson(makeConn(), `${base}/x`, {}, {});
+  check('and sends application/json when the caller gave none', contentTypes.join() === 'application/json', JSON.stringify(contentTypes));
+
+  // A key shorter than 6 characters is not redacted: it would blank common words.
+  globalThis.fetch = (async () => new Response(JSON.stringify({ error: { message: 'bad key abcde here' } }), { status: 401 })) as typeof fetch;
+  let shortKey = '';
+  try {
+    await postJson(makeConn({ apiKey: 'abcde' }), `${base}/x`, {}, {});
+  } catch (error) {
+    shortKey = (error as Error).message;
+  }
+  check('a key under 6 characters is left in the message as is', shortKey === 'bad key abcde here', shortKey);
+
+  // Host access is asked for the endpoint's origin, nothing wider.
+  check('originPattern is the origin of the base URL, port kept, path and query dropped',
+    originPattern(makeConn({ baseUrl: '  https://gw.example.test:8443/v1/openai?api-version=1  ' })) === 'https://gw.example.test:8443/*',
+    String(originPattern(makeConn({ baseUrl: '  https://gw.example.test:8443/v1/openai?api-version=1  ' }))));
+  check('originPattern allows plain http for a local server', originPattern(makeConn({ baseUrl: 'http://localhost:11434/v1' })) === 'http://localhost:11434/*');
+  check('originPattern asks for nothing on the built-in model, whatever its base URL',
+    originPattern({ ...connectionFromPreset('chrome-builtin'), baseUrl: 'https://example.test' }) === null);
+  check('originPattern asks for nothing when the base URL is not a URL', originPattern(makeConn({ baseUrl: 'not a url' })) === null);
+}
+
+console.log('\nproviders — what the adapters send and accept:');
+{
+  let sent: Record<string, unknown> = {};
+  const answering = (reply: unknown) => {
+    globalThis.fetch = (async (_url: string | URL | Request, init?: RequestInit) => {
+      sent = JSON.parse(String(init?.body)) as Record<string, unknown>;
+      return new Response(JSON.stringify(reply), { status: 200 });
+    }) as typeof fetch;
+  };
+  const req = { systemPrompt: 's', userText: 'u' };
+  const anthropicOk = { content: [{ type: 'text', text: 'ok' }], stop_reason: 'end_turn', usage: { input_tokens: 11, output_tokens: 2 } };
+  answering(anthropicOk);
+  const claude = await anthropicComplete(makeConn({ transport: 'anthropic_messages' }), req);
+  check('anthropic sends no temperature unless one is set', !('temperature' in sent), JSON.stringify(sent));
+  check('anthropic reads its token usage', claude.inputTokens === 11 && claude.outputTokens === 2, JSON.stringify(claude));
+  await anthropicComplete(makeConn({ transport: 'anthropic_messages', temperature: 0.2 }), req);
+  check('anthropic sends a temperature the user set', sent['temperature'] === 0.2, JSON.stringify(sent));
+
+  answering({ choices: [{ message: { content: 'ok' }, finish_reason: 'stop' }] });
+  await chatComplete(makeConn(), req);
+  check('chatCompletions sends no temperature unless one is set', !('temperature' in sent), JSON.stringify(sent));
+  await chatComplete(makeConn({ temperature: 0 }), req);
+  check('chatCompletions sends a temperature of 0', sent['temperature'] === 0, JSON.stringify(sent));
+  answering({ choices: [{ message: { content: [{ type: 'text', text: 'Hello ' }, 'there', { type: 'image' }] }, finish_reason: 'stop' }] });
+  const parts = await chatComplete(makeConn(), req);
+  check('chatCompletions joins content given as a list of parts', parts.text === 'Hello there', JSON.stringify(parts.text));
+
+  const rejection = async (run: () => Promise<unknown>) =>
+    run().then((r) => `resolved ${JSON.stringify(r)}`, (error: unknown) => (error instanceof ProviderError ? error.message : `wrong error ${String(error)}`));
+  answering({ choices: [] });
+  check('chatCompletions with no choices fails, saying so', (await rejection(() => chatComplete(makeConn(), req))) === 'The endpoint returned no choices.');
+  answering({ choices: [{ message: { content: '  ' }, finish_reason: 'length' }] });
+  check('chatCompletions empty at the output limit says to raise it',
+    /output token limit before producing any text/.test(await rejection(() => chatComplete(makeConn(), req))));
+  globalThis.fetch = (async () => new Response('<html>proxy</html>', { status: 200 })) as typeof fetch;
+  check('anthropic: a 200 that is not JSON says so',
+    (await rejection(() => anthropicComplete(makeConn({ transport: 'anthropic_messages' }), req))) === 'Anthropic did not return JSON.');
+
+  answering({ status: 'completed', output: [{ type: 'message', content: [{ type: 'output_text', text: 'ok' }] }], usage: { input_tokens: 5, output_tokens: 1 } });
+  const responses = await responsesComplete(makeConn({ transport: 'openai_responses' }), req);
+  check('responses reads its token usage', responses.inputTokens === 5 && responses.outputTokens === 1, JSON.stringify(responses));
+  check('responses sends no temperature unless one is set', !('temperature' in sent), JSON.stringify(sent));
+}
+
+console.log('\nproviders — the fallback chain, past the first failure:');
+{
+  const ok = { choices: [{ message: { content: 'ok' }, finish_reason: 'stop' }] };
+  globalThis.fetch = (async () => new Response(JSON.stringify(ok), { status: 200 })) as typeof fetch;
+  const survived = await runCompletion([makeConn({ id: 'only' })], { systemPrompt: 's', userText: 'u' }, {
+    onAttempt: () => {
+      throw new Error('counter broke');
+    },
+  }).then((r) => r.text, (error: unknown) => `rejected: ${String(error)}`);
+  check('a usage counter that throws does not cost the user the reply', survived === 'ok', survived);
+
+  globalThis.fetch = (async (url: string | URL | Request) =>
+    new Response(JSON.stringify({ error: { message: `refused by ${new URL(String(url)).host}` } }), { status: 403 })) as typeof fetch;
+  const both = await runCompletion(
+    [makeConn({ id: 'a', label: 'First', baseUrl: 'https://one.test/v1' }), makeConn({ id: 'b', label: 'Second', baseUrl: 'https://two.test/v1' })],
+    { systemPrompt: 's', userText: 'u' },
+  ).then(() => undefined, (error: unknown) => error as ProviderError);
+  check('every provider failing lists each by label, in order',
+    both?.message === 'Every provider failed.\nFirst: refused by one.test\nSecond: refused by two.test', JSON.stringify(both?.message));
+  check('and the error is labelled with the first', both?.connectionLabel === 'First', String(both?.connectionLabel));
+
+  // A model refused as gone, and a catalogue that cannot be read: the user sees the refusal, not the lookup's failure.
+  const DEFAULT = getPreset('openrouter').defaultModel;
+  let attempts = 0;
+  const gone = (catalogue: () => Response, onDefault: () => Response) => {
+    attempts = 0;
+    globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
+      if (String(url).endsWith('/models')) return catalogue();
+      const model = String((JSON.parse(String(init?.body)) as Record<string, unknown>)['model']);
+      return model === DEFAULT ? onDefault() : new Response(JSON.stringify({ error: { message: 'old/model is not a valid model ID' } }), { status: 400 });
+    }) as typeof fetch;
+  };
+  const router = { ...connectionFromPreset('openrouter'), id: 'or', apiKey: 'sk-test-123456', model: 'old/model' };
+  const runRouter = () =>
+    runCompletion([router], { systemPrompt: 's', userText: 'u' }, { onAttempt: () => attempts++ })
+      .then((r) => `moved to ${r.connection.model}`, (error: unknown) => (error as Error).message);
+  gone(() => new Response('{"error":{"message":"catalogue down"}}', { status: 500 }), () => new Response(JSON.stringify(ok), { status: 200 }));
+  const unlisted = await runRouter();
+  check('a catalogue that fails leaves the model as it was and reports the refusal',
+    unlisted === 'old/model is not a valid model ID' && attempts === 1, JSON.stringify({ unlisted, attempts }));
+  gone(() => new Response(JSON.stringify({ data: [{ id: DEFAULT }] }), { status: 200 }),
+    () => new Response(JSON.stringify({ error: { message: 'Insufficient credits' } }), { status: 402 }));
+  const replacementFailed = await runRouter();
+  check('a replacement that fails too reports its own reason, and both requests count',
+    replacementFailed === 'Insufficient credits' && attempts === 2, JSON.stringify({ replacementFailed, attempts }));
+}
+
 console.log('\nproviders — every request sent is counted, failed or not:');
 {
   type Attempt = { connectionId: string; inputTokens?: number; outputTokens?: number };
@@ -885,6 +1067,82 @@ console.log('\nsettings in sync stay for computers not yet updated:');
     check(`${name}: the synced copy is untouched`,
       JSON.stringify(sync.data[SETTINGS_STORAGE_KEY]) === JSON.stringify(synced), JSON.stringify(sync.data));
   }
+  globals.chrome = before;
+}
+
+console.log('\nAPI keys across the move from sync, and on every save:');
+{
+  const area = (initial: Record<string, unknown>) => {
+    const data = structuredClone(initial);
+    return {
+      data,
+      get: async (keys: string | string[]) =>
+        Object.fromEntries([keys].flat().filter((key) => key in data).map((key) => [key, structuredClone(data[key])])),
+      set: async (items: Record<string, unknown>) => void Object.assign(data, structuredClone(items)),
+      remove: async (keys: string | string[]) => {
+        for (const key of [keys].flat()) delete data[key];
+      },
+    };
+  };
+  const KEYS = 'proofkey:apiKeys';
+  const globals = globalThis as { chrome?: unknown };
+  const before = globals.chrome;
+  const install = (syncData: Record<string, unknown>, localData: Record<string, unknown> = {}) => {
+    const sync = area(syncData);
+    const local = area(localData);
+    globals.chrome = { storage: { sync, local, session: area({}) } };
+    return { sync, local };
+  };
+  const stored = (data: Record<string, unknown>) => data[SETTINGS_STORAGE_KEY] as { apiKeysLocal?: boolean; connections: Connection[] } | undefined;
+
+  // 0.1.18 and older kept the key in sync itself, with no apiKeysLocal mark.
+  const old = { ...defaultSettings(), connections: [makeConn({ id: 'c1', apiKey: 'sk-from-sync-123456' })], activeConnectionId: 'c1' };
+  delete (old as { apiKeysLocal?: boolean }).apiKeysLocal;
+  const moved = install({ [SETTINGS_STORAGE_KEY]: old });
+  await migrateSettingsToLocal();
+  check('a key kept in sync by 0.1.18 moves to this computer\'s own record',
+    JSON.stringify(moved.local.data[KEYS]) === '{"c1":"sk-from-sync-123456"}', JSON.stringify(moved.local.data[KEYS]));
+  check('the settings copied to local carry no key, and the mark',
+    stored(moved.local.data)?.connections[0]?.apiKey === '' && stored(moved.local.data)?.apiKeysLocal === true);
+  check('sync is rewritten without the key, so it stops travelling',
+    stored(moved.sync.data)?.connections[0]?.apiKey === '' && !JSON.stringify(moved.sync.data).includes('sk-from-sync-123456'),
+    JSON.stringify(stored(moved.sync.data)?.connections.map((c) => c.apiKey)));
+  check('and the next load finds the key', (await loadSettings()).connections[0]?.apiKey === 'sk-from-sync-123456');
+
+  // Since 0.1.19 sync holds no key; the one this computer already has is kept.
+  const marked = { ...defaultSettings(), apiKeysLocal: true, connections: [makeConn({ id: 'c1', apiKey: '' })], activeConnectionId: 'c1' };
+  const kept = install({ [SETTINGS_STORAGE_KEY]: marked }, { [KEYS]: { c1: 'sk-this-computer-1234' } });
+  const keptSync = JSON.stringify(kept.sync.data);
+  check('with the mark, this computer\'s own key is kept', (await loadSettings()).connections[0]?.apiKey === 'sk-this-computer-1234');
+  check('and sync, holding no key, is not written', JSON.stringify(kept.sync.data) === keptSync);
+
+  // Without the mark an empty key in sync is one the user cleared.
+  const cleared = { ...old, connections: [makeConn({ id: 'c1', apiKey: '' })] };
+  const gone = install({ [SETTINGS_STORAGE_KEY]: cleared }, { [KEYS]: { c1: 'sk-stale-key-123456' } });
+  check('without the mark, a key cleared in sync stays cleared', (await loadSettings()).connections[0]?.apiKey === '' && !(KEYS in gone.local.data),
+    JSON.stringify(gone.local.data[KEYS]));
+
+  const fresh = install({});
+  const first = await loadSettings();
+  // Connection ids are random, so they are left out of the comparison.
+  const withoutIds = (s: typeof first) => JSON.stringify({ ...s, activeConnectionId: '', connections: s.connections.map((c) => ({ ...c, id: '' })) });
+  check('nothing stored anywhere: the defaults, and nothing written',
+    withoutIds(first) === withoutIds(defaultSettings()) && Object.keys(fresh.local.data).length === 0 && Object.keys(fresh.sync.data).length === 0,
+    JSON.stringify({ local: Object.keys(fresh.local.data), sync: Object.keys(fresh.sync.data), presets: first.connections.map((c) => c.presetId) }));
+
+  // Every save keeps the keys apart from the settings record.
+  const saving = install({});
+  const toSave = { ...defaultSettings(), connections: [makeConn({ id: 'k1', apiKey: 'sk-saved-key-123456' }), makeConn({ id: 'k2', apiKey: '' })], activeConnectionId: 'k1' };
+  await saveSettings(toSave);
+  check('saveSettings writes no key into the settings record',
+    !JSON.stringify(saving.local.data[SETTINGS_STORAGE_KEY]).includes('sk-saved-key-123456') && stored(saving.local.data)?.apiKeysLocal === true);
+  check('only connections with a key get an entry in the key record', JSON.stringify(saving.local.data[KEYS]) === '{"k1":"sk-saved-key-123456"}', JSON.stringify(saving.local.data[KEYS]));
+  check("the caller's settings keep their key", toSave.connections[0]!.apiKey === 'sk-saved-key-123456');
+  check('nothing is written to sync on save', Object.keys(saving.sync.data).length === 0);
+  toSave.connections[0]!.apiKey = '';
+  await saveSettings(toSave);
+  check('saving with every key cleared removes the key record', !(KEYS in saving.local.data), JSON.stringify(saving.local.data[KEYS]));
+
   globals.chrome = before;
 }
 

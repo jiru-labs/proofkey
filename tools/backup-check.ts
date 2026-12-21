@@ -286,6 +286,53 @@ console.log('Import carries a local key only to the same endpoint');
   check('a connection that sends the key another way gets no key', restyled === '', restyled);
   const same = keyAfterImport({ ...local[0]!, apiKey: '', baseUrl: 'https://api.openai.com/v1/' });
   check('the same endpoint keeps the local key', same === 'sk-local-secret', same);
+
+  // The origin is scheme, host and port: a key follows none of them changing.
+  const otherPort = keyAfterImport({ ...local[0]!, apiKey: '', baseUrl: 'https://api.openai.com:8443/v1' });
+  check('another port on the same host gets no key', otherPort === '', otherPort);
+  const plainHttp = keyAfterImport({ ...local[0]!, apiKey: '', baseUrl: 'http://api.openai.com/v1' });
+  check('http instead of https gets no key', plainHttp === '', plainHttp);
+  // Only the origin is compared: another path on the same server is the same endpoint.
+  const otherPath = keyAfterImport({ ...local[0]!, apiKey: '', baseUrl: 'https://api.openai.com/other/v2' });
+  check('another path on the same origin keeps the local key', otherPath === 'sk-local-secret', otherPath);
+
+  const direct = (imported: Partial<Connection>[]) => JSON.stringify(carriedKeys(local, imported));
+  check('a connection the file does not carry gives no key to any other id',
+    direct([{ ...local[0]!, id: 'y', apiKey: '' }]) === '{}', direct([{ ...local[0]!, id: 'y', apiKey: '' }]));
+  check('a file connection with no base URL gets no key', direct([{ id: 'x', authStyle: 'bearer' }]) === '{}');
+  check('a local connection with no key carries nothing',
+    JSON.stringify(carriedKeys([{ ...local[0]!, apiKey: '' }], [{ ...local[0]!, apiKey: '' }])) === '{}');
+  const unparsable = [connection('z', 'openrouter', { baseUrl: 'my server', apiKey: 'sk-local-text' })];
+  check('a base URL that is not a URL is compared as text, trimmed',
+    JSON.stringify(carriedKeys(unparsable, [{ ...unparsable[0]!, baseUrl: ' my server ', apiKey: '' }])) === '{"z":"sk-local-text"}' &&
+      JSON.stringify(carriedKeys(unparsable, [{ ...unparsable[0]!, baseUrl: 'my other server', apiKey: '' }])) === '{}');
+}
+
+// Fields the request builder and the menus read, in shapes the settings page never writes.
+console.log('Import refuses damaged provider and action fields');
+refuse('an unknown authStyle', withConnection({ authStyle: 'cookie' }));
+refuse('a label that is not text', withConnection({ label: 7 }));
+refuse('maxOutputTokens of zero', withConnection({ maxOutputTokens: 0 }));
+refuse('maxOutputTokens given as text', withConnection({ maxOutputTokens: '2048' }));
+refuse('an unknown thinking setting', withConnection({ thinking: 'max' }));
+refuse('an extraBody that is a list', withConnection({ extraBody: ['api_key', 'x'] }));
+refuse('a custom action with a non-text shortcut', JSON.stringify({ ...envelope, settings: { customActions: [{ ...customAction('custom-1a2b3c4d'), shortcut: 5 }] } }));
+const withOverrides = (overrides: unknown) => JSON.stringify({ ...envelope, settings: { builtInOverrides: overrides } });
+refuse('a built-in override that is not a set of fields', withOverrides({ 'fix-grammar': 'off' }));
+refuse('a built-in override with a non-boolean enabled', withOverrides({ 'fix-grammar': { enabled: 'no' } }));
+refuse('a built-in override with a non-text prompt', withOverrides({ 'fix-grammar': { systemPrompt: ['x'] } }));
+refuse('a built-in override under __proto__', `{"proofkey":"proofkey-settings","formatVersion":1,"settings":{"builtInOverrides":{"__proto__":{"enabled":true}}}}`);
+{
+  const valid = parseBackup(withOverrides({ 'fix-grammar': { enabled: false, label: 'Fix', shortcut: 'Alt+Shift+KeyF' } }), defaults);
+  check('a valid built-in override still imports', 'settings' in valid && valid.settings.builtInOverrides?.['fix-grammar']?.enabled === false,
+    'error' in valid ? valid.error : '');
+  const withVarieties = { ...defaults, profile: { name: '', varieties: {} } } as unknown as Settings;
+  const varieties = (value: unknown) => parseBackup(JSON.stringify({ ...envelope, settings: { profile: { varieties: value } } }), withVarieties);
+  const badVariety = varieties({ en: 1 });
+  check('refuses a profile variety that is not text', 'error' in badVariety, 'error' in badVariety ? badVariety.error : 'accepted');
+  const goodVariety = varieties({ en: 'en-GB' });
+  check('a text profile variety imports', 'settings' in goodVariety && JSON.stringify(goodVariety.settings.profile) === '{"varieties":{"en":"en-GB"}}',
+    'error' in goodVariety ? goodVariety.error : JSON.stringify(goodVariety.settings.profile));
 }
 
 console.log(failures === 0 ? '\nAll backup checks passed.' : `\n${failures} backup check(s) failed.`);

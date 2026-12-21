@@ -125,6 +125,26 @@ console.log('\nWhich button presses are carried out:');
   check('another note than the one handed out does nothing', claimNewsAction(handed.state, 'report-forms').action === null);
   const plain = takeNews(emptyNewsState(), user, NOW, [always('plain')]);
   check('a note without a button has nothing to carry out', claimNewsAction(plain.state, 'plain', [always('plain')]).action === null);
+  // A later note withdraws the earlier offer, button or not: only the note on screen last can be pressed.
+  const later = takeNews(handed.state, user, NOW + NEWS_GAP_MS, [...NEWS, always('plain')].filter((item) => item.id !== 'report-forms'));
+  check('a later note without a button withdraws the earlier offer',
+    later.item?.id === 'plain' && later.state.offered === undefined && claimNewsAction(later.state, 'auto-correct').action === null,
+    JSON.stringify(later.state));
+  const offeredGone = claimNewsAction({ seen: ['retired'], lastShownAt: NOW, offered: 'retired' }, 'retired');
+  check('an offer for a note this build no longer has does nothing, and is used up',
+    offeredGone.action === null && offeredGone.state.offered === undefined, JSON.stringify(offeredGone.state));
+}
+
+console.log('\nSettings stored by older versions:');
+{
+  // Settings from before connections or backups existed lack those fields.
+  const sparse = defaultSettings();
+  check('no connections stored: nobody hears about Backup or settings moving',
+    takeNews({ seen: ['auto-correct', 'report-forms'], lastShownAt: 0 }, sparse, NOW).item === null);
+  const noFallbackField = defaultSettings();
+  noFallbackField.connections = [{ id: 'one', presetId: 'openai' }, { id: 'two', presetId: 'openai' }] as unknown as Settings['connections'];
+  check('two providers and no fallback field read as no backup',
+    takeNews({ seen: ['auto-correct', 'report-forms'], lastShownAt: 0 }, noFallbackField, NOW).item?.id === 'backup');
 }
 
 console.log(failures === 0 ? '\nNews checks passed.' : `\n${failures} FAILED`);

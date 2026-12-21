@@ -314,6 +314,36 @@ const realAccentOk =
   realAccentCat === 'Accent';
 console.log(`  ${realAccentOk ? 'PASS' : 'FAIL'}  a real accent change beside NFD text is still one Accent change (got ${JSON.stringify(realAccentChanges)} ${realAccentCat})`);
 
-const finalTotal = total + (longOk ? 0 : 1) + (punctOk ? 0 : 1) + capFailures + (nfdOk ? 0 : 1) + (realAccentOk ? 0 : 1);
+// The edges callers rely on: an empty list means nothing to apply, null means
+// replace the field wholesale, and a label for spans the diff itself never cuts.
+console.log('\nEdges of the diff and its labels:');
+let edgeFailures = 0;
+const edge = (name: string, ok: boolean, detail = '') => {
+  if (!ok) edgeFailures++;
+  console.log(`  ${ok ? 'PASS' : 'FAIL'}  ${name}${ok || !detail ? '' : ` — ${detail}`}`);
+};
+const many = (prefix: string) => Array.from({ length: 1600 }, (_, i) => `${prefix}${i}`).join(' ');
+edge('a changed middle longer than the token cap is null, for a wholesale replace', diffWords(many('a'), many('b')) === null);
+const sameEnds = `start ${many('a')} end`;
+const capped = diffWords(sameEnds, `start ${many('b')} end`);
+edge('shared ends do not save a middle over the cap', capped === null, JSON.stringify(capped?.length));
+const underCap = Array.from({ length: 700 }, (_, i) => `w${i}`).join(' ');
+const underChanges = diffWords(underCap, underCap.replace(/w/g, 'v'));
+edge('a fully changed text under the cap still diffs and reproduces the rewrite',
+  underChanges !== null && apply(underCap, underChanges) === underCap.replace(/w/g, 'v'));
+edge('identical texts give no changes', JSON.stringify(diffWords('Same text.', 'Same text.')) === '[]');
+const label = (before: string, start: number, end: number, replacement: string) => classifyChange({ start, end, replacement }, before);
+edge('a span of punctuation only is Punctuation', JSON.stringify(label('Wait!!', 4, 6, '!')) === '{"category":"Punctuation","severity":"grammar"}',
+  JSON.stringify(label('Wait!!', 4, 6, '!')));
+edge('an insertion is a Missing word', label('a b', 1, 1, ' big').category === 'Missing word');
+edge('a deletion is Redundant, as style', JSON.stringify(label('a very b', 1, 6, '')) === '{"category":"Redundant","severity":"style"}');
+edge('a word far from the original is Word choice, as style', JSON.stringify(label('the cat sat', 4, 7, 'automobile')) === '{"category":"Word choice","severity":"style"}',
+  JSON.stringify(label('the cat sat', 4, 7, 'automobile')));
+edge('a change across words is Grammar', label('he go home', 3, 10, 'goes to home').category === 'Grammar');
+edge('a two-letter word is never corrected automatically', !autoFixable('si', 'is', 'Spelling'));
+edge('nor a word whose punctuation moves', !autoFixable('teh,', 'the.', 'Spelling'));
+edge('nor a change labelled anything but Accent, Capitalisation or Spelling', !autoFixable('go', 'goes', 'Word form'));
+
+const finalTotal = total + (longOk ? 0 : 1) + (punctOk ? 0 : 1) + capFailures + (nfdOk ? 0 : 1) + (realAccentOk ? 0 : 1) + edgeFailures;
 console.log(finalTotal === 0 ? '\nDiff checks passed.' : `\n${finalTotal} FAILED`);
 process.exit(finalTotal === 0 ? 0 : 1);
