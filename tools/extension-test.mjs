@@ -1824,6 +1824,48 @@ async function run() {
     await own.close();
   }
 
+  // A redraw held back while a field has focus ran as soon as focus left it,
+  // and pressing a button is what takes focus away: the page was redrawn
+  // between mousedown and mouseup, the button under the pointer was a new one,
+  // and the click, Save included, never happened.
+  {
+    console.log('\na click that ends typing is not lost to a held-back redraw:');
+    const held = await context.newPage();
+    // The browser shortcuts change while the user types (they set one in
+    // chrome://extensions/shortcuts and came back), so the page owes a redraw.
+    await held.addInitScript(() => {
+      const real = chrome.commands.getAll.bind(chrome.commands);
+      chrome.commands.getAll = async () =>
+        (await real()).map((command) => (window.__pkRebound ? { ...command, shortcut: 'Alt+Shift+U' } : command));
+    });
+    await held.goto(`chrome-extension://${extensionId}/options/index.html`);
+    await held.waitForTimeout(800);
+    await held.evaluate(() => { chrome.permissions.request = async () => true; });
+    const rules = held.locator('section.card', { hasText: 'Your writing rules' }).locator('textarea').first();
+    await rules.click();
+    await held.keyboard.type('Held-redraw check.');
+    await held.evaluate(() => {
+      window.__pkRebound = true;
+      window.dispatchEvent(new Event('focus'));
+    });
+    await held.waitForTimeout(300);
+    // A person's click: the button goes down, and comes up a moment later.
+    const box = await held.locator('button', { hasText: 'Save' }).last().boundingBox();
+    await held.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await held.mouse.down();
+    await held.waitForTimeout(80);
+    await held.mouse.up();
+    await held.waitForTimeout(1000);
+    const saved = await held.evaluate(async () =>
+      JSON.stringify((await chrome.storage.local.get('proofkey:settings'))['proofkey:settings'] ?? {}).includes('Held-redraw check.'));
+    const line = await held.locator('.status[role=status]').last().textContent();
+    check('Save pressed straight from a field with a redraw pending saves', saved && /^Saved/.test(line ?? ''),
+      `stored: ${saved}, status: ${JSON.stringify(line)}`);
+    const shown = await held.evaluate(() => document.body.textContent.includes('Alt+Shift+U'));
+    check('and the held-back redraw still ran', shown);
+    await held.close();
+  }
+
   // A backup connection: settings sync, so the connection in use is the same on
   // every computer, and a server on this one (llama.cpp here, Ollama there) is
   // not running on the next. A backup is tried when the one in use fails.

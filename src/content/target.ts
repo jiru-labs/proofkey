@@ -473,9 +473,11 @@ async function applyToContentEditable(
 
   // A selection inside the field is not the field. `selectAll` and one flat
   // insert rewrote every paragraph to put back the ones nobody selected, minus
-  // their bold and their links; the atomic write stays inside the target.
+  // their bold and their links; the atomic write stays inside the target when
+  // it can, and the whole-field write is left for when it cannot.
   if (start > 0 || end < before.length) {
-    return replaceTargetOnly(node, selection, before, start, end, replacement, expected);
+    const outcome = await replaceTargetOnly(node, selection, before, start, end, replacement, expected);
+    if (outcome !== 'fallback') return outcome === 'applied';
   }
 
   // Recomputed from the original text, so it is correct no matter how far the
@@ -487,7 +489,15 @@ async function applyToContentEditable(
  * One atomic replacement of [start, end) and nothing else, for a target that
  * is part of the field. Whatever a surgical attempt left behind sits between
  * the untouched text before and after the target, so that is where the range
- * is taken from now; if the text around it moved, nothing is written.
+ * is taken from now.
+ *
+ * It ends as the surgical paths do, and for the same reasons. `abort` when the
+ * field moves under the user while we wait to write. `fallback` when the text
+ * around the target is not what we left there — Lexical (WhatsApp Web) writes
+ * a surgical edit onto the empty line after a Shift+Enter, and only the
+ * whole-field write takes that back out — or when our own write did not
+ * produce the field we expected, which is what `insertText` does to a line
+ * break in Lexical: it drops it.
  */
 async function replaceTargetOnly(
   node: HTMLElement,
@@ -497,7 +507,7 @@ async function replaceTargetOnly(
   end: number,
   replacement: string,
   expected: string,
-): Promise<boolean> {
+): Promise<SurgicalOutcome> {
   node.focus();
   const head = before.slice(0, start);
   const tail = before.slice(end);
@@ -510,11 +520,11 @@ async function replaceTargetOnly(
   };
 
   const current = located();
-  if (!current) return false;
+  if (!current) return 'fallback';
   // A flat write over a chip turns it into plain text, as in `replaceEverything`.
-  if (crossesIsland(current.flat, start, current.to)) return false;
+  if (crossesIsland(current.flat, start, current.to)) return 'abort';
   const range = rangeFor(current.flat, start, current.to);
-  if (!range) return false;
+  if (!range) return 'fallback';
 
   selection.removeAllRanges();
   selection.addRange(range);
@@ -522,15 +532,47 @@ async function replaceTargetOnly(
   // has to hear about this one before the insert, and the user may type in it.
   await settle();
   const settled = located();
-  if (!settled || settled.flat.text !== current.flat.text) return false;
+  if (!settled || settled.flat.text !== current.flat.text) return 'abort';
+
+  // Offered first for the reason `replaceEverything` offers it: Lexical builds
+  // real line breaks from it, over the selection it now holds.
+  if (replacement.includes('\n') && offerReplacement(node, replacement)) {
+    await settle();
+    return sameContent(flatten(node).text, expected) ? 'applied' : 'fallback';
+  }
 
   const applied = replacement
     ? document.execCommand('insertText', false, replacement)
     : document.execCommand('delete');
-  if (!applied) return false;
+  if (!applied) return 'fallback';
   await settle();
 
-  return sameContent(flatten(node).text, expected);
+  return sameContent(flatten(node).text, expected) ? 'applied' : 'fallback';
+}
+
+/**
+ * Offers `text` as the `beforeinput` a browser's own spelling replacement
+ * sends, over the current selection. True when the editor took it.
+ *
+ * Line breaks do not survive `execCommand('insertText')` in Lexical: it took
+ * "one\ntwo" and wrote "onetwo", so a rewrite of a multi-line WhatsApp message
+ * came back as one run-on line. Offered this way, Lexical builds real line
+ * breaks in its model. (As `insertText` it kept the text but put the newlines
+ * inside one text node; as `insertFromPaste` it claimed the event and wrote
+ * nothing.) An editor that ignores the event leaves it unhandled.
+ */
+function offerReplacement(node: HTMLElement, text: string): boolean {
+  const transfer = new DataTransfer();
+  transfer.setData('text/plain', text);
+  const offer = new InputEvent('beforeinput', {
+    inputType: 'insertReplacementText',
+    dataTransfer: transfer,
+    bubbles: true,
+    cancelable: true,
+    composed: true,
+  });
+  node.dispatchEvent(offer);
+  return offer.defaultPrevented;
 }
 
 const MAX_SURGICAL_EDITS = 4;
@@ -779,30 +821,13 @@ async function replaceEverything(
   // and the replacement lands there instead of over the selection.
   await settle();
 
-  // Line breaks do not survive `execCommand('insertText')` in Lexical: it took
-  // "one\ntwo" and wrote "onetwo", so a rewrite of a multi-line WhatsApp message
-  // came back as one run-on line. Offered as the `beforeinput` a browser's own
-  // spelling replacement sends, Lexical builds real line breaks in its model.
-  // (As `insertText` it kept the text but put the newlines inside one text node;
-  // as `insertFromPaste` it claimed the event and wrote nothing.) An editor that
-  // ignores the event leaves it unhandled, and the paths below still run.
-  if (text.includes('\n')) {
-    const transfer = new DataTransfer();
-    transfer.setData('text/plain', text);
-    const offer = new InputEvent('beforeinput', {
-      inputType: 'insertReplacementText',
-      dataTransfer: transfer,
-      bubbles: true,
-      cancelable: true,
-      composed: true,
-    });
-    node.dispatchEvent(offer);
-    if (offer.defaultPrevented) {
-      await settle();
-      const after = flatten(node).text;
-      if (sameContent(after, text)) return true;
-      if (after !== before) return false;
-    }
+  // `insertText` drops line breaks in Lexical (`offerReplacement`); an editor
+  // that ignores the offer leaves it unhandled, and the paths below still run.
+  if (text.includes('\n') && offerReplacement(node, text)) {
+    await settle();
+    const after = flatten(node).text;
+    if (sameContent(after, text)) return true;
+    if (after !== before) return false;
   }
 
   if (document.execCommand('insertText', false, text)) {

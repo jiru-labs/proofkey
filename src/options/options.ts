@@ -47,7 +47,23 @@ async function init(): Promise<void> {
     if (area !== 'local' || !(SETTINGS_STORAGE_KEY in changes)) return;
     whenIdle(syncFromStorage);
   });
-  app.addEventListener('focusout', () => setTimeout(runIdleTasks, 0));
+  // Pressing a button is what takes focus out of a field, on mousedown, and a
+  // redraw then swapped the button under the pointer for a new one before
+  // mouseup: the click, Save included, never happened. While a press is
+  // down the held-back tasks wait for it to end; the click is dispatched with
+  // the release, before the timer set there runs.
+  let pressing = false;
+  document.addEventListener('pointerdown', () => (pressing = true), true);
+  for (const type of ['pointerup', 'pointercancel']) {
+    window.addEventListener(type, () => {
+      if (!pressing) return;
+      pressing = false;
+      setTimeout(runIdleTasks, 0);
+    }, true);
+  }
+  app.addEventListener('focusout', () => {
+    if (!pressing) setTimeout(runIdleTasks, 0);
+  });
 }
 
 function syncFromStorage(): void {

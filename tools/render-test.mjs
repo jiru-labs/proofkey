@@ -832,6 +832,86 @@ async function run() {
     }
   }
 
+  // The same message, with only part of it selected. A rewrite of a range
+  // that the surgical path gives up on went to a write of that range alone,
+  // and on Lexical that lost both things the whole-field write is there for:
+  // the line breaks `insertText` drops, and the repair of an edit Lexical put
+  // on the empty last line, which was left there with the edit undone.
+  {
+    console.log('\nlexical — a rewrite of part of a Shift+Enter message:');
+    const typeLines = async (lines) => {
+      await page.goto(`${BASE}?field=lexical`, { waitUntil: 'load' });
+      await page.waitForTimeout(500);
+      await page.click('#lexical');
+      await page.keyboard.press('Control+A');
+      await page.keyboard.press('Delete');
+      for (let i = 0; i < lines.length; i++) {
+        if (i) await page.keyboard.press('Shift+Enter');
+        await page.keyboard.type(lines[i]);
+      }
+      await page.waitForTimeout(300);
+    };
+    // Selects from the start of the field to the end of the line `last` names,
+    // as dragging over those lines would, and runs the action with `reply`.
+    // With `newLine`, the user goes on typing while the request is out: caret
+    // to the end, Shift+Enter, and the reply arrives before Lexical has
+    // settled that line break, so its caret on the new empty line is where an
+    // edit can land.
+    const rewriteThrough = async (last, reply, newLine = false) => {
+      await page.evaluate(async ({ last, reply, newLine }) => {
+        const field = document.getElementById('lexical');
+        const texts = [...field.querySelectorAll('span')].map((span) => span.firstChild).filter(Boolean);
+        const end = texts.find((text) => text.data === last);
+        getSelection().setBaseAndExtent(texts[0], 0, end, end.data.length);
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        window.__pkTexts.length = 0;
+        window.__pkRunReply = { text: reply };
+        window.__pkRunBefore = newLine ? () => new Promise((resolve) => { window.__pkReplyNow = resolve; }) : null;
+        window.__pkInvoke('fix-grammar');
+      }, { last, reply, newLine });
+      if (newLine) {
+        await page.waitForTimeout(200);
+        await page.evaluate(() => {
+          const texts = [...document.querySelectorAll('#lexical span')].map((span) => span.firstChild).filter(Boolean);
+          getSelection().collapse(texts.at(-1), texts.at(-1).data.length);
+        });
+        await page.waitForTimeout(100);
+        await page.keyboard.press('Shift+Enter');
+        await page.evaluate(() => window.__pkReplyNow());
+      }
+      await page.waitForTimeout(1500);
+      return page.evaluate(() => {
+        window.__pkRunReply = null;
+        window.__pkRunBefore = null;
+        return {
+          sent: window.__pkTexts[0],
+          text: window.__pkLexicalText(),
+          inside: [...document.querySelectorAll('#lexical span')].some((span) => span.textContent.includes('\n')),
+        };
+      });
+    };
+
+    // Two lines rewritten while the user starts a third: Lexical wrote one of
+    // the two edits onto the new empty line, which is the case.
+    await typeLines(['i has a apple', 'it are red']);
+    const two = await rewriteThrough('it are red', 'i have a apple\nit is red', true);
+    check('a Shift+Enter message: the target is the two lines, not the field',
+      two.sent === 'i has a apple\nit are red', JSON.stringify(two.sent));
+    check('a Shift+Enter message: rewriting two of its lines lands exactly',
+      two.text === 'i have a apple\nit is red\n', JSON.stringify(two.text));
+
+    // One line of two rewritten as two lines: the line break is in the reply
+    // and nowhere in the field.
+    await typeLines(['I has a apple and it are red. We goes home now.', 'Last line here.']);
+    const split = await rewriteThrough('I has a apple and it are red. We goes home now.',
+      'I have an apple and it is red.\nWe go home now.');
+    check('a partial rewrite that adds a line break: the target is the first line',
+      split.sent === 'I has a apple and it are red. We goes home now.', JSON.stringify(split.sent));
+    check('a partial rewrite that adds a line break keeps it',
+      split.text === 'I have an apple and it is red.\nWe go home now.\nLast line here.', JSON.stringify(split.text));
+    check('and the line breaks are Lexical\'s own, not newlines inside a text node', !split.inside);
+  }
+
   // The reported case, on the real Lexical instance: a short plain message with
   // a few word-level fixes, which is what a WhatsApp message is.
   //
@@ -1035,6 +1115,40 @@ async function run() {
       JSON.stringify(big.middle));
     check('and the formatting of the paragraphs around it survives',
       big.firstBold && big.firstLink && big.lastBold, big.html.slice(0, 160));
+
+    // The same over two paragraphs, so the reply carries a line break. Lexical
+    // needs the whole-field write for one; a field that takes the break in
+    // place must not pay for that with the bold around the selection.
+    await page.goto(`${BASE}?field=blocks`, { waitUntil: 'load' });
+    await page.waitForTimeout(400);
+    await page.evaluate(() => {
+      const field = document.getElementById('blocks');
+      field.innerHTML =
+        '<p>Hello <b>bold</b> and <a href="https://x.test">link</a> here.</p>' +
+        '<p>the projet need alot of work.</p>' +
+        '<p>it are due friday.</p>' +
+        '<p>Bye <b>friend</b>.</p>';
+      field.focus();
+      const [, second, third] = field.querySelectorAll('p');
+      getSelection().setBaseAndExtent(second.firstChild, 0, third.firstChild, third.firstChild.data.length);
+      window.__pkRunReply = { text: 'The project needs a lot of work.\nIt is due on Friday.' };
+      window.__pkInvoke('fix-grammar');
+    });
+    await page.waitForTimeout(900);
+    const pair = await page.evaluate(() => {
+      window.__pkRunReply = null;
+      const field = document.getElementById('blocks');
+      return {
+        lines: [...field.querySelectorAll('p')].map((p) => p.textContent),
+        firstBold: !!field.querySelector('p:first-child b'),
+        lastBold: !!field.querySelector('p:last-child b'),
+        html: field.innerHTML,
+      };
+    });
+    check('a rewrite of two paragraphs, line break and all, lands in them',
+      pair.lines[1] === 'The project needs a lot of work.' && pair.lines[2] === 'It is due on Friday.',
+      JSON.stringify(pair.lines));
+    check('and the formatting of the paragraphs around them survives', pair.firstBold && pair.lastBold, pair.html.slice(0, 160));
 
     // A blank line Slate draws as a zero-width sentinel holds no text the
     // field counts, so a selection starting on it had an endpoint nothing
@@ -1677,6 +1791,38 @@ async function run() {
         JSON.stringify(afterCtrlEnter),
       );
       check('Ctrl+Enter reaches page keydown listeners too', afterCtrlEnter.leaked);
+    }
+  }
+
+  // The guard above takes only trusted clicks, so it must not shut out the
+  // keyboard: Enter and Space on the focused button are the browser's own
+  // activation, and come through trusted. (A screen reader's press is Chrome's
+  // accessibility default action, also trusted; that needs an AT-SPI bus and
+  // was measured outside this harness.)
+  {
+    console.log('\ncard — Explain from the keyboard:');
+    for (const key of ['Enter', 'Space']) {
+      await page.goto(`${BASE}?field=plain`, { waitUntil: 'load' });
+      await page.waitForSelector('#pk-harness-ready', { timeout: 5000 }).catch(() => {});
+      await page.waitForTimeout(600);
+      const rect = (await page.evaluate(probe, ['plain', MIRRORED])).marks[0]?.rect;
+      if (!rect) {
+        check(`${key} on the focused Explain button sends one request`, false, 'no underline to open a card from');
+        continue;
+      }
+      await page.mouse.click(rect.x + rect.w / 2, rect.y + rect.h / 2);
+      await page.waitForTimeout(200);
+      const focused = await page.evaluate(() => {
+        const button = [...(document.getElementById('proofkey-root')?.shadowRoot?.querySelectorAll('.pk-btn--ghost') ?? [])]
+          .find((b) => b.textContent === 'Explain');
+        button?.focus();
+        return !!button && button.getRootNode().activeElement === button;
+      });
+      await page.keyboard.press(key);
+      await page.waitForTimeout(250);
+      const explains = await page.evaluate(() => window.__pkSent.filter((type) => type === 'proofkey:explain').length);
+      check(`${key} on the focused Explain button sends one request`, focused && explains === 1,
+        `focused: ${focused}, ${explains} explain request(s)`);
     }
   }
 
