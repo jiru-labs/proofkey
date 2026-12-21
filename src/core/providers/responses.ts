@@ -5,6 +5,7 @@ import {
   buildUrl,
   postJson,
   ProviderError,
+  providerWords,
   type CompletionRequest,
   type CompletionResult,
 } from './request';
@@ -52,7 +53,7 @@ function parseResponse(connection: Connection, payload: unknown): CompletionResu
   if (record['status'] === 'failed') {
     const err = record['error'] as Record<string, unknown> | undefined;
     const message = typeof err?.['message'] === 'string' && err['message'].trim()
-      ? err['message'].trim().slice(0, 300)
+      ? providerWords(err['message'], connection)
       : 'The provider reported a failed response.';
     throw new ProviderError(message, connection.label);
   }
@@ -81,7 +82,7 @@ function parseResponse(connection: Connection, payload: unknown): CompletionResu
       .map((part) => (part as Record<string, unknown>)?.['refusal'])
       .find((entry): entry is string => typeof entry === 'string' && entry.trim().length > 0);
     if (refusal) {
-      throw new ProviderError(`The model declined this request: ${refusal.trim().slice(0, 300)}`, connection.label);
+      throw new ProviderError(`The model declined this request: ${providerWords(refusal, connection)}`, connection.label);
     }
     if (cut) {
       throw new ProviderError(

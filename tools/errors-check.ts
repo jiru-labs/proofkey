@@ -162,5 +162,108 @@ await equal(
   '500 Internal Server Error',
 );
 
+// The toast offers "Open settings" only when the settings page fixes the
+// failure. The sentences below are the real ones, built by the functions that
+// say them, so rewording one that loses the button fails here.
+console.log('\nWhich failures offer "Open settings":');
+{
+  // The modules below import without file extensions, as the bundler does.
+  await import(new URL('./ts-loader.mjs', import.meta.url).href);
+  const { failureNeedsSettings } = await import('../src/core/messages.ts');
+  const { builtinProblem } = await import('../src/core/providers/builtinProblem.ts');
+  const { runCompletion, validateConnection } = await import('../src/core/providers/index.ts');
+  const inBrowser = await import('../src/core/providers/inBrowserModel.ts') as Record<string, unknown>;
+  const { connectionFromPreset } = await import('../src/core/storage.ts');
+
+  const fixedInSettings: [string, string | null | undefined][] = [];
+  for (const state of ['no-api', 'unavailable', 'downloadable', 'downloading'] as const) {
+    fixedInSettings.push([`built-in model: ${state}`, builtinProblem(state)]);
+  }
+  fixedInSettings.push(['in-browser model not downloaded', inBrowser['IN_BROWSER_NOT_DOWNLOADED'] as string | undefined]);
+  fixedInSettings.push(['in-browser model still downloading', inBrowser['IN_BROWSER_STILL_DOWNLOADING'] as string | undefined]);
+
+  const withModel = (patch: Partial<Connection>): Connection => ({ ...connectionFromPreset('openai'), apiKey: 'sk-x', ...patch });
+  const invalid: [string, Partial<Connection>][] = [
+    ['no base URL', { baseUrl: '' }],
+    ['a base URL without http', { baseUrl: 'ftp://example.test' }],
+    ['a base URL that is not a URL', { baseUrl: 'not a url' }],
+    ['no model', { model: '' }],
+    ['no API key', { apiKey: '' }],
+    ['custom header auth with no header name', { authStyle: 'header', authHeaderName: '' }],
+    ['query auth with no parameter name', { authStyle: 'query', authQueryParam: '' }],
+  ];
+  for (const [name, patch] of invalid) fixedInSettings.push([name, validateConnection(withModel(patch))]);
+
+  async function thrown(run: () => Promise<unknown>): Promise<string | undefined> {
+    try {
+      await run();
+    } catch (error) {
+      return (error as Error).message;
+    }
+    return undefined;
+  }
+  fixedInSettings.push(['no provider configured', await thrown(() => runCompletion([], { systemPrompt: '', userText: 'x' }))]);
+  fixedInSettings.push([
+    'every provider failed for want of a model',
+    await thrown(() =>
+      runCompletion([withModel({ label: 'A', model: '' }), withModel({ label: 'B', model: '' })], { systemPrompt: '', userText: 'x' })),
+  ]);
+  globalThis.fetch = (async () => {
+    throw new TypeError('Failed to fetch');
+  }) as typeof fetch;
+  fixedInSettings.push([
+    'an endpoint ProofKey has no access to',
+    await thrown(() => postJson(withModel({}), 'http://127.0.0.1:1/v1/chat/completions', {}, {})),
+  ]);
+
+  for (const [name, message] of fixedInSettings) {
+    check(`"Open settings" for ${name}`, typeof message === 'string' && failureNeedsSettings(message), String(message));
+  }
+
+  const notSettings = [
+    '429 request failed',
+    'Incorrect API key provided: sk-x***. You can find your API key at https://platform.openai.com/account/api-keys.',
+    'The in-browser model returned an empty reply.',
+    'The request timed out after 60 seconds.',
+  ];
+  for (const message of notSettings) {
+    check(`no button for "${message.slice(0, 40)}…"`, !failureNeedsSettings(message));
+  }
+}
+
+// An HTTP 200 can carry the provider's own words too: a refusal, or a
+// Responses call that failed. A key echoed there is redacted like one in an
+// error status, and before the cut, so no part of it stays on screen.
+console.log('\nAPI key redaction in a 200 reply\'s own words:');
+{
+  await import(new URL('./ts-loader.mjs', import.meta.url).href);
+  const chat = await import('../src/core/providers/chatCompletions.ts');
+  const responses = await import('../src/core/providers/responses.ts');
+  const { connectionFromPreset } = await import('../src/core/storage.ts');
+  const key = 'sk-proj-ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
+  const conn: Connection = { ...connectionFromPreset('openai'), apiKey: key, model: 'gpt-x' };
+  // The key starts 10 characters before the 300-character cut.
+  const words = `${'w'.repeat(290)}${key} and more`;
+  const longestPart = (msg: string): number => {
+    for (let n = key.length; n > 0; n--) if (msg.includes(key.slice(0, n))) return n;
+    return 0;
+  };
+  const cases: [string, unknown, (c: Connection) => Promise<unknown>][] = [
+    ['a chat refusal', { choices: [{ message: { content: '', refusal: words }, finish_reason: 'stop' }] }, (c) => chat.complete(c, { systemPrompt: 's', userText: 'u' })],
+    ['a Responses refusal', { status: 'completed', output: [{ type: 'message', content: [{ type: 'refusal', refusal: words }] }] }, (c) => responses.complete(c, { systemPrompt: 's', userText: 'u' })],
+    ['a failed Responses call', { status: 'failed', error: { message: words } }, (c) => responses.complete(c, { systemPrompt: 's', userText: 'u' })],
+  ];
+  for (const [name, body, run] of cases) {
+    globalThis.fetch = (async () => new Response(JSON.stringify(body), { status: 200 })) as typeof fetch;
+    let msg = '(no error thrown)';
+    try {
+      await run(conn);
+    } catch (error) {
+      msg = (error as Error).message;
+    }
+    check(`${name} shows no part of the key`, longestPart(msg) <= 5 && msg.startsWith(msg.includes('declined') ? 'The model declined' : 'w'), `${longestPart(msg)} characters of the key: …${msg.slice(-40)}`);
+  }
+}
+
 console.log(failures ? `\n${failures} check(s) failed.\n` : '\nError checks passed.\n');
 process.exit(failures ? 1 : 0);

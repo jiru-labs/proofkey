@@ -245,3 +245,25 @@ export function isExtensionPageSender(
   if (sender.origin !== undefined) return sender.origin === base.slice(0, -1);
   return !!sender.url?.startsWith(base);
 }
+
+/**
+ * Whether a failure is one ProofKey's settings fix, so its toast offers "Open
+ * settings". A failure that sends the user to settings says so, and saying so
+ * is what earns the button: matching a list of phrases missed the in-browser
+ * model's "Open ProofKey settings" and "No model set.". The incomplete
+ * connection's sentences from `validateConnection` name no page, so they are
+ * listed. `tools/errors-check.ts` feeds this the real sentences.
+ */
+export function failureNeedsSettings(message: string): boolean {
+  return SETTINGS_FIXES.some((pattern) => pattern.test(message));
+}
+
+const SETTINGS_FIXES: readonly RegExp[] = [
+  /\bsettings\b|\boptions page\b/i,
+  // Chrome's on-device model: missing, not downloaded, or not supported here.
+  /\bbuilt-in model\b/,
+  /\bNo (provider is configured|base URL set|model set)\b/,
+  /\brequires an API key\b/,
+  /must start with http:\/\/ or https:\/\/|is not a valid URL\./,
+  /\b(Auth header name|Query parameter name) is required\b/,
+];

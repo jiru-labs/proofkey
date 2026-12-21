@@ -1,5 +1,6 @@
 import {
   askWorker,
+  failureNeedsSettings,
   type ContentState,
   type RunResult,
   type SiteGrant,
@@ -414,17 +415,10 @@ async function invoke(actionId: string, targetLanguage?: string, broadcast = fal
 }
 
 function showFailure(message: string): void {
-  const needsSetup =
-    message.includes('No provider is configured') ||
-    message.includes('requires an API key') ||
-    message.includes('No base URL') ||
-    // Chrome's on-device model: missing, not downloaded, or not supported here.
-    message.includes('built-in model');
-
   toast(ui(), {
     kind: 'error',
     text: message,
-    action: needsSetup
+    action: failureNeedsSettings(message)
       ? { label: 'Open settings', run: () => void askWorker({ type: 'proofkey:open-options' }) }
       : undefined,
   });

@@ -7,6 +7,7 @@ import {
   getJson,
   postJson,
   ProviderError,
+  providerWords,
   type CompletionRequest,
   type CompletionResult,
 } from './request';
@@ -97,7 +98,7 @@ function parseCompletion(connection: Connection, payload: unknown): CompletionRe
   if (!text.trim()) {
     const refusal = message?.['refusal'];
     if (typeof refusal === 'string' && refusal.trim()) {
-      throw new ProviderError(`The model declined this request: ${refusal.trim().slice(0, 300)}`, connection.label);
+      throw new ProviderError(`The model declined this request: ${providerWords(refusal, connection)}`, connection.label);
     }
     if (reason === 'length') {
       throw new ProviderError(

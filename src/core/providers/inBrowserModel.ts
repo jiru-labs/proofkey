@@ -97,6 +97,15 @@ export function isNetworkError(error: unknown): boolean {
   return /network ?error|failed to fetch|load failed|ERR_(INTERNET|NETWORK|CONNECTION)/i.test(message);
 }
 
+/**
+ * What a request says when the model is not ready. Exported so the check of
+ * which failures earn an "Open settings" button reads these very sentences.
+ */
+export const IN_BROWSER_NOT_DOWNLOADED =
+  'The in-browser model is not downloaded yet. Open ProofKey settings and click "Download model".';
+export const IN_BROWSER_STILL_DOWNLOADING =
+  'The in-browser model is still downloading. Try again when settings say it is ready.';
+
 /** What the card says when the download stopped on the network after every retry. */
 export function interruptedDownload(detail: string): string {
   return `The download was interrupted by a network error. Click "Download model" to carry on: the part already downloaded is kept. (${detail})`;

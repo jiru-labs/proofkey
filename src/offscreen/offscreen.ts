@@ -28,6 +28,8 @@ import {
   IN_BROWSER_MODEL_LIB,
   IN_BROWSER_MODEL_URL,
   IN_BROWSER_NETWORK_RETRIES,
+  IN_BROWSER_NOT_DOWNLOADED,
+  IN_BROWSER_STILL_DOWNLOADING,
   IN_BROWSER_VRAM_MB,
   interruptedDownload,
   isNetworkError,
@@ -35,6 +37,7 @@ import {
   type InBrowserState,
   type OffscreenRequest,
 } from '../core/providers/inBrowserModel';
+import { isExtensionPageSender } from '../core/messages';
 import { formatCheckPayload } from '../core/prompts';
 import { mayClose } from './idle';
 
@@ -278,11 +281,11 @@ async function complete(request: Extract<OffscreenRequest, { op: 'complete' }>):
   if (!engine) {
     // A download can run for minutes; a request waiting on it would outlive the
     // worker's 60 s timeout and say nothing useful.
-    if (downloading) throw new Error('The in-browser model is still downloading. Try again when settings say it is ready.');
+    if (downloading) throw new Error(IN_BROWSER_STILL_DOWNLOADING);
     if (!loading) {
       const lib = await loadWebLLM();
       if (!(await lib.hasModelInCache(IN_BROWSER_MODEL, appConfig()))) {
-        throw new Error('The in-browser model is not downloaded yet. Open ProofKey settings and click "Download model".');
+        throw new Error(IN_BROWSER_NOT_DOWNLOADED);
       }
     }
     await startEngine();
@@ -371,9 +374,11 @@ async function handle(request: OffscreenRequest): Promise<unknown> {
 }
 
 chrome.runtime.onMessage.addListener((message: OffscreenRequest, sender, sendResponse) => {
-  // Reject messages from content scripts (`sender.tab`): only the service worker
-  // (or extension pages) may control the offscreen model document.
-  if (message?.target !== 'proofkey-offscreen' || sender.id !== chrome.runtime.id || sender.tab) return false;
+  // Only the service worker and ProofKey's own pages may control the model:
+  // the same origin test the worker applies, since a content script's sender
+  // need not carry a tab.
+  if (message?.target !== 'proofkey-offscreen') return false;
+  if (!isExtensionPageSender(sender, chrome.runtime.id, chrome.runtime.getURL(''))) return false;
   handle(message).then(
     (value) => sendResponse({ ok: true, value }),
     (error: unknown) => sendResponse({ ok: false, error: error instanceof Error ? error.message : String(error) }),
