@@ -541,7 +541,7 @@ function renderRemoteFields(connection: Connection, handles: CardHeaderHandles):
       (value) => {
         connection.extraQuery = value as Record<string, string>;
       },
-      'JSON object with text values appended to the URL, e.g. {"api-version": "2024-10-21"} for Azure.',
+      'JSON object with text values appended to the URL, e.g. {"api-version": "2024-10-21"} for Azure. A parameter already in the base URL keeps its value.',
     ),
     el('div', {}, field('Max output tokens', maxTokensInput), maxTokensError),
     el(

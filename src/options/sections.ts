@@ -706,7 +706,7 @@ export function renderBackup(): HTMLElement {
         })
       : el('p', {
           class: 'field__hint',
-          text: 'Left unticked, the file holds no API keys and no header, query or body fields you added yourself (they can hold a token). You type those in again after importing.',
+          text: 'Left unticked, the file holds no API keys and no header, query or body fields you added yourself (they can hold a token). On another computer you type those in again; on this one, a key already saved stays with a provider at the same address.',
         }),
     el(
       'div',
