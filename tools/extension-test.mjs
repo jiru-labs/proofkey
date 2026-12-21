@@ -294,7 +294,9 @@ async function buildTestExtension() {
   // when its package carries one; a released build never does. It downloads in
   // four steps and loses the network once, keeping what it had; it answers with
   // the empty think block Qwen3.5 really opens with, on "__params__" reports
-  // the request it was given, and on "__turns__" the roles of the messages sent.
+  // the request it was given, on "__turns__" the roles of the messages sent, on
+  // "__cut__" stops at its token limit, and on "__empty__" says nothing after
+  // the think block.
   await writeFile(`${TEST_EXT}/offscreen/test-engine.js`, `
 let cached = false;
 let kept = 0;
@@ -319,7 +321,7 @@ export async function CreateMLCEngine(model, { initProgressCallback } = {}) {
   return {
     chat: { completions: { create: async (request) => {
       const user = request.messages[request.messages.length - 1].content;
-      const content = user === '__params__'
+      const content = user === '__empty__' ? '' : user === '__params__'
         ? JSON.stringify({ model, temperature: request.temperature, thinking: request.extra_body?.enable_thinking, max: request.max_tokens, stream: request.stream })
         : user.includes('__turns__')
           ? user.split('\\n').map((_, i) => (user.includes('\\n') ? (i + 1) + '. ' : '') + request.messages.map((m) => m.role).join(',')).join('\\n')
@@ -329,7 +331,7 @@ export async function CreateMLCEngine(model, { initProgressCallback } = {}) {
       const half = Math.floor(text.length / 2);
       return (async function* () {
         yield { choices: [{ delta: { content: text.slice(0, half) }, finish_reason: null }] };
-        yield { choices: [{ delta: { content: text.slice(half) }, finish_reason: 'stop' }] };
+        yield { choices: [{ delta: { content: text.slice(half) }, finish_reason: user === '__cut__' ? 'length' : 'stop' }] };
       })();
     } } },
     unload: async () => {},
@@ -953,6 +955,22 @@ async function run() {
         sent.temperature === 0 && sent.thinking === false && sent.model === 'Qwen3.5-4B-q4f16_1-MLC',
         JSON.stringify(sent),
       );
+      // A reply cut at the token limit is the first part of the text, and an
+      // empty one would wipe the field: neither is applied.
+      const guarded = await page.evaluate(async () => ({
+        cut: await chrome.runtime.sendMessage({ type: 'proofkey:run', actionId: 'fix-grammar', text: '__cut__' }),
+        empty: await chrome.runtime.sendMessage({ type: 'proofkey:run', actionId: 'fix-grammar', text: '__empty__' }),
+      }));
+      check(
+        'a reply cut at the token limit is refused, saying to send less text',
+        guarded.cut?.ok === false && /hit its output token limit before it finished\. Try a shorter text/.test(guarded.cut?.error ?? ''),
+        JSON.stringify(guarded.cut),
+      );
+      check(
+        'an empty reply is refused, not applied',
+        guarded.empty?.ok === false && /in-browser model returned an empty reply/.test(guarded.empty?.error ?? ''),
+        JSON.stringify(guarded.empty),
+      );
       const rewrite = await page.evaluate(() =>
         chrome.runtime.sendMessage({ type: 'proofkey:run', actionId: 'improve-writing', text: 'Hola team.' }),
       );
@@ -1003,6 +1021,37 @@ async function run() {
         JSON.stringify(offered?.value?.actions?.map((a) => a.id)) === '["fix-grammar","bullet-points","translate"]',
         JSON.stringify(offered?.value?.actions?.map((a) => a.id)),
       );
+
+      // The offscreen document answers only the worker and ProofKey's pages: a
+      // page's content script asking it to delete the model changes nothing.
+      {
+        const tabPage = await context.newPage();
+        await tabPage.goto(`http://localhost:${PORT}/frame-child`, { waitUntil: 'load' });
+        const tabId = await page.evaluate(async (url) => (await chrome.tabs.query({ url }))[0]?.id ?? null, `http://localhost:${PORT}/frame-child`);
+        const asked = typeof tabId === 'number'
+          ? await page.evaluate(async (id) => {
+            const [{ result }] = await chrome.scripting.executeScript({
+              target: { tabId: id },
+              func: async () => {
+                try {
+                  return { reply: (await chrome.runtime.sendMessage({ target: 'proofkey-offscreen', op: 'delete' })) ?? null };
+                } catch (error) {
+                  return { thrown: String(error) };
+                }
+              },
+            });
+            return result;
+          }, tabId)
+          : null;
+        await page.waitForTimeout(500);
+        const still = await page.evaluate(() => chrome.runtime.sendMessage({ type: 'proofkey:in-browser', op: 'status' }));
+        check(
+          "a content script's delete addressed to the offscreen document leaves the model in place",
+          asked !== null && asked.reply?.ok !== true && still?.value?.kind === 'ready',
+          JSON.stringify({ asked, status: still?.value }),
+        );
+        await tabPage.close();
+      }
 
       await page.locator('button', { hasText: 'Remove the downloaded model' }).click();
       const confirmRemove = page.locator('button', { hasText: 'Confirm remove' });
@@ -2581,15 +2630,22 @@ async function run() {
     }, `http://localhost:${PORT}/frame-child`);
     check('located test tab for isolation check', typeof tabId === 'number', String(tabId));
     if (typeof tabId === 'number') {
+      const isolationBefore = await page.evaluate(async () => ({
+        settings: JSON.stringify((await chrome.storage.local.get('proofkey:settings'))['proofkey:settings'] ?? null),
+        session: JSON.stringify(await chrome.storage.session.get(null)),
+      }));
       const result = await page.evaluate(async (id) => {
         const [{ result: value }] = await chrome.scripting.executeScript({
           target: { tabId: id },
-          func: async () => {
+          args: [id],
+          func: async (ownTab) => {
             const inBrowser = await chrome.runtime.sendMessage({ type: 'proofkey:in-browser', op: 'status' });
             const popupState = await chrome.runtime.sendMessage({ type: 'proofkey:popup-state' });
             const setActive = await chrome.runtime.sendMessage({ type: 'proofkey:set-active-connection', connectionId: 'x' });
             const resetUsage = await chrome.runtime.sendMessage({ type: 'proofkey:reset-usage' });
-            return { inBrowser, popupState, setActive, resetUsage };
+            const setAutocorrect = await chrome.runtime.sendMessage({ type: 'proofkey:set-autocorrect', enabled: true });
+            const setTabLive = await chrome.runtime.sendMessage({ type: 'proofkey:set-tab-live', tabId: ownTab, enabled: true });
+            return { inBrowser, popupState, setActive, resetUsage, setAutocorrect, setTabLive };
           },
         });
         return value;
@@ -2600,9 +2656,15 @@ async function run() {
         JSON.stringify(result),
       );
       // The toolbar popup's messages switch providers and reset counters: a page must not.
-      for (const key of ['popupState', 'setActive', 'resetUsage']) {
+      for (const key of ['popupState', 'setActive', 'resetUsage', 'setAutocorrect', 'setTabLive']) {
         check(`a content script cannot invoke the popup's ${key}`, result?.[key]?.ok === false, JSON.stringify(result?.[key]));
       }
+      const after = await page.evaluate(async () => ({
+        settings: JSON.stringify((await chrome.storage.local.get('proofkey:settings'))['proofkey:settings'] ?? null),
+        session: JSON.stringify(await chrome.storage.session.get(null)),
+      }));
+      check('and the settings and per-tab state are as they were', after.settings === isolationBefore.settings && after.session === isolationBefore.session,
+        `${isolationBefore.settings.slice(0, 120)} → ${after.settings.slice(0, 120)}`);
     }
     await tabPage.close();
   }
@@ -2988,6 +3050,202 @@ async function run() {
       await chrome.storage.local.set({ 'proofkey:settings': settings });
       await chrome.storage.local.remove('proofkey:usage');
     }, settingsFor('chat_completions'));
+  }
+
+  // ------------------------------------- live-check provider pinned apart from the active one
+  // Review G (2026-12-21): the pin is the biggest lever on cost and nothing
+  // drove it through the real worker.
+  console.log('\nlive check pinned to its own provider:');
+  {
+    const base = settingsFor('chat_completions').connections[0];
+    const make = (id, label, model, apiKey) => ({ ...base, id, label, model, apiKey });
+    const a = make('live-a', 'Active A', 'model-a', 'key-a');
+    const b = make('live-b', 'Pinned B', 'model-b', 'key-b');
+    const c = make('live-c', 'Third C', 'model-c', 'key-c');
+    const seeded = settingsFor('chat_completions');
+    await page.evaluate(async (settings) => chrome.storage.local.set({ 'proofkey:settings': settings }), {
+      ...seeded,
+      connections: [a, b, c],
+      activeConnectionId: a.id,
+      liveCheck: { ...seeded.liveCheck, connectionId: b.id },
+    });
+    const sentSince = (from) => seen.slice(from).filter((r) => r.method === 'POST' && r.path.includes('/chat/completions'))
+      .map((r) => `${r.body?.model}|${r.headers['authorization']}`);
+    const checkNow = () => page.evaluate(() => chrome.runtime.sendMessage({ type: 'proofkey:check', sentences: ['Their is alot to do.'] }));
+
+    let from = seen.length;
+    const checked = await checkNow();
+    const checkSent = sentSince(from);
+    check('a live check goes to the pinned provider only, with its own key',
+      checked?.ok === true && checkSent.length >= 1 && checkSent.every((s) => s === 'model-b|Bearer key-b'), JSON.stringify(checkSent));
+    from = seen.length;
+    const ran = await page.evaluate(() => chrome.runtime.sendMessage({ type: 'proofkey:run', actionId: 'fix-grammar', text: 'Their is alot to do.' }));
+    const runSent = sentSince(from);
+    check('an action goes to the active provider',
+      ran?.ok === true && runSent.length >= 1 && runSent.every((s) => s === 'model-a|Bearer key-a'), JSON.stringify(runSent));
+
+    const popup = await context.newPage();
+    await popup.goto(`chrome-extension://${extensionId}/popup/index.html`);
+    await popup.locator('#pk-provider').waitFor({ timeout: 5000 });
+    check('the popup says live checking uses the pinned provider',
+      (await popup.locator('p.muted', { hasText: 'Live check uses Pinned B' }).count()) === 1);
+    await popup.selectOption('#pk-provider', c.id);
+    await popup.waitForTimeout(500);
+    const stored = await page.evaluate(async () => (await chrome.storage.local.get('proofkey:settings'))['proofkey:settings']);
+    check('switching provider in the popup moves the active one and leaves the pin',
+      stored.activeConnectionId === c.id && stored.liveCheck.connectionId === b.id,
+      JSON.stringify({ active: stored.activeConnectionId, live: stored.liveCheck.connectionId }));
+    from = seen.length;
+    await checkNow();
+    const afterSwitch = sentSince(from);
+    check('and live checks still go to the pinned provider',
+      afterSwitch.length >= 1 && afterSwitch.every((s) => s === 'model-b|Bearer key-b'), JSON.stringify(afterSwitch));
+    await popup.close();
+  }
+
+  // ------------------------------------------------------------- warm-up
+  // A field taking focus warms the live-check connection: one token to a
+  // local server that keeps its model loaded, nothing to a paid cloud API.
+  console.log('\nwarm-up before the first check:');
+  {
+    const base = settingsFor('chat_completions');
+    const warmWith = async (connection) => {
+      await page.evaluate(async (settings) => chrome.storage.local.set({ 'proofkey:settings': settings }),
+        { ...base, connections: [connection], activeConnectionId: connection.id });
+      const from = seen.length;
+      const reply = await page.evaluate(() => chrome.runtime.sendMessage({ type: 'proofkey:warm' }));
+      await page.waitForTimeout(300);
+      return { reply, sent: seen.slice(from) };
+    };
+    const cloud = await warmWith({ ...base.connections[0], presetId: 'openai', model: 'gpt-x' });
+    check('a cloud preset is not warmed: no request', cloud.reply?.ok === true && cloud.sent.length === 0,
+      JSON.stringify(cloud.sent.map((r) => r.path)));
+    const ollama = await warmWith({
+      ...base.connections[0], presetId: 'ollama', authStyle: 'none', apiKey: '', model: 'gemma4:e4b',
+    });
+    const sent = ollama.sent[0];
+    check('Ollama on this computer is warmed with one request', ollama.reply?.ok === true && ollama.sent.length === 1,
+      JSON.stringify(ollama.sent.map((r) => r.path)));
+    check('of one token, asking it to stay loaded for 30 minutes',
+      sent?.path === '/v1/chat/completions' && sent?.body?.max_tokens === 1 && sent?.body?.keep_alive === '30m'
+        && sent?.body?.model === 'gemma4:e4b' && sent?.body?.stream === false,
+      JSON.stringify(sent?.body));
+    check('and no key, as Ollama takes none', sent?.headers?.['authorization'] === undefined, String(sent?.headers?.['authorization']));
+  }
+
+  // ------------------------------------------------------------- explain
+  // The live check's "Why?" through the real worker: what the model is shown,
+  // under which prompt, and a backup covering a primary that is down.
+  console.log('\nexplain a correction:');
+  {
+    const base = settingsFor('chat_completions');
+    const down = { ...base.connections[0], id: 'explain-down', label: 'Down', baseUrl: 'http://localhost:9/v1' };
+    const backup = { ...base.connections[0], id: 'explain-backup', label: 'Backup', model: 'backup-model' };
+    await page.evaluate(async (settings) => chrome.storage.local.set({ 'proofkey:settings': settings }), {
+      ...base, connections: [down, backup], activeConnectionId: down.id, fallbackConnectionIds: [backup.id],
+    });
+    const from = seen.length;
+    const explained = await page.evaluate(() =>
+      chrome.runtime.sendMessage({ type: 'proofkey:explain', original: 'Their is', replacement: 'There is' }));
+    const sent = seen.slice(from).filter((r) => r.method === 'POST');
+    const messages = sent[0]?.body?.messages ?? [];
+    check('explain answers through the backup, naming the provider that failed',
+      explained?.ok === true && explained.value?.servedBy === 'Backup' && explained.value?.fallbackErrors?.[0]?.label === 'Down',
+      JSON.stringify(explained));
+    check('one request, to the backup', sent.length === 1 && sent[0]?.body?.model === 'backup-model', JSON.stringify(sent.map((r) => r.body?.model)));
+    check('the user turn holds Written: and Suggested:',
+      messages.at(-1)?.role === 'user' && messages.at(-1)?.content === 'Written: Their is\nSuggested: There is',
+      JSON.stringify(messages.at(-1)));
+    check('under the explain prompt', messages[0]?.role === 'system' && /^You are a patient language teacher/.test(messages[0]?.content ?? ''),
+      String(messages[0]?.content).slice(0, 80));
+  }
+
+  // ------------------------------------------------- removing a provider with a key
+  // Its key, and every pointer to it, leave storage with it.
+  console.log('\nremoving a provider with a key:');
+  {
+    const base = settingsFor('chat_completions');
+    const keep = { ...base.connections[0], apiKey: '' };
+    const gone = { ...base.connections[0], id: 'removed-connection', label: 'Removed', apiKey: '' };
+    await page.evaluate(async ([settings, keys]) => chrome.storage.local.set({ 'proofkey:settings': settings, 'proofkey:apiKeys': keys }), [
+      { ...base, apiKeysLocal: true, connections: [keep, gone], activeConnectionId: keep.id, fallbackConnectionIds: [gone.id],
+        liveCheck: { ...base.liveCheck, connectionId: gone.id } },
+      { [keep.id]: 'test-key-123', [gone.id]: 'removed-secret-key' },
+    ]);
+    const options = await context.newPage();
+    await options.goto(`chrome-extension://${extensionId}/options/index.html`);
+    await options.locator('.conn__header').first().waitFor({ timeout: 10_000 }).catch(() => {});
+    await options.waitForTimeout(400);
+    const header = options.locator('.conn__header').filter({ has: options.locator('.conn__name', { hasText: /^Removed$/ }) });
+    await header.click();
+    await options.locator('.conn--open button', { hasText: /^Remove$/ }).click();
+    await options.locator('.conn--open button', { hasText: 'Confirm remove' }).click({ timeout: 2000 }).catch(() => {});
+    await options.locator('button', { hasText: 'Save' }).last().click();
+    await options.waitForTimeout(500);
+    const after = await page.evaluate(async () => chrome.storage.local.get(['proofkey:settings', 'proofkey:apiKeys']));
+    const settings = after['proofkey:settings'];
+    check('the provider is gone', settings?.connections?.length === 1 && settings.connections[0].id === 'test-connection',
+      JSON.stringify(settings?.connections?.map((c) => c.id)));
+    check('its key leaves proofkey:apiKeys, the other stays',
+      !('removed-connection' in (after['proofkey:apiKeys'] ?? {})) && after['proofkey:apiKeys']?.['test-connection'] === 'test-key-123',
+      JSON.stringify(Object.keys(after['proofkey:apiKeys'] ?? {})));
+    check('and it is no longer a backup', !(settings?.fallbackConnectionIds ?? []).includes('removed-connection'),
+      JSON.stringify(settings?.fallbackConnectionIds));
+    check('nor the live-check provider', settings?.liveCheck?.connectionId !== 'removed-connection',
+      String(settings?.liveCheck?.connectionId));
+    await options.close();
+  }
+
+  // ------------------------------------------------- popup Allow buttons
+  // Each asks the browser for the origin it names, from the click itself.
+  console.log('\npopup Allow buttons:');
+  {
+    const base = settingsFor('chat_completions');
+    const origin = `http://localhost:${PORT}`;
+    // Not in the test manifest's grants: the popup has to offer to allow it.
+    const elsewhere = { ...base.connections[0], baseUrl: `http://127.0.0.1:${PORT}/v1` };
+    await page.evaluate(async (settings) => chrome.storage.local.set({ 'proofkey:settings': settings }), {
+      ...base, connections: [elsewhere], liveCheck: { ...base.liveCheck, enabledOrigins: [origin] },
+    });
+    const sitePage = await context.newPage();
+    await sitePage.goto(`${origin}/frame-child`, { waitUntil: 'load' });
+    const tabId = await page.evaluate(async (url) => (await chrome.tabs.query({ url }))[0]?.id ?? null, `${origin}/frame-child`);
+    const popup = await context.newPage();
+    // The test manifest grants this site outright; the worker's real answer,
+    // with only the grant taken away, is what the popup draws from.
+    await popup.addInitScript(() => {
+      const real = chrome.runtime.sendMessage.bind(chrome.runtime);
+      chrome.runtime.sendMessage = async (...args) => {
+        const reply = await real(...args);
+        if (args[0]?.type === 'proofkey:popup-state' && reply?.ok && reply.value?.site) reply.value.site.permissionGranted = false;
+        return reply;
+      };
+      window.__pkAsked = [];
+      chrome.permissions.request = async (permissions) => {
+        window.__pkAsked.push(permissions);
+        return false;
+      };
+    });
+    await popup.goto(`chrome-extension://${extensionId}/popup/index.html?tabId=${tabId}`);
+    await popup.locator('#pk-provider').waitFor({ timeout: 5000 });
+    const allow = popup.locator('#pk-provider-warning button', { hasText: `Allow 127.0.0.1:${PORT}` });
+    check('a provider the browser has not allowed gets an Allow button naming its host', (await allow.count()) === 1,
+      (await popup.locator('#pk-provider-warning').textContent().catch(() => null)) ?? 'no warning');
+    await allow.click({ timeout: 2000 }).catch(() => {});
+    await popup.waitForTimeout(300);
+    const keep = popup.locator('#pk-keep-live');
+    check('a site on for this visit only gets "Keep on after reload"', (await keep.count()) === 1);
+    await keep.click({ timeout: 2000 }).catch(() => {});
+    await popup.waitForTimeout(300);
+    const asked = await popup.evaluate(() => window.__pkAsked);
+    check('Allow asks for the provider\'s origin',
+      JSON.stringify(asked[0]) === JSON.stringify({ origins: [`http://127.0.0.1:${PORT}/*`] }), JSON.stringify(asked));
+    check('"Keep on after reload" asks for the site\'s',
+      JSON.stringify(asked[1]) === JSON.stringify({ origins: [`${origin}/*`] }), JSON.stringify(asked));
+    await popup.close();
+    await sitePage.close();
+    await page.evaluate(async (settings) => chrome.storage.local.set({ 'proofkey:settings': settings }), settingsFor('chat_completions'));
+    await page.evaluate(() => chrome.storage.local.remove('proofkey:apiKeys'));
   }
 
   // The live check's per-sentence fallback when one sentence's own request

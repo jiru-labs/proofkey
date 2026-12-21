@@ -21,13 +21,14 @@
     "build": "vite build && vite build --config vite.content.config.ts",
     "dev": "node tools/dev.mjs",
     "typecheck": "tsc --noEmit && tsc -p tsconfig.tools.json --noEmit",
-    "test": "node --experimental-strip-types tools/diff-check.ts && node --experimental-strip-types tools/shortcut-check.ts && node --experimental-strip-types tools/prompts-check.ts && node --experimental-strip-types tools/action-eval-check.ts && node --experimental-strip-types tools/errors-check.ts && node --experimental-strip-types tools/thinking-check.ts && node --experimental-strip-types tools/transport-check.ts && node --import ./tools/ts-loader.mjs --experimental-strip-types tools/presets-check.ts && node --experimental-strip-types tools/builtin-check.ts && node --import ./tools/ts-loader.mjs --experimental-strip-types tools/translator-check.ts && node --import ./tools/ts-loader.mjs --experimental-strip-types tools/local-servers-check.ts && node --experimental-strip-types tools/in-browser-check.ts && node --experimental-strip-types tools/review-check.ts && node --experimental-strip-types tools/news-check.ts && node --experimental-strip-types tools/borrowed-check.ts && node --experimental-strip-types tools/version-check.ts && node --experimental-strip-types tools/registration-check.ts && node --experimental-strip-types tools/backup-check.ts && node --experimental-strip-types tools/injection-check.ts && node --import ./tools/ts-loader.mjs --experimental-strip-types tools/core-check.ts && node --experimental-strip-types tools/lifecycle-check.ts && node --import ./tools/ts-loader.mjs --experimental-strip-types tools/menus-check.ts && node --experimental-strip-types tools/usage-check.ts && node --experimental-strip-types tools/options-check.ts",
+    "test": "node --experimental-strip-types tools/diff-check.ts && node --experimental-strip-types tools/shortcut-check.ts && node --experimental-strip-types tools/prompts-check.ts && node --experimental-strip-types tools/action-eval-check.ts && node --experimental-strip-types tools/errors-check.ts && node --experimental-strip-types tools/thinking-check.ts && node --experimental-strip-types tools/transport-check.ts && node --import ./tools/ts-loader.mjs --experimental-strip-types tools/presets-check.ts && node --experimental-strip-types tools/builtin-check.ts && node --import ./tools/ts-loader.mjs --experimental-strip-types tools/translator-check.ts && node --import ./tools/ts-loader.mjs --experimental-strip-types tools/local-servers-check.ts && node --experimental-strip-types tools/in-browser-check.ts && node --experimental-strip-types tools/review-check.ts && node --experimental-strip-types tools/news-check.ts && node --experimental-strip-types tools/borrowed-check.ts && node --experimental-strip-types tools/version-check.ts && node --experimental-strip-types tools/registration-check.ts && node --experimental-strip-types tools/backup-check.ts && node --experimental-strip-types tools/injection-check.ts && node --import ./tools/ts-loader.mjs --experimental-strip-types tools/core-check.ts && node --experimental-strip-types tools/lifecycle-check.ts && node --import ./tools/ts-loader.mjs --experimental-strip-types tools/menus-check.ts && node --experimental-strip-types tools/usage-check.ts && node --experimental-strip-types tools/options-check.ts && node --import ./tools/ts-loader.mjs --experimental-strip-types tools/wire-check.ts && node --import ./tools/ts-loader.mjs --experimental-strip-types tools/builtin-complete-check.ts",
     "cost": "node --experimental-strip-types tools/cost.ts",
     "eval": "node --experimental-strip-types tools/eval.ts",
     "nano-bridge": "node tools/nano-bridge.mjs",
     "test:render": "vite build --config vite.harness.config.ts && node tools/render-test.mjs",
     "serve": "python3 -m http.server 8777 --bind 127.0.0.1",
     "test:ext": "node tools/extension-test.mjs",
+    "test:egress": "node --import ./tools/ts-loader.mjs --experimental-strip-types tools/egress-check.ts",
     "test:translator": "node tools/translator-test.mjs",
     "test:provider": "node tools/provider-test.mjs",
     "test:upgrade": "node tools/upgrade-test.mjs",
@@ -40,7 +41,7 @@
     "status": "node --experimental-strip-types tools/cws-status.ts",
     "submit": "node --experimental-strip-types tools/cws-submit.ts",
     "edge": "node --experimental-strip-types tools/edge-release.ts",
-    "verify": "npm run typecheck && npm test && npm run build && npm run test:render && npm run test:ext"
+    "verify": "npm run typecheck && npm test && npm run build && npm run test:egress && npm run test:render && npm run test:ext"
   },
   "devDependencies": {
     "@lexical/history": "^0.49.0",

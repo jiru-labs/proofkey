@@ -325,12 +325,28 @@ async function run() {
   const spare = await addProvider(page, { label: 'Spare', preset: 'Mistral', key: 'sk-upgrade-spare-0002', model: 'mistral-small-latest' });
   await spare.locator('input[data-backup]').check();
   await rulesField(page).fill('We write "e-mail", never "email". UPGRADE-MARKER');
+  // The rest of what a user sets up over time, each through its own control.
+  await page.getByRole('button', { name: '+ Add action' }).click();
+  await page.locator('[data-action-name-for]').last().fill('Upgrade action');
+  await page.locator('textarea[placeholder^="https://mail.google.com"]').fill('https://upgrade-on.example');
+  await page.locator('textarea[placeholder="https://bank.example.com"]').fill('https://upgrade-off.example');
+  const liveModel = page.locator('select', { has: page.locator('option', { hasText: 'Same as the active provider' }) });
+  await liveModel.selectOption({ label: 'Spare — mistral-small-latest' });
+  await page.getByLabel('Correct spelling automatically').check();
+  await page.locator('textarea[placeholder^="Words you clicked"]').fill('Upgradeword');
   await save(page);
 
   const before = await storage(page);
   const was = before.sync['proofkey:settings'] ?? before.local['proofkey:settings'];
   check(`${oldVersion} saved the setup`, JSON.stringify(was ?? {}).includes('UPGRADE-MARKER')
     && was.connections.some((c) => c.label === 'Spare') && was.fallbackConnectionIds?.length === 1);
+  const spareId = was?.connections?.find((c) => c.label === 'Spare')?.id;
+  const live = was?.liveCheck ?? {};
+  check(`${oldVersion} saved the action, sites, live provider, auto-correct and dictionary`,
+    was?.customActions?.some((a) => a.label === 'Upgrade action')
+      && live.enabledOrigins?.includes('https://upgrade-on.example') && live.blockedOrigins?.includes('https://upgrade-off.example')
+      && live.connectionId === spareId && live.autoCorrect === true && live.dictionary?.includes('Upgradeword'),
+    JSON.stringify({ actions: was?.customActions?.map((a) => a.label), live }));
   await context.close();
 
   const fresh = await newBuild(oldVersion);
@@ -352,6 +368,15 @@ async function run() {
   check('the extra header kept', byLabel('Work key')?.extraHeaders?.['X-Org-Secret'] === 'header-secret-42',
     JSON.stringify(byLabel('Work key')?.extraHeaders));
   check('the writing rules kept', JSON.stringify(now).includes('UPGRADE-MARKER'));
+  const wasAction = was.customActions?.find((a) => a.label === 'Upgrade action');
+  check('the custom action kept, same id', now?.customActions?.some((a) => a.id === wasAction?.id && a.label === 'Upgrade action'),
+    JSON.stringify(now?.customActions));
+  check('the sites switched on and the never-run list kept',
+    now?.liveCheck?.enabledOrigins?.includes('https://upgrade-on.example') && now?.liveCheck?.blockedOrigins?.includes('https://upgrade-off.example'),
+    JSON.stringify({ on: now?.liveCheck?.enabledOrigins, off: now?.liveCheck?.blockedOrigins }));
+  check('live checking still pinned to the spare', now?.liveCheck?.connectionId === byLabel('Spare')?.id, String(now?.liveCheck?.connectionId));
+  check('auto-correct still on', now?.liveCheck?.autoCorrect === true, String(now?.liveCheck?.autoCorrect));
+  check('the dictionary word kept', now?.liveCheck?.dictionary?.includes('Upgradeword'), JSON.stringify(now?.liveCheck?.dictionary));
   check('sync left as it was, for computers not yet updated', JSON.stringify(after.sync['proofkey:settings']) === JSON.stringify(before.sync['proofkey:settings']));
   check('no key in sync', !JSON.stringify(after.sync).includes('sk-upgrade'));
 

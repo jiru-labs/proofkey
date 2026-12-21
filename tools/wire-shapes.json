@@ -1,0 +1,947 @@
+{
+  "custom": {
+    "transport": "chat_completions",
+    "method": "POST",
+    "path": "/chat/completions",
+    "query": {},
+    "auth": [
+      "header authorization: Bearer <key>"
+    ],
+    "headers": [
+      "content-type"
+    ],
+    "bodyKeys": [
+      "max_tokens",
+      "messages",
+      "model",
+      "stream"
+    ],
+    "bodyValues": {
+      "max_tokens": 2048,
+      "stream": false
+    },
+    "model": "placeholder-model",
+    "placeholders": [
+      "baseUrl",
+      "model"
+    ]
+  },
+  "openai": {
+    "transport": "chat_completions",
+    "method": "POST",
+    "path": "/chat/completions",
+    "query": {},
+    "auth": [
+      "header authorization: Bearer <key>"
+    ],
+    "headers": [
+      "content-type"
+    ],
+    "bodyKeys": [
+      "max_completion_tokens",
+      "messages",
+      "model",
+      "stream"
+    ],
+    "bodyValues": {
+      "max_completion_tokens": 2048,
+      "stream": false
+    },
+    "model": "gpt-6-luna"
+  },
+  "openrouter": {
+    "transport": "chat_completions",
+    "method": "POST",
+    "path": "/chat/completions",
+    "query": {},
+    "auth": [
+      "header authorization: Bearer <key>"
+    ],
+    "headers": [
+      "content-type",
+      "X-Title"
+    ],
+    "bodyKeys": [
+      "max_tokens",
+      "messages",
+      "model",
+      "reasoning_effort",
+      "stream"
+    ],
+    "bodyValues": {
+      "max_tokens": 2048,
+      "reasoning_effort": "none",
+      "stream": false
+    },
+    "model": "openai/gpt-5.6-luna"
+  },
+  "groq": {
+    "transport": "chat_completions",
+    "method": "POST",
+    "path": "/chat/completions",
+    "query": {},
+    "auth": [
+      "header authorization: Bearer <key>"
+    ],
+    "headers": [
+      "content-type"
+    ],
+    "bodyKeys": [
+      "max_tokens",
+      "messages",
+      "model",
+      "stream"
+    ],
+    "bodyValues": {
+      "max_tokens": 2048,
+      "stream": false
+    },
+    "model": "openai/gpt-oss-120b"
+  },
+  "ollama": {
+    "transport": "chat_completions",
+    "method": "POST",
+    "path": "/chat/completions",
+    "query": {},
+    "auth": [],
+    "headers": [
+      "content-type"
+    ],
+    "bodyKeys": [
+      "keep_alive",
+      "max_tokens",
+      "messages",
+      "model",
+      "reasoning_effort",
+      "stream"
+    ],
+    "bodyValues": {
+      "keep_alive": "30m",
+      "max_tokens": 2048,
+      "reasoning_effort": "none",
+      "stream": false
+    },
+    "model": "gemma4:e4b"
+  },
+  "lmstudio": {
+    "transport": "chat_completions",
+    "method": "POST",
+    "path": "/chat/completions",
+    "query": {},
+    "auth": [],
+    "headers": [
+      "content-type"
+    ],
+    "bodyKeys": [
+      "max_tokens",
+      "messages",
+      "model",
+      "stream"
+    ],
+    "bodyValues": {
+      "max_tokens": 2048,
+      "stream": false
+    },
+    "model": "placeholder-model",
+    "placeholders": [
+      "model"
+    ]
+  },
+  "opencode-go": {
+    "transport": "openai_responses",
+    "method": "POST",
+    "path": "/responses",
+    "query": {},
+    "auth": [
+      "header authorization: Bearer <key>"
+    ],
+    "headers": [
+      "content-type",
+      "x-opencode-session"
+    ],
+    "bodyKeys": [
+      "input",
+      "instructions",
+      "max_output_tokens",
+      "model",
+      "stream"
+    ],
+    "bodyValues": {
+      "max_output_tokens": 2048,
+      "stream": false
+    },
+    "model": "gpt-6-luna"
+  },
+  "anthropic": {
+    "transport": "anthropic_messages",
+    "method": "POST",
+    "path": "/messages",
+    "query": {},
+    "auth": [
+      "header x-api-key: <key>"
+    ],
+    "headers": [
+      "anthropic-dangerous-direct-browser-access",
+      "anthropic-version",
+      "content-type"
+    ],
+    "bodyKeys": [
+      "max_tokens",
+      "messages",
+      "model",
+      "system"
+    ],
+    "bodyValues": {
+      "max_tokens": 2048
+    },
+    "model": "claude-haiku-4-5"
+  },
+  "opencode-zen": {
+    "transport": "chat_completions",
+    "method": "POST",
+    "path": "/chat/completions",
+    "query": {},
+    "auth": [
+      "header authorization: Bearer <key>"
+    ],
+    "headers": [
+      "content-type"
+    ],
+    "bodyKeys": [
+      "max_tokens",
+      "messages",
+      "model",
+      "stream"
+    ],
+    "bodyValues": {
+      "max_tokens": 2048,
+      "stream": false
+    },
+    "model": "placeholder-model",
+    "placeholders": [
+      "model"
+    ]
+  },
+  "gemini": {
+    "transport": "chat_completions",
+    "method": "POST",
+    "path": "/chat/completions",
+    "query": {},
+    "auth": [
+      "header authorization: Bearer <key>"
+    ],
+    "headers": [
+      "content-type"
+    ],
+    "bodyKeys": [
+      "max_tokens",
+      "messages",
+      "model",
+      "reasoning_effort",
+      "stream"
+    ],
+    "bodyValues": {
+      "max_tokens": 2048,
+      "reasoning_effort": "none",
+      "stream": false
+    },
+    "model": "gemini-3.5-flash-lite"
+  },
+  "deepseek": {
+    "transport": "chat_completions",
+    "method": "POST",
+    "path": "/chat/completions",
+    "query": {},
+    "auth": [
+      "header authorization: Bearer <key>"
+    ],
+    "headers": [
+      "content-type"
+    ],
+    "bodyKeys": [
+      "max_tokens",
+      "messages",
+      "model",
+      "stream"
+    ],
+    "bodyValues": {
+      "max_tokens": 2048,
+      "stream": false
+    },
+    "model": "deepseek-flash"
+  },
+  "mistral": {
+    "transport": "chat_completions",
+    "method": "POST",
+    "path": "/chat/completions",
+    "query": {},
+    "auth": [
+      "header authorization: Bearer <key>"
+    ],
+    "headers": [
+      "content-type"
+    ],
+    "bodyKeys": [
+      "max_tokens",
+      "messages",
+      "model",
+      "stream"
+    ],
+    "bodyValues": {
+      "max_tokens": 2048,
+      "stream": false
+    },
+    "model": "mistral-small-latest"
+  },
+  "xai": {
+    "transport": "chat_completions",
+    "method": "POST",
+    "path": "/chat/completions",
+    "query": {},
+    "auth": [
+      "header authorization: Bearer <key>"
+    ],
+    "headers": [
+      "content-type"
+    ],
+    "bodyKeys": [
+      "max_tokens",
+      "messages",
+      "model",
+      "stream"
+    ],
+    "bodyValues": {
+      "max_tokens": 2048,
+      "stream": false
+    },
+    "model": "grok-4.20-0309-non-reasoning"
+  },
+  "together": {
+    "transport": "chat_completions",
+    "method": "POST",
+    "path": "/chat/completions",
+    "query": {},
+    "auth": [
+      "header authorization: Bearer <key>"
+    ],
+    "headers": [
+      "content-type"
+    ],
+    "bodyKeys": [
+      "max_tokens",
+      "messages",
+      "model",
+      "stream"
+    ],
+    "bodyValues": {
+      "max_tokens": 2048,
+      "stream": false
+    },
+    "model": "placeholder-model",
+    "placeholders": [
+      "model"
+    ]
+  },
+  "fireworks": {
+    "transport": "chat_completions",
+    "method": "POST",
+    "path": "/chat/completions",
+    "query": {},
+    "auth": [
+      "header authorization: Bearer <key>"
+    ],
+    "headers": [
+      "content-type"
+    ],
+    "bodyKeys": [
+      "max_tokens",
+      "messages",
+      "model",
+      "stream"
+    ],
+    "bodyValues": {
+      "max_tokens": 2048,
+      "stream": false
+    },
+    "model": "placeholder-model",
+    "placeholders": [
+      "model"
+    ]
+  },
+  "cerebras": {
+    "transport": "chat_completions",
+    "method": "POST",
+    "path": "/chat/completions",
+    "query": {},
+    "auth": [
+      "header authorization: Bearer <key>"
+    ],
+    "headers": [
+      "content-type"
+    ],
+    "bodyKeys": [
+      "max_tokens",
+      "messages",
+      "model",
+      "stream"
+    ],
+    "bodyValues": {
+      "max_tokens": 2048,
+      "stream": false
+    },
+    "model": "placeholder-model",
+    "placeholders": [
+      "model"
+    ]
+  },
+  "novita": {
+    "transport": "chat_completions",
+    "method": "POST",
+    "path": "/chat/completions",
+    "query": {},
+    "auth": [
+      "header authorization: Bearer <key>"
+    ],
+    "headers": [
+      "content-type"
+    ],
+    "bodyKeys": [
+      "max_tokens",
+      "messages",
+      "model",
+      "stream"
+    ],
+    "bodyValues": {
+      "max_tokens": 2048,
+      "stream": false
+    },
+    "model": "placeholder-model",
+    "placeholders": [
+      "model"
+    ]
+  },
+  "nvidia": {
+    "transport": "chat_completions",
+    "method": "POST",
+    "path": "/chat/completions",
+    "query": {},
+    "auth": [
+      "header authorization: Bearer <key>"
+    ],
+    "headers": [
+      "content-type"
+    ],
+    "bodyKeys": [
+      "max_tokens",
+      "messages",
+      "model",
+      "stream"
+    ],
+    "bodyValues": {
+      "max_tokens": 2048,
+      "stream": false
+    },
+    "model": "placeholder-model",
+    "placeholders": [
+      "model"
+    ]
+  },
+  "zai": {
+    "transport": "chat_completions",
+    "method": "POST",
+    "path": "/chat/completions",
+    "query": {},
+    "auth": [
+      "header authorization: Bearer <key>"
+    ],
+    "headers": [
+      "content-type"
+    ],
+    "bodyKeys": [
+      "max_tokens",
+      "messages",
+      "model",
+      "stream"
+    ],
+    "bodyValues": {
+      "max_tokens": 2048,
+      "stream": false
+    },
+    "model": "placeholder-model",
+    "placeholders": [
+      "model"
+    ]
+  },
+  "moonshot": {
+    "transport": "chat_completions",
+    "method": "POST",
+    "path": "/chat/completions",
+    "query": {},
+    "auth": [
+      "header authorization: Bearer <key>"
+    ],
+    "headers": [
+      "content-type"
+    ],
+    "bodyKeys": [
+      "max_tokens",
+      "messages",
+      "model",
+      "stream"
+    ],
+    "bodyValues": {
+      "max_tokens": 2048,
+      "stream": false
+    },
+    "model": "placeholder-model",
+    "placeholders": [
+      "model"
+    ]
+  },
+  "moonshot-cn": {
+    "transport": "chat_completions",
+    "method": "POST",
+    "path": "/chat/completions",
+    "query": {},
+    "auth": [
+      "header authorization: Bearer <key>"
+    ],
+    "headers": [
+      "content-type"
+    ],
+    "bodyKeys": [
+      "max_tokens",
+      "messages",
+      "model",
+      "stream"
+    ],
+    "bodyValues": {
+      "max_tokens": 2048,
+      "stream": false
+    },
+    "model": "placeholder-model",
+    "placeholders": [
+      "model"
+    ]
+  },
+  "alibaba": {
+    "transport": "chat_completions",
+    "method": "POST",
+    "path": "/chat/completions",
+    "query": {},
+    "auth": [
+      "header authorization: Bearer <key>"
+    ],
+    "headers": [
+      "content-type"
+    ],
+    "bodyKeys": [
+      "max_tokens",
+      "messages",
+      "model",
+      "stream"
+    ],
+    "bodyValues": {
+      "max_tokens": 2048,
+      "stream": false
+    },
+    "model": "placeholder-model",
+    "placeholders": [
+      "model"
+    ]
+  },
+  "alibaba-coding": {
+    "transport": "chat_completions",
+    "method": "POST",
+    "path": "/chat/completions",
+    "query": {},
+    "auth": [
+      "header authorization: Bearer <key>"
+    ],
+    "headers": [
+      "content-type"
+    ],
+    "bodyKeys": [
+      "max_tokens",
+      "messages",
+      "model",
+      "stream"
+    ],
+    "bodyValues": {
+      "max_tokens": 2048,
+      "stream": false
+    },
+    "model": "placeholder-model",
+    "placeholders": [
+      "model"
+    ]
+  },
+  "huggingface": {
+    "transport": "chat_completions",
+    "method": "POST",
+    "path": "/chat/completions",
+    "query": {},
+    "auth": [
+      "header authorization: Bearer <key>"
+    ],
+    "headers": [
+      "content-type"
+    ],
+    "bodyKeys": [
+      "max_tokens",
+      "messages",
+      "model",
+      "stream"
+    ],
+    "bodyValues": {
+      "max_tokens": 2048,
+      "stream": false
+    },
+    "model": "placeholder-model",
+    "placeholders": [
+      "model"
+    ]
+  },
+  "vercel-ai-gateway": {
+    "transport": "chat_completions",
+    "method": "POST",
+    "path": "/chat/completions",
+    "query": {},
+    "auth": [
+      "header authorization: Bearer <key>"
+    ],
+    "headers": [
+      "content-type"
+    ],
+    "bodyKeys": [
+      "max_tokens",
+      "messages",
+      "model",
+      "stream"
+    ],
+    "bodyValues": {
+      "max_tokens": 2048,
+      "stream": false
+    },
+    "model": "placeholder-model",
+    "placeholders": [
+      "model"
+    ]
+  },
+  "kilocode": {
+    "transport": "chat_completions",
+    "method": "POST",
+    "path": "/chat/completions",
+    "query": {},
+    "auth": [
+      "header authorization: Bearer <key>"
+    ],
+    "headers": [
+      "content-type"
+    ],
+    "bodyKeys": [
+      "max_tokens",
+      "messages",
+      "model",
+      "stream"
+    ],
+    "bodyValues": {
+      "max_tokens": 2048,
+      "stream": false
+    },
+    "model": "placeholder-model",
+    "placeholders": [
+      "model"
+    ]
+  },
+  "stepfun": {
+    "transport": "chat_completions",
+    "method": "POST",
+    "path": "/chat/completions",
+    "query": {},
+    "auth": [
+      "header authorization: Bearer <key>"
+    ],
+    "headers": [
+      "content-type"
+    ],
+    "bodyKeys": [
+      "max_tokens",
+      "messages",
+      "model",
+      "stream"
+    ],
+    "bodyValues": {
+      "max_tokens": 2048,
+      "stream": false
+    },
+    "model": "placeholder-model",
+    "placeholders": [
+      "model"
+    ]
+  },
+  "arcee": {
+    "transport": "chat_completions",
+    "method": "POST",
+    "path": "/chat/completions",
+    "query": {},
+    "auth": [
+      "header authorization: Bearer <key>"
+    ],
+    "headers": [
+      "content-type"
+    ],
+    "bodyKeys": [
+      "max_tokens",
+      "messages",
+      "model",
+      "stream"
+    ],
+    "bodyValues": {
+      "max_tokens": 2048,
+      "stream": false
+    },
+    "model": "placeholder-model",
+    "placeholders": [
+      "model"
+    ]
+  },
+  "gmi": {
+    "transport": "chat_completions",
+    "method": "POST",
+    "path": "/chat/completions",
+    "query": {},
+    "auth": [
+      "header authorization: Bearer <key>"
+    ],
+    "headers": [
+      "content-type"
+    ],
+    "bodyKeys": [
+      "max_tokens",
+      "messages",
+      "model",
+      "stream"
+    ],
+    "bodyValues": {
+      "max_tokens": 2048,
+      "stream": false
+    },
+    "model": "placeholder-model",
+    "placeholders": [
+      "model"
+    ]
+  },
+  "xiaomi": {
+    "transport": "chat_completions",
+    "method": "POST",
+    "path": "/chat/completions",
+    "query": {},
+    "auth": [
+      "header authorization: Bearer <key>"
+    ],
+    "headers": [
+      "content-type"
+    ],
+    "bodyKeys": [
+      "max_tokens",
+      "messages",
+      "model",
+      "stream"
+    ],
+    "bodyValues": {
+      "max_tokens": 2048,
+      "stream": false
+    },
+    "model": "placeholder-model",
+    "placeholders": [
+      "model"
+    ]
+  },
+  "tencent-tokenhub": {
+    "transport": "chat_completions",
+    "method": "POST",
+    "path": "/chat/completions",
+    "query": {},
+    "auth": [
+      "header authorization: Bearer <key>"
+    ],
+    "headers": [
+      "content-type"
+    ],
+    "bodyKeys": [
+      "max_tokens",
+      "messages",
+      "model",
+      "stream"
+    ],
+    "bodyValues": {
+      "max_tokens": 2048,
+      "stream": false
+    },
+    "model": "placeholder-model",
+    "placeholders": [
+      "model"
+    ]
+  },
+  "ollama-cloud": {
+    "transport": "chat_completions",
+    "method": "POST",
+    "path": "/chat/completions",
+    "query": {},
+    "auth": [
+      "header authorization: Bearer <key>"
+    ],
+    "headers": [
+      "content-type"
+    ],
+    "bodyKeys": [
+      "max_tokens",
+      "messages",
+      "model",
+      "stream"
+    ],
+    "bodyValues": {
+      "max_tokens": 2048,
+      "stream": false
+    },
+    "model": "placeholder-model",
+    "placeholders": [
+      "model"
+    ]
+  },
+  "azure-openai": {
+    "transport": "chat_completions",
+    "method": "POST",
+    "path": "/chat/completions",
+    "query": {
+      "api-version": "2024-10-21"
+    },
+    "auth": [
+      "header api-key: <key>"
+    ],
+    "headers": [
+      "content-type"
+    ],
+    "bodyKeys": [
+      "max_tokens",
+      "messages",
+      "model",
+      "stream"
+    ],
+    "bodyValues": {
+      "max_tokens": 2048,
+      "stream": false
+    },
+    "model": "placeholder-model",
+    "placeholders": [
+      "baseUrl",
+      "model"
+    ]
+  },
+  "azure-foundry": {
+    "transport": "chat_completions",
+    "method": "POST",
+    "path": "/chat/completions",
+    "query": {},
+    "auth": [
+      "header api-key: <key>"
+    ],
+    "headers": [
+      "content-type"
+    ],
+    "bodyKeys": [
+      "max_tokens",
+      "messages",
+      "model",
+      "stream"
+    ],
+    "bodyValues": {
+      "max_tokens": 2048,
+      "stream": false
+    },
+    "model": "placeholder-model",
+    "placeholders": [
+      "baseUrl",
+      "model"
+    ]
+  },
+  "vllm": {
+    "transport": "chat_completions",
+    "method": "POST",
+    "path": "/chat/completions",
+    "query": {},
+    "auth": [],
+    "headers": [
+      "content-type"
+    ],
+    "bodyKeys": [
+      "max_tokens",
+      "messages",
+      "model",
+      "stream"
+    ],
+    "bodyValues": {
+      "max_tokens": 2048,
+      "stream": false
+    },
+    "model": "placeholder-model",
+    "placeholders": [
+      "model"
+    ]
+  },
+  "minimax": {
+    "transport": "anthropic_messages",
+    "method": "POST",
+    "path": "/messages",
+    "query": {},
+    "auth": [
+      "header x-api-key: <key>"
+    ],
+    "headers": [
+      "anthropic-dangerous-direct-browser-access",
+      "anthropic-version",
+      "content-type"
+    ],
+    "bodyKeys": [
+      "max_tokens",
+      "messages",
+      "model",
+      "system"
+    ],
+    "bodyValues": {
+      "max_tokens": 2048
+    },
+    "model": "placeholder-model",
+    "placeholders": [
+      "model"
+    ]
+  },
+  "minimax-cn": {
+    "transport": "anthropic_messages",
+    "method": "POST",
+    "path": "/messages",
+    "query": {},
+    "auth": [
+      "header x-api-key: <key>"
+    ],
+    "headers": [
+      "anthropic-dangerous-direct-browser-access",
+      "anthropic-version",
+      "content-type"
+    ],
+    "bodyKeys": [
+      "max_tokens",
+      "messages",
+      "model",
+      "system"
+    ],
+    "bodyValues": {
+      "max_tokens": 2048
+    },
+    "model": "placeholder-model",
+    "placeholders": [
+      "model"
+    ]
+  }
+}

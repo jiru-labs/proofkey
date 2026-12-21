@@ -1,5 +1,5 @@
 # The same gate as `npm run verify` on ct/108: typecheck, the Node checks, the
-# build, the render test against the built content script and the real
+# build, the egress check (no host in dist/ outside the allowlist), the render test against the built content script and the real
 # extension in Chromium under a virtual display. No secrets: nothing here talks
 # to a provider or the store.
 name: verify

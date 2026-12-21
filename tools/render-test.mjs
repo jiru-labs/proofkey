@@ -1695,6 +1695,45 @@ async function run() {
     );
   }
 
+  // Nor sent by the keyboard command or the context menu (both arrive as
+  // `proofkey:invoke`): a password, a field named for an API key, an editor
+  // labelled secret, whole or with a selection in it.
+  {
+    console.log('\nsensitive field — never sent by the shortcut or the menu:');
+    await page.goto(`${BASE}?field=plain`, { waitUntil: 'load' });
+    await page.waitForSelector('#pk-harness-ready', { timeout: 5000 }).catch(() => {});
+    await page.evaluate(() => {
+      const text = 'Their is alot of things to do.';
+      const password = Object.assign(document.createElement('input'), { id: 'pk-s-password', type: 'password', value: text });
+      const apiKey = Object.assign(document.createElement('input'), { id: 'pk-s-apikey', type: 'text', name: 'api_key', value: text });
+      const secret = Object.assign(document.createElement('div'), { id: 'pk-s-secret', contentEditable: 'true', textContent: text });
+      secret.setAttribute('aria-label', 'Secret');
+      document.body.append(password, apiKey, secret);
+    });
+    const runsAfter = (how) => page.evaluate(async (how) => {
+      const before = window.__pkSent.filter((t) => t === 'proofkey:run').length;
+      const sel = window.getSelection();
+      sel.removeAllRanges();
+      const node = document.getElementById(how.id);
+      node.focus();
+      if (how.select && node instanceof HTMLInputElement) node.setSelectionRange(0, 5);
+      else if (how.select) {
+        const range = document.createRange();
+        range.setStart(node.firstChild, 0);
+        range.setEnd(node.firstChild, 5);
+        sel.addRange(range);
+      }
+      window.__pkInvoke('fix-grammar');
+      await new Promise((resolve) => setTimeout(resolve, 400));
+      return window.__pkSent.filter((t) => t === 'proofkey:run').length - before;
+    }, how);
+    check('the control: the plain field is sent', (await runsAfter({ id: 'plain' })) === 1);
+    for (const [name, id] of [['a password field', 'pk-s-password'], ['a field named api_key', 'pk-s-apikey'], ['an editor labelled "Secret"', 'pk-s-secret']]) {
+      check(`${name}, whole, is not sent`, (await runsAfter({ id })) === 0);
+      check(`${name}, a selection in it, is not sent`, (await runsAfter({ id, select: true })) === 0);
+    }
+  }
+
   // The badge's own display rule once beat the [hidden] attribute, so it stayed on screen after its field left the view.
   {
     console.log('\nbadge leaves with its field:');

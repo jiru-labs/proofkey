@@ -33,7 +33,7 @@ npm run dev                       # rebuild on change
 ## Testing
 
 ```bash
-xvfb-run -a npm run verify   # typecheck, Node checks, build, render test, extension test
+xvfb-run -a npm run verify   # typecheck, Node checks, build, egress check, render test, extension test
 ```
 
 - `npm run verify` is the gate, and the same one CI runs on every push to `main`
