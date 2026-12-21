@@ -50,6 +50,10 @@ export interface CompletionResult {
 /** Joins the base URL with an endpoint path and applies the connection's query params. */
 export function buildUrl(connection: Connection, path: string): string {
   const url = new URL(connection.baseUrl.trim());
+  // A parameter the user pasted into the base URL wins over the preset's
+  // default for the same name: Azure's Target URI carries the api-version its
+  // deployment answers to, and the preset's older default must not replace it.
+  const pasted = new Set(url.searchParams.keys());
   const qIndex = path.indexOf('?');
   const pathPart = qIndex >= 0 ? path.slice(0, qIndex) : path;
   const queryPart = qIndex >= 0 ? path.slice(qIndex + 1) : '';
@@ -60,7 +64,7 @@ export function buildUrl(connection: Connection, path: string): string {
     }
   }
   for (const [key, value] of Object.entries(connection.extraQuery ?? {})) {
-    url.searchParams.set(key, value);
+    if (!pasted.has(key)) url.searchParams.set(key, value);
   }
   const key = connection.apiKey.trim();
   if (connection.authStyle === 'query' && connection.authQueryParam && key) {
@@ -185,6 +189,15 @@ async function requestJson(
 // and its first characters would stay on screen.
 function capMessage(message: string): string {
   return message.slice(0, 500);
+}
+
+/**
+ * A provider's own words in an HTTP 200 (a refusal, a failed Responses call),
+ * redacted like an error status's and cut after the redaction for the same
+ * reason. A provider can echo the request, key included, in any of them.
+ */
+export function providerWords(text: string, connection: Connection, max = 300): string {
+  return redactKey(text.trim(), connection.apiKey).slice(0, max);
 }
 
 function redactKey(message: string, apiKey: string | undefined): string {

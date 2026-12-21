@@ -477,7 +477,8 @@ export function replacementModel(connection: Connection, available: readonly str
  *
  * A query string is set aside while the path is trimmed and then put back:
  * Azure's Target URI ends `/chat/completions?api-version=…`, and `buildUrl`
- * keeps a base URL's query on every request. A fragment is never sent, so it goes.
+ * keeps a base URL's query on every request, where a parameter it carries wins
+ * over the preset's default for the same name. A fragment is never sent, so it goes.
  */
 export function normalizeBaseUrl(raw: string): string {
   // Whitespace never belongs in a URL; a paste that wrapped a line must still work.

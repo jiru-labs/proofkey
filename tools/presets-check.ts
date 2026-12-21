@@ -13,6 +13,8 @@
 
 import * as presets from '../src/core/presets.ts';
 import { LOCAL_SERVERS } from '../src/core/localServers.ts';
+import { buildHeaders, buildUrl } from '../src/core/providers/request.ts';
+import { connectionFromPreset } from '../src/core/storage.ts';
 import type { Connection, PresetId } from '../src/core/types.ts';
 
 const { PRESETS, getPreset } = presets;
@@ -276,6 +278,45 @@ if (switchPreset) {
   check("an Azure Target URI normalises to the deployment's path", path.endsWith('/deployments/d'), pasted);
   check('…and keeps its api-version', query === '2024-10-21', pasted);
   check('a fragment is not kept', presets.normalizeBaseUrl('https://api.example.com/v1/chat/completions#x') === 'https://api.example.com/v1');
+}
+
+// Azure's preset carries a default api-version; the Target URI the portal
+// shows carries its own, and a model that needs a newer one only answers to
+// it. What the user pasted wins over the preset's default for the same name.
+console.log('\nAzure: the request URL and auth header');
+{
+  const azure = connectionFromPreset('azure-openai');
+  azure.apiKey = 'azure-secret-key';
+  azure.model = 'my-deployment';
+  azure.baseUrl = presets.normalizeBaseUrl(
+    'https://x.openai.azure.com/openai/deployments/d/chat/completions?api-version=2025-04-01-preview',
+  );
+  const pastedUrl = new URL(buildUrl(azure, '/chat/completions'));
+  check(
+    'an api-version pasted in the base URL is sent as is',
+    pastedUrl.searchParams.getAll('api-version').join(',') === '2025-04-01-preview',
+    pastedUrl.toString(),
+  );
+  check('…on the deployment path', pastedUrl.pathname === '/openai/deployments/d/chat/completions', pastedUrl.pathname);
+
+  const plain = connectionFromPreset('azure-openai');
+  plain.apiKey = 'azure-secret-key';
+  plain.baseUrl = presets.normalizeBaseUrl('https://x.openai.azure.com/openai/deployments/d');
+  const defaultUrl = new URL(buildUrl(plain, '/chat/completions'));
+  check(
+    "without a pasted api-version the preset's default is sent",
+    defaultUrl.searchParams.getAll('api-version').join(',') === getPreset('azure-openai').extraQuery?.['api-version'],
+    defaultUrl.toString(),
+  );
+  check('the key never rides in the URL', !defaultUrl.toString().includes('azure-secret-key') && !pastedUrl.toString().includes('azure-secret-key'));
+
+  const headers = buildHeaders(plain, { 'content-type': 'application/json' });
+  const auth = Object.entries(headers).filter(([name]) => name.toLowerCase() !== 'content-type');
+  check(
+    'Azure auth sends only `api-key: <key>`',
+    JSON.stringify(auth) === JSON.stringify([['api-key', 'azure-secret-key']]),
+    JSON.stringify(auth),
+  );
 }
 
 check('normalizeBaseUrl strips surrounding and pasted inner whitespace', presets.normalizeBaseUrl('  https://api.example.com/v1/chat/completions \n') === 'https://api.example.com/v1' && presets.normalizeBaseUrl('https://api.exa\nmple.com/v1 ') === 'https://api.example.com/v1', presets.normalizeBaseUrl('https://api.exa\nmple.com/v1 '));
