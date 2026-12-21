@@ -7,6 +7,9 @@ most rows say `Untested`, and one person cannot fix that.
 Code contributions are welcome too. What follows is the workflow that this
 codebase has been kept honest by.
 
+A security problem is the exception to reporting in public: use a private
+advisory, as [SECURITY.md](SECURITY.md) describes.
+
 ## Licensing your contribution
 
 By opening a pull request you agree that:
@@ -45,7 +48,8 @@ npm run verify         # everything below, in order. Run this before opening a P
 
 | Command | What it covers | Needs |
 |---|---|---|
-| `npm test` | Fast Node unit checks (`tools/*-check.ts`): word diff & auto-correct heuristics, shortcut chords, prompt contracts, error extraction & redaction, thinking fragments, transports, presets, built-in/in-browser/local-server checks, review/news state, mixed-language detection, version sync, registration coalescing, backup validation, and core storage/sentence/browser/provider checks | nothing |
+| `npm test` | Fast Node unit checks (`tools/*-check.ts`): word diff & auto-correct heuristics, shortcut chords, prompt contracts, error extraction & redaction, thinking fragments, transports, presets, built-in/in-browser/local-server checks, review/news state, mixed-language detection, version sync, registration coalescing, backup validation, the usage counter, settings-page validation, the exact request each preset sends and which host each key goes to (`wire-check`, against `tools/wire-shapes.json`), Chrome's built-in model path (`builtin-complete-check`), and core storage/sentence/browser/provider checks | nothing |
+| `npm run test:egress` | Every `http(s)://` host written anywhere in the built `dist/` is on the allowlist in `tools/egress-check.ts`, each with its reason; a new host fails the build until someone says why it is there. It cannot see a host assembled at run time, such as the user's own base URL | a build in `dist/` (an empty or missing one fails) |
 | `npm run test:render` | The real built `dist/content.js` against `tools/harness.html`: underline rendering, overlay alignment, the card, apply, whole-field rewrite, and a bound key actually pressed | a static server on 8777 — reuses `npm run serve` if it is up, otherwise starts one and stops it after; Playwright |
 | `npm run test:ext` | The **actual** extension loaded in Chromium — real service worker, real provider code — pointed at a stub that records requests, so the wire format is asserted rather than assumed. Also that a recorded shortcut reaches `chrome.storage` and that removing it clears it | Playwright with `channel: 'chromium'` |
 
@@ -64,7 +68,7 @@ model and one needs the published release:
 | `npm run cost` | Estimates cost per 1,000 operations per model, from prompt sizes measured out of `src/core/prompts.ts`. `-- --markdown` regenerates the tables in [MODELS.md](MODELS.md) |
 | `npm run eval` | Scores a real model on ProofKey's real prompts — contract failures, false alarms, corrections. Needs `PROOFKEY_EVAL_KEY` and costs cents |
 | `npm run test:provider` | The built extension against a real OpenAI-compatible provider, end to end: every action and a custom one, a live check, explain, the dictionary, a rejected key and the fallback chain, then underline, Apply and a per-action shortcut on a real page. Prints what the model wrote rather than scoring it. `-- --base <url>/v1 --model <id> [--temperature 0]` with `PROOFKEY_EVAL_KEY`; a local llama.cpp server costs nothing |
-| `npm run test:upgrade` | Updates the latest GitHub release (or `-- v0.1.26`) to the build in `dist`, in one profile, as the store does: sets the old version up through its own settings page — a provider with a key and an extra header, a Backup, a writing rule — then checks every piece is still there and still where it belongs. Needs `gh` and the network |
+| `npm run test:upgrade` | Updates the latest GitHub release (or `-- v0.1.26`; `-- --self` starts from `dist` itself and updates it to a copy one version up, so a change cannot break the update away from this build once it is released) to the build in `dist`, in one profile, as the store does: sets the old version up through its own settings page — a provider with a key and an extra header, a Backup, a writing rule — then checks every piece is still there and still where it belongs. Needs `gh` and the network |
 
 Before a release, `verify` plus `test:provider` is the floor, and `test:upgrade`
 too when the release touches what is stored.
@@ -87,8 +91,9 @@ headless build loads no extensions at all and the MV3 service worker never
 registers.
 
 The same `npm run verify` runs in GitHub Actions on every push to `main` and on
-every pull request ([.github/workflows/verify.yml](.github/workflows/verify.yml)).
-It runs `node tools/fetch-webllm-lib.mjs` first to fetch the in-browser model
+every pull request ([.github/workflows/verify.yml](.github/workflows/verify.yml)),
+followed by `test:upgrade` from the latest release, from v0.1.26 and with
+`--self`. It runs `node tools/fetch-webllm-lib.mjs` first to fetch the in-browser model
 library, which is not in git, so a check that needs that library is not skipped
 there the way it can be on a checkout that never fetched it.
 

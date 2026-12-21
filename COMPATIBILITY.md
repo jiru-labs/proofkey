@@ -70,7 +70,7 @@ editors; engines are what the code branches on (`src/content/target.ts`).
 | **Slate** (Discord) | Same path as Lexical | `Verified` on the public demo | 2026-09-16, slatejs.org/examples/richtext: as the editor-demo run below |
 | **Draft.js** (older X/Twitter) | Same path as Lexical | `Verified` on the public demo | 2026-09-16, draftjs.org: as the editor-demo run below |
 | **CKEditor 5** | Same path as Lexical | `Tested` (weekly `test:editors`) | `npm run test:editors` (`tools/uat-live.mjs --stub`), ckeditor.com/ckeditor-5/demo/feature-rich, Chromium 159: Fix grammar via shortcut writes cleanly and typing afterwards lands at the end |
-| **TinyMCE 7** (classic `about:srcdoc` iframe) | Same path inside an `about:srcdoc` iframe (`matchOriginAsFallback` + `senderOrigin`, on `main`, not yet in a release) | `Tested` (weekly `test:editors`) | 2026-12-10, `tools/uat-pages/tinymce.html` (TinyMCE 7.9.1 GPL via jsDelivr), Chromium 159, `289a52d`: Fix grammar via shortcut applies inside `iframe.tox-edit-area__iframe` (`Applied.`) and typing afterwards lands at the end. Live checking and real CMS wrappers (e.g. WordPress) are not measured here |
+| **TinyMCE 7** (classic `about:srcdoc` iframe) | Same path inside an `about:srcdoc` iframe (`matchOriginAsFallback` + `senderOrigin`, since 0.1.33) | `Tested` (weekly `test:editors`) | 2026-12-10, `tools/uat-pages/tinymce.html` (TinyMCE 7.9.1 GPL via jsDelivr), Chromium 159, `289a52d`: Fix grammar via shortcut applies inside `iframe.tox-edit-area__iframe` (`Applied.`) and typing afterwards lands at the end. Live checking and real CMS wrappers (e.g. WordPress) are not measured here |
 | CodeMirror / Monaco (code editors) | Out of scope; ProofKey is not a code assistant | `Untested` | — |
 | Canvas-rendered text (Google Docs) | There is no DOM text to underline or replace | `Not supported` | Docs paints text to a canvas |
 
@@ -235,7 +235,13 @@ already there, because the parent's origin is the one the user granted — catch
 that moment, asks the worker whether the origin is set up, and if not shows a
 toast naming it with an *Allow* button. The same offer is made when a menu or
 shortcut action lands while the cursor is in such a frame, which was the silent
-case before.
+case before. On `main`, not yet in a release, a right-click action in a frame
+ProofKey cannot reach falls back to the top frame, which makes that offer
+instead of showing a bare "!", and the keyboard command acts only in the frame
+whose document has focus: it used to reach every frame, so a stale selection in
+another editor frame was rewritten too, at a second request (`test:ext`
+"context menu in a frame out of reach" and "keyboard command reaches one
+frame").
 
 The click on Allow is what makes it work, and it was measured rather than assumed.
 The browser's permission prompt needs a user gesture, and the request has to come
@@ -255,14 +261,14 @@ before anything is awaited.
 Once granted, the frame origin follows the page: the toolbar toggle on
 `www.icloud.com` switches `www-mail.icloud-sandbox.com` with it, so a frame the
 user switched off does not keep spending the key. That is `frameOrigins` in the
-settings, page origin to frame origins. Switching the page off leaves the frame
-origin on only when another page still on lists it, or when the user also
-switched it on as a site of its own, from its own tab or the settings page
-(`liveCheck.directOrigins`; `tools/registration-check.ts` and the popup section
-of `test:ext`).
+settings, page origin to frame origins. On `main`, not yet in a release,
+switching the page off leaves the frame origin on only when another page still
+on lists it, or when the user also switched it on as a site of its own, from
+its own tab or the settings page (`liveCheck.directOrigins`;
+`tools/registration-check.ts` and the popup section of `test:ext`).
 
-**Same-origin `about:srcdoc` / `about:blank` iframes (on `main`, not yet in a
-release, 2026-12-10).** Classic iframe editors such as TinyMCE render their
+**Same-origin `about:srcdoc` / `about:blank` iframes (since 0.1.33,
+2026-12-10).** Classic iframe editors such as TinyMCE render their
 editable `<body>` inside an `<iframe srcdoc="…">` whose URL is `about:srcdoc`
 while inheriting the host page's origin. Before `289a52d`, `allFrames: true`
 alone did not inject into `about:srcdoc` frames and `originOf(sender.url)`
@@ -272,7 +278,12 @@ returned `null` for them. `registerContentScripts` now sets
 sandboxed opaque frames at `null`). Covered in `test:ext` (same-origin `srcdoc`
 shortcut works; sandboxed `srcdoc` stays inactive) and in `npm run test:editors`
 on real TinyMCE 7.9.1 (11/0 across ProseMirror, Lexical, Quill, CKEditor 5 and
-TinyMCE, run weekly in `.github/workflows/editors.yml`).
+TinyMCE, run weekly in `.github/workflows/editors.yml`). Chrome documents
+`matchOriginAsFallback` from Chrome 119, and the manifest still installs on 116.
+On `main`, not yet in a release, a registration the browser refuses is retried
+without the field, so on 116–118 only these `about:` frames are lost rather
+than the script on every site (`tools/registration-check.ts`, against a stubbed
+browser; no real Chrome 116–118 has been run).
 
 The fixture is the same shape as the real sites; it is not them, so both rows kept
 `requires a manual origin grant` until the published 0.1.7 build was run on each,
@@ -433,6 +444,21 @@ and the model naming, not the logic.
 `test:ext` asserts the shape of what goes on the wire against a stub that
 records requests. It does **not** prove any real provider accepts it — a stub
 agrees with whatever you send it. That is the gap this table exists to close.
+On `main`, not yet in a release, `tools/wire-check.ts` (in `npm test`) also holds
+the exact request every network preset sends to a checked-in table
+(`tools/wire-shapes.json`), and checks that each connection's key goes only to
+its own host, across the backup and the retired-model retry too — still against
+a stub.
+
+Two reply rules on `main`, not yet in a release (`tools/core-check.ts`, section
+"providers — URL, headers, validation, abort"; the in-browser model's in
+`test:ext`). A reply the provider cut at the output limit
+(`finish_reason: length`, `stop_reason: max_tokens`, a Responses
+`status: incomplete`, WebLLM's `length`) is an error that says to raise **Max
+output tokens** (on the in-browser model, to send less text); up to 0.1.33 the
+partial text was taken as the whole reply, and applying it dropped the rest of
+the user's text. And `chat_completions` strips a `<think>` block a model puts at
+the start of its reply, as the in-browser model already did.
 
 ### Providers a human has actually used
 
@@ -461,8 +487,8 @@ agrees with whatever you send it. That is the gap this table exists to close.
 | llama.cpp (self-hosted) | `gemma-3-12b-it` Q4_K_M | `chat_completions` | `Verified` | `npm run eval`, 2026-08-13, 10 runs at `--temperature 0`. **13.0/14 with zero spread, 0.0 false alarms, contract held 10/10** — the highest score measured on any provider on this page. Its one miss is the subject-verb agreement in `There are a lot of things`, which every local model missed. Dense and fully offloaded to the 780M, so host RAM is negligible. **But it is slow**: 31.9 tok/s prefill and 8.6 tok/s generation, giving a 25.7s live check against the 4B's 7.5s — accurate enough for quick actions, too slow to underline as you type |
 | llama.cpp (self-hosted) | `Qwen3.5-4B` Q4_K_M (Unsloth, SHA-256 checked against Hugging Face), served by `llama-server` b11700 with Vulkan | `chat_completions` | `Verified` | 2026-10-16, Windows 11, AMD Radeon RX 6600 8 GB, every layer on the GPU (`-ngl 99 -c 16384 -np 2 --jinja --reasoning off`). `npm run eval`, 5 runs at `--temperature 0`: **13.0/14 with zero spread, 0.0 false alarms, contract held 5/5**, 4.0 s per 14-sentence check; the one miss is `Their is alot` → `There is a lot`, the agreement every local model here misses. Then through the store release **0.1.16 in the user's own Brave**: a **vLLM / llama.cpp** connection at `http://127.0.0.1:8080/v1` (host permission granted from **Test**, which replied "ok"), and Fix grammar on a web editor came back applied in a few seconds, the server showing the composed 840-token prompt. One sentence by hand, not a measurement of the actions |
 | llama.cpp (self-hosted) | `Huihui-Qwen3-4B-Instruct-2507-abliterated`, `Josiefied-Qwen3-4B-Instruct-2507-abliterated-v1`, both Q4_K_M | `chat_completions` | `Broken` | `npm run eval`, 2026-08-13 — **0.0/14, contract broke 10/10, on both.** They echo the input back uncorrected: no diacritics restored in Spanish or French, no typo fixed. Byte-identical replies from two independent abliterations of a base model that scores 11.0/14 unmodified, which makes the abliteration the cause rather than the size or the quant. At 10+ sentences they also emit `1 1.` for line 11, which `parseCheckReply` correctly rejects rather than mis-attribute |
-| llama.cpp (self-hosted) | CORS and host permission | — | `Verified` | 2026-08-13 — `llama-server` echoes `chrome-extension://<id>` into `Access-Control-Allow-Origin` with `Access-Control-Allow-Headers: *`, so unlike Ollama it needs no origin flag. `http://127.0.0.1:8080/*` is a valid match pattern — ports are accepted by `chrome.permissions.contains` in a real browser, so `originPattern` (`src/core/providers/index.ts:109`) grants correctly for a local server |
-| llama.cpp (self-hosted) | **Fetch models** | — | `Partly verified` | Observed 2026-08-13: `GET /v1/models` answers **200 without a key** while `POST /chat/completions` answers 401 `Invalid API Key`. On a server started with `--api-key-file` the list therefore populates and the connection looks configured while every request fails. **Test** is what catches it, and the preset ships `authStyle: 'none'` — labelled *"Not sent (local server)"* — which must be switched to Bearer before a typed key is sent at all (`src/core/providers/request.ts:59`) |
+| llama.cpp (self-hosted) | CORS and host permission | — | `Verified` | 2026-08-13 — `llama-server` echoes `chrome-extension://<id>` into `Access-Control-Allow-Origin` with `Access-Control-Allow-Headers: *`, so unlike Ollama it needs no origin flag. `http://127.0.0.1:8080/*` is a valid match pattern — ports are accepted by `chrome.permissions.contains` in a real browser, so `originPattern` (`src/core/providers/index.ts`) grants correctly for a local server |
+| llama.cpp (self-hosted) | **Fetch models** | — | `Partly verified` | Observed 2026-08-13: `GET /v1/models` answers **200 without a key** while `POST /chat/completions` answers 401 `Invalid API Key`. On a server started with `--api-key-file` the list therefore populates and the connection looks configured while every request fails. **Test** is what catches it, and the preset ships `authStyle: 'none'` — labelled *"Not sent (local server)"* — which must be switched to Bearer before a typed key is sent at all (`buildHeaders`, `src/core/providers/request.ts`) |
 | Chrome built-in AI | Gemini Nano (`nano_v3_gpu_component` 2025.8.8.1141), in Google Chrome 153 | `chrome_builtin` | `Verified` — **live checking and Fix grammar only** | 2026-09-13, one machine: Ryzen 7840U / Radeon 780M laptop. `npm run eval` through `tools/nano-bridge.mjs`, 10 runs: **13.0/14 on every run, 0.0 false alarms, contract held 10/10** with ProofKey's greedy sampling; Chrome's default sampling gave 12.8/14 (12–13). `tools/action-eval.ts --actions all`, 3 runs: Fix grammar kept mixed-language text in 21/24 checks; the rewrites translated borrowed words (9–18/24) and Translate obeyed the injection fixture 3/3, so ProofKey does not offer them while this model is active. Through the real extension, three runs: 8-sentence live check 8.6–8.8s, Fix grammar 4.8–4.9s. See [MODELS.md](MODELS.md#results--chromes-built-in-model) |
 | Chrome built-in translator | Chrome's Translator API + LanguageDetector, Google Chrome 158 (Linux, no GPU; Windows 11) | `chrome_builtin`, Translate only (since 0.1.30) | `Tested` | `tools/translator-test.mjs` (`npm run test:translator`): the built extension loaded unpacked over CDP (`Extensions.loadUnpacked`; Chrome ignores `--load-extension`). Both APIs exist in the service worker, and `create()` for a pair not yet downloaded works there with no user gesture; extension pages and offscreen documents throw `NotAllowedError`. **Linux (no GPU):** measured 2026-11-29 (2 × 16 runs) and 2026-12-04 (`tools/translator-test.mjs`: fresh cold profile 27/27, warm profile `--repeats 2` 39/39 at 23–92 ms per call) over es→en, en→fr, fr→de, pt→en: every run translated, line breaks and indentation kept, evicted pair recreated cleanly, injection sentences came back translated, and 0 requests left the extension (CDP `Network.enable` on the service worker and page context). Right after a fresh start `create()` throws `NotSupportedError` until Chrome has its translate library (~1 min), and first-time pack downloads on a cold profile took 25–82 s (sometimes hitting the 60 s timeout on the first call before completing on retry). Creating and destroying a translator per run failed about one `create()` in three, hence one kept per pair. One earlier run hung from its fourth call; not reproduced in later runs. **Windows 11:** measured 2026-12-08 in Chrome 158.0.8127.38 (built `dist/` loaded unpacked over CDP, non-interactive session 0 with `--component-updater=disable-background-downloads` because BITS rejects session 0): `TranslateKit` 2025.11.24.0 + `en-es` pack 2024.9.9.1 (~55 MB) downloaded and installed, then 6/6 checks passed through the extension service worker — 4 es→en cases (plain, multiline with blank line and 4-space indent, injection translated rather than obeyed, longer sentence) at 19–46 ms per call, same-language unchanged (2 ms), and unsupported Catalan failing cleanly (2 ms). The other three pairs and LRU eviction were not repeated on Windows. Playwright's Chromium 159 and Edge 153 on Linux report it `unavailable`. macOS: untested |
 | Brave | Chrome built-in AI | `chrome_builtin` | `Not supported` | Measured 2026-09-13 on Brave Origin 153, on the same laptop Chrome runs it on: `LanguageModel` exists and `availability()` answers `unavailable`. **Windows 11, 2026-09-25/26, the same answer:** portable Brave 1.96.59 (Chromium 154) on a fresh profile, headless over SSH, with and without the features that enable the model in Chrome (`PromptAPIForGeminiNano`, `AIPromptAPI`, `OptimizationGuideOnDeviceModel:BypassPerfRequirement/true`); then a user's own installed Brave in a desktop session, on an AMD Radeon RX 6600 with 8 GB, where the console gives the reason: *The feature flag gating model execution was disabled.* — Blink's text for `kUnavailableFeatureNotEnabled`, a feature switched off in the browser rather than a hardware verdict. `brave://components` lists no on-device model in either. The version of that installed Brave was not read. Up to 0.1.9 the message for that state named Brave only as a possibility beside Chrome's hardware floor, and on 2026-09-15 a Brave user read it as a hardware problem and asked what it meant. Since 0.1.10 it names Brave outright when `navigator.userAgentData.brands` lists Brave or `navigator.brave` exists — both signals measured 2026-09-15 in Brave 153 on the options page and in the service worker. The new wording is checked by `tools/builtin-check.ts` with stubbed browsers, and on 2026-09-16 was seen in Brave Origin 153.1.95.101 itself: the real service worker returned it to Fix grammar (`test:ext` run in Brave), and the options card and the in-page error toast showed it in full at 1000 px and 360 px wide |
@@ -517,7 +543,7 @@ Three OpenCode caveats, all properties of the provider:
   coding models and they think: measured live-check latency ran 3.5s to 100s.
   Two plan models — `deepseek-v4-pro` at 98s and `qwen3.6-plus` at 73s — average
   worse than ProofKey's own 60s request timeout
-  (`src/core/providers/request.ts:79`), so they do not merely arrive late, they
+  (`REQUEST_TIMEOUT_MS`, `src/core/providers/request.ts`), so they do not merely arrive late, they
   fail. A third, `qwen3.7-plus`, averages 58s and so straddles it.
 
 Four llama.cpp caveats. The first is a property of ProofKey's preset, the rest
@@ -528,14 +554,19 @@ of the models rather than of the server:
   llama.cpp's 8080. A `llama-server` started with `--api-key-file` needs both
   changed plus the key pasted, and the failure mode is the asymmetry in the row
   above: the model list populates without a key, so the connection looks right
-  until the first real request. Worse, it recurs: `applyPreset`
-  (`src/options/options.ts:456`) resets `authStyle` unconditionally on every
-  change of the provider dropdown, where `baseUrl`, `model` and `label` are only
-  overwritten when they still hold the old preset's value. So a corrected key
-  style silently reverts to *"Not sent"* if the preset is re-picked afterwards,
-  with the key still visible in its field. Reproduced through the real service
-  worker 2026-08-13: identical connection, key present in both, `authStyle:
-  'none'` answers *"Invalid API Key"* and `'bearer'` returns the correction.
+  until the first real request. Worse, it recurs: `switchPreset`
+  (`src/core/presets.ts`, run by the provider dropdown) resets `authStyle`
+  unconditionally on every change of the provider dropdown, where `baseUrl`,
+  `model` and `label` are only overwritten when they still hold the old
+  preset's value. So a corrected key style silently reverts to *"Not sent"* if
+  the preset is re-picked afterwards, with the key still visible in its field.
+  Reproduced through the real service worker 2026-08-13: identical connection,
+  key present in both, `authStyle: 'none'` answers *"Invalid API Key"* and
+  `'bearer'` returns the correction.
+  On `main`, not yet in a release, a change of preset that moves the address to
+  another origin empties the key, so it is not sent to another company
+  (`tools/presets-check.ts`); re-picking here keeps the address, so the key
+  stays.
 - **It over-applies formal punctuation, which is exactly what live checking is
   built to avoid.** Scoring 8.0/14 undersells it: 12 of 14 fixtures came back
   linguistically correct, and *four* of the six misses are a single behaviour —
@@ -614,6 +645,13 @@ base URLs come from Hermes Agent's registry rather than from anyone here having
 called them with a key. Three use `anthropic_messages` — Anthropic, MiniMax and
 MiniMax (China) — and the rest use `chat_completions`.
 
+**Azure OpenAI's Target URI can be pasted whole** (on `main`, not yet in a
+release). Azure shows it as `…/chat/completions?api-version=…`; the endpoint
+path is trimmed and the query kept, where 0.1.33 kept the path and appended it
+a second time, and an `api-version` in the pasted address wins over the
+preset's default `2024-10-21` (`tools/presets-check.ts`). Not run against
+Azure — no key.
+
 **Preset defaults against the providers' shutdown lists, read 2026-10-20**
 (`tools/presets-check.ts` fails when a default is on one):
 
@@ -656,7 +694,10 @@ its model list (`GET /models`, same endpoint and key, nothing new contacted).
 If the stored model is not on the list and the preset's default is, it sends
 the request once more with the default. It also saves that model to the
 connection and tells the user which model replaced which. A model still on the
-list is left alone, because the refusal was about something else. So is any
+list is left alone, because the refusal was about something else. On `main`,
+not yet in a release, so is an OpenRouter routing variant such as `:nitro`
+whose base id is on the list, which names only the base id (`tools/core-check.ts`,
+"providers — moving a refused model to the preset default"). So is any
 connection whose preset has no default, or whose list is empty or fails. The
 settings page's connection test reports the swap as a failure of the model
 typed in rather than passing on the default. How it is known:

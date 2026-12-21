@@ -550,8 +550,11 @@ measured. What disqualifies a model is one of:
 1. **It cannot arrive in time.** Live checking fires ~1s after you stop typing
    and [does not fall through the fallback chain](#using-two-models) — a pinned
    connection is the only one it tries, and a failed check is skipped, not
-   retried. A model that thinks for 15s does not produce a late underline, it
-   produces a feature that looks broken.
+   retried (in 0.1.33, with more than one batch waiting, a failure sent the
+   same batch again one pause later, without end — 24 requests in 5 s on a 429;
+   fixed on `main`, not yet in a release, `test:render` "failing check with
+   more sentences than one request carries"). A model that thinks for 15s
+   does not produce a late underline, it produces a feature that looks broken.
 2. **It bills you for the thinking.** On xAI reasoning tokens are charged and
    are *not* counted in `completion_tokens`, so the visible numbers understate
    the bill — `grok-build-0.1` spends [20× more tokens thinking than
@@ -913,7 +916,7 @@ sorted by accuracy, so read it against the latency column rather than down it.
 
 **Latency spans 23.6×, and the slow end is past ProofKey's own timeout.** From
 `gpt-5.6-luna` at 4.2s to `deepseek-v4-pro` at 98.5s. ProofKey gives a request 60s
-(`src/core/providers/request.ts:79`), so `deepseek-v4-pro` (98s) and
+(`REQUEST_TIMEOUT_MS`, `src/core/providers/request.ts`), so `deepseek-v4-pro` (98s) and
 `qwen3.6-plus` (73s) fail rather than lag, and `qwen3.7-plus` at 58s straddles the
 line. A 13.8/14 score means nothing if the request never returns.
 
@@ -1034,7 +1037,7 @@ Latency is where Grok loses this, and it is not close:
 Live checking fires ~1s after you stop typing. Add 8 seconds and the underline
 arrives long after you have moved on; add 22 seconds, as `grok-build-0.1` does,
 and you will have sent the message. ProofKey's request timeout is 60s
-(`src/core/providers/request.ts:79`), so none of these *fail* — they just arrive
+(`REQUEST_TIMEOUT_MS`, `src/core/providers/request.ts`), so none of these *fail* — they just arrive
 too late to be an as-you-type feature.
 
 The thinking models are still perfectly reasonable for **quick actions**, where
@@ -2014,8 +2017,8 @@ failures are 9 on the informal Spanish fixture, 5 on Spanish-then-English and
 2 each on German and the longer Spanish. Both runs cost $0.145, read off
 `/api/v1/key`.
 
-**Numbered per-language clauses for Expand, 2026-12-08 (on `main`, not yet in a
-release).** On clause-mixed text, Expand now partitions the text into contiguous
+**Numbered per-language clauses for Expand, 2026-12-08 (since 0.1.33).** On
+clause-mixed text, Expand now partitions the text into contiguous
 same-language segments (`splitMixedClauses`, `src/core/borrowed.ts`), asks the
 model in a single request to expand each numbered segment in its own language
 without borrowing words or ideas from the other parts (`composeNumberedExpandPrompt`,

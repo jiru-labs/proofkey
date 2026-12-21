@@ -1,6 +1,6 @@
 # Privacy Policy
 
-**Last updated: 20 December 2026**
+**Last updated: 21 December 2026**
 
 ProofKey is a browser extension published by Jiru Labs. This policy describes
 what it does with your data. It is short because the extension does very little.
@@ -54,6 +54,8 @@ Stored using the browser's own extension storage, on your device:
 - your API keys and connection settings (base URL, model, headers);
 - your actions and their prompts, including any you wrote;
 - your keyboard shortcuts and the list of origins they run on;
+- the sites you switched live checking on for, and the frames you allowed
+  inside them;
 - your writing profile: style guide, terms never to flag, first language,
   and the regional variety you chose for English or Spanish, if any;
 - if you downloaded the in-browser model, its files, in the browser's storage
@@ -92,9 +94,11 @@ anywhere. Clicking **Rate ProofKey** opens the store's reviews page in a new
 tab; nothing else happens, and ignoring it means it is not asked again.
 
 Also in `chrome.storage.local`: which "New in ProofKey" notes this computer has
-shown, and when the last one was (`src/core/news.ts`). The notes are part of the
-extension itself — nothing is fetched to show one — and this list exists only so
-each is shown once, at most one a day, and never to a fresh install. It is never
+shown, and when the last one was (`src/core/news.ts`); on `main`, not yet in a
+release, also which shown note's button has not been pressed yet, so that
+button works once and no other message can stand in for it. The notes are part
+of the extension itself — nothing is fetched to show one — and this list exists
+only so each is shown once, at most one a day, and never to a fresh install. It is never
 sent anywhere.
 One note points to the report forms: its **Report** button opens GitHub's site
 report form in a new tab, with only the ProofKey version filled in — not the
@@ -177,7 +181,9 @@ on.
 
 Questions, or a privacy problem to report:
 [open an issue](https://github.com/jiru-labs/proofkey/issues), or email
-`info@jirulabs.com` if you would rather not do it in public.
+`info@jirulabs.com` if you would rather not do it in public. A security
+vulnerability, such as a way for a page to reach your key, goes privately
+through GitHub, as [SECURITY.md](SECURITY.md) describes.
 
 The extension is open source and MIT licensed. If you would rather verify this
 policy than trust it, the code is at
