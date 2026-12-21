@@ -64,9 +64,12 @@ export type WorkerRequest =
   /**
    * Menu or shortcut fired; the content script decides what text that means.
    * `broadcast` marks the keyboard command, sent to every frame of the tab:
-   * only a frame whose document has focus acts on it.
+   * only the top frame and a child frame whose document has focus act on it
+   * (`answersInvoke`). `viaFrame` marks a menu click made in a frame the
+   * script could not reach, handed to the top frame: it offers access to the
+   * focused frame and never acts on its own page's selection.
    */
-  | { type: 'proofkey:invoke'; actionId: string; targetLanguage?: string; broadcast?: true }
+  | { type: 'proofkey:invoke'; actionId: string; targetLanguage?: string; broadcast?: true; viaFrame?: true }
   /**
    * The toolbar button. `injected` is true when the click had to bring the
    * script into the page, which means live checking was not running here
@@ -252,14 +255,20 @@ export function isExtensionPageSender(
  * is what earns the button: matching a list of phrases missed the in-browser
  * model's "Open ProofKey settings" and "No model set.". The incomplete
  * connection's sentences from `validateConnection` name no page, so they are
- * listed. `tools/errors-check.ts` feeds this the real sentences.
+ * listed. Only ProofKey's own wording counts: the bare word "settings" also
+ * matched a provider's text about its own site, such as OpenRouter's data
+ * policy 404 linking to openrouter.ai/settings/privacy, which these settings
+ * do not fix. `tools/errors-check.ts` feeds this the real sentences.
  */
 export function failureNeedsSettings(message: string): boolean {
   return SETTINGS_FIXES.some((pattern) => pattern.test(message));
 }
 
 const SETTINGS_FIXES: readonly RegExp[] = [
-  /\bsettings\b|\boptions page\b/i,
+  // "Open ProofKey settings", "open ProofKey settings and click…", and the in-browser model's download.
+  /\bProofKey settings\b|\bTry again when settings say it is ready\b/,
+  /\b(Grant ProofKey access to this endpoint|Set one under Profile) in the options page\b/,
+  /\bAdd a provider with an API key in settings\b/,
   // Chrome's on-device model: missing, not downloaded, or not supported here.
   /\bbuilt-in model\b/,
   /\bNo (provider is configured|base URL set|model set)\b/,
@@ -267,3 +276,14 @@ const SETTINGS_FIXES: readonly RegExp[] = [
   /must start with http:\/\/ or https:\/\/|is not a valid URL\./,
   /\b(Auth header name|Query parameter name) is required\b/,
 ];
+
+/**
+ * Whether a frame acts on an invoke. A child frame without focus may still hold
+ * a selection from before focus moved on, and acting on a broadcast there
+ * rewrote text the user left behind, at a second paid request. The top frame
+ * answers whatever has focus: with focus in the omnibox, devtools or the find
+ * bar no document has it, and requiring it there made the command do nothing.
+ */
+export function answersInvoke(broadcast: boolean, topFrame: boolean, focused: boolean): boolean {
+  return !broadcast || topFrame || focused;
+}

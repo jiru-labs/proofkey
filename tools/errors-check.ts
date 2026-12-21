@@ -216,6 +216,14 @@ console.log('\nWhich failures offer "Open settings":');
     await thrown(() => postJson(withModel({}), 'http://127.0.0.1:1/v1/chat/completions', {}, {})),
   ]);
 
+  // Said where a browser API or the worker is needed to reach them, so copied:
+  // the first from chromeTranslator.ts, the second from background/index.ts.
+  fixedInSettings.push([
+    'no built-in translator',
+    "This browser's built-in translator is not available. Add a provider with an API key in settings, or use Google Chrome.",
+  ]);
+  fixedInSettings.push(['an action that needs a language', '"Translate" needs a language. Set one under Profile in the options page.']);
+
   for (const [name, message] of fixedInSettings) {
     check(`"Open settings" for ${name}`, typeof message === 'string' && failureNeedsSettings(message), String(message));
   }
@@ -226,8 +234,25 @@ console.log('\nWhich failures offer "Open settings":');
     'The in-browser model returned an empty reply.',
     'The request timed out after 60 seconds.',
   ];
+  // A provider's own words can say "settings" about its own site: OpenRouter's
+  // 404 for a model no endpoint serves under the account's data policy ends in
+  // a link to its settings page, and ProofKey's settings do not fix that.
+  globalThis.fetch = (async () =>
+    new Response(
+      JSON.stringify({
+        error: {
+          message: 'No endpoints found matching your data policy (Free model training). Configure: https://openrouter.ai/settings/privacy',
+          code: 404,
+        },
+      }),
+      { status: 404 },
+    )) as typeof fetch;
+  const dataPolicy = await thrown(() => postJson(withModel({}), 'https://openrouter.ai/api/v1/chat/completions', {}, {}));
+  notSettings.push(String(dataPolicy));
+  notSettings.push(`Every provider failed.\nOpenRouter: ${dataPolicy}\nGroq: 429 request failed`);
+
   for (const message of notSettings) {
-    check(`no button for "${message.slice(0, 40)}…"`, !failureNeedsSettings(message));
+    check(`no button for "${message.slice(0, 40)}…"`, !failureNeedsSettings(message), message);
   }
 }
 

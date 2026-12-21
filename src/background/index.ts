@@ -48,7 +48,7 @@ import {
 } from '../core/prompts';
 import { originPattern, runCompletion, validateConnection, type ChainResult, type CompletionRequest } from '../core/providers';
 import { baseLanguage, borrowedWords, foreignWordsInEnglish, isBorrowedBase, KEEPS_BORROWED_WORDS, loadLexicon, lostMixture, mixedClauses, splitMixedClauses, type Lexicon } from '../core/borrowed';
-import { collectSentenceChecks, mapWithConcurrency } from '../core/concurrency';
+import { collectSentenceChecks, mapWithConcurrency, readSingleCheck, stripNumbering } from '../core/concurrency';
 import { appliedMayAsk, emptyReviewState, recordApplied, reviewUrl, type ReviewState } from '../core/review';
 import {
   clearLiveError,
@@ -209,7 +209,7 @@ async function invokeInTab(
   await deliverInvoke(
     {
       ensure: async (frame) => !!(await ensureContentScript(tab, frame)),
-      send: (frame, broadcast) =>
+      send: (frame, broadcast, viaFrame) =>
         sendToTab(
           tab!.id!,
           {
@@ -217,6 +217,7 @@ async function invokeInTab(
             actionId,
             ...(targetLanguage ? { targetLanguage } : {}),
             ...(broadcast ? { broadcast: true as const } : {}),
+            ...(viaFrame ? { viaFrame: true as const } : {}),
           },
           frame,
         ),
@@ -879,7 +880,7 @@ async function check(sentences: string[], signal?: AbortSignal): Promise<Result<
       });
       // A reply that cannot be read checked nothing: handing the sentence back
       // as its own correction would show it clean.
-      const reply = parseCheckReply(single.text, 1)?.[0];
+      const reply = readSingleCheck(single.text);
       return reply === undefined ? undefined : dropAddedFullStops([sentence], [reply])[0]!;
     });
     // Throws when no sentence was checked, which the catch below reports.
@@ -933,10 +934,6 @@ function withServedConnection(chain: Connection[], result: ChainResult): Connect
   const index = chain.findIndex((connection) => connection.id === result.connection.id);
   if (index < 0) return [result.connection];
   return [result.connection, ...chain.slice(index + 1)];
-}
-
-function stripNumbering(text: string): string {
-  return text.trim().replace(/^\s*\d+\s*[.)]\s?/, '');
 }
 
 /**

@@ -317,11 +317,14 @@ export function parseBackup(text: string, defaults: Settings): ParsedBackup {
           return { error: `The file is damaged: a provider ${k} should be a string.` };
         }
       }
-      if (
-        connection.temperature !== undefined &&
-        (typeof connection.temperature !== 'number' || !(connection.temperature >= 0 && connection.temperature <= 2))
-      ) {
-        return { error: 'The file is damaged: a provider temperature should be a number from 0 to 2.' };
+      if (connection.temperature !== undefined) {
+        if (typeof connection.temperature !== 'number' || !Number.isFinite(connection.temperature)) {
+          return { error: 'The file is damaged: a provider temperature should be a number.' };
+        }
+        // 0.1.27 and 0.1.28 saved any finite temperature, and later exports write
+        // what is stored, so refusing one outside 0–2 refused ProofKey's own
+        // file. Dropped, the provider's default applies, as with the field empty.
+        if (!(connection.temperature >= 0 && connection.temperature <= 2)) delete connection.temperature;
       }
       if (
         connection.maxOutputTokens !== undefined &&

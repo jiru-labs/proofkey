@@ -9,6 +9,7 @@
  */
 
 import { deliverInvoke, ensureInjected, type InjectionDeps, type InvokeDeps } from '../src/background/injection.ts';
+import { answersInvoke } from '../src/core/messages.ts';
 
 let failures = 0;
 function check(name: string, ok: boolean, detail = ''): void {
@@ -57,8 +58,8 @@ function invokeRig(reachable: number[]) {
       calls.push(`ensure ${frameId}`);
       return frameId !== undefined && reachable.includes(frameId);
     },
-    send: async (frameId, broadcast) => {
-      calls.push(`send ${frameId ?? 'all'}${broadcast ? ' broadcast' : ''}`);
+    send: async (frameId, broadcast, viaFrame) => {
+      calls.push(`send ${frameId ?? 'all'}${broadcast ? ' broadcast' : ''}${viaFrame ? ' via-frame' : ''}`);
     },
     flash: async () => {
       calls.push('flash');
@@ -87,10 +88,12 @@ console.log('\ndelivering an action');
   check('a menu click goes to the frame it was made in', result === 'sent' && calls.join() === 'ensure 3,send 3', `${result} ${calls.join()}`);
 }
 {
-  // A cross-origin frame ProofKey was never allowed on: the top frame can offer "Allow <host>".
+  // A cross-origin frame ProofKey was never allowed on: the top frame can offer
+  // "Allow <host>". Marked, because unmarked the top frame read its own page
+  // selection first and could run a paid action on text the click was not on.
   const { deps, calls } = invokeRig([0]);
   const result = await deliverInvoke(deps, 3);
-  check('a menu click in a frame that cannot be reached goes to the top frame', result === 'top-frame' && calls.join() === 'ensure 3,ensure 0,send 0', `${result} ${calls.join()}`);
+  check('a menu click in a frame that cannot be reached goes to the top frame, marked as such', result === 'top-frame' && calls.join() === 'ensure 3,ensure 0,send 0 via-frame', `${result} ${calls.join()}`);
 }
 {
   const { deps, calls } = invokeRig([]);
@@ -101,6 +104,19 @@ console.log('\ndelivering an action');
   const { deps, calls } = invokeRig([]);
   const result = await deliverInvoke(deps, 0);
   check('a menu click in the top frame is not tried twice', result === 'failed' && calls.join() === 'ensure 0,flash', `${result} ${calls.join()}`);
+}
+
+console.log('\nwhich frame answers an invoke');
+{
+  // The keyboard command reaches every frame. A child frame without focus may
+  // hold a stale selection, so it stays quiet; the top frame answers even when
+  // focus is in the omnibox, devtools or the find bar, as 0.1.33 did, rather
+  // than the command doing nothing at all.
+  check('a menu click is answered in the frame it was sent to', answersInvoke(false, false, false));
+  check('a broadcast is answered by the focused child frame', answersInvoke(true, false, true));
+  check('and not by a child frame without focus', !answersInvoke(true, false, false));
+  check('the top frame answers a broadcast with focus', answersInvoke(true, true, true));
+  check('and with focus outside the page (omnibox, devtools, find bar)', answersInvoke(true, true, false));
 }
 
 console.log(failures === 0 ? '\nAll injection checks passed.' : `\n${failures} injection check(s) failed.`);

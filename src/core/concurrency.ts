@@ -1,3 +1,5 @@
+import { parseCheckReply } from './prompts';
+
 /** One item's outcome: its answer, or why it has none. */
 export type Settled<R> = { ok: true; value: R } | { ok: false; error: unknown };
 
@@ -75,4 +77,22 @@ export function collectSentenceChecks(sentences: string[], outcomes: Settled<str
   const error = failure ?? new Error('The model answered in a form ProofKey could not read.');
   if (unchecked.length === sentences.length) throw error;
   return { corrections, unchecked, error };
+}
+
+/** A reply's text without the "1." a model may or may not have put in front. */
+export function stripNumbering(text: string): string {
+  return text.trim().replace(/^\s*\d+\s*[.)]\s?/, '');
+}
+
+/**
+ * Reads the reply to one sentence of the per-sentence fallback, the way the
+ * one-sentence batch reads it: numbered or not, the reply is the correction. A
+ * model asked about one sentence often leaves the number off, and reading only
+ * numbered replies left every such sentence unchecked, and the whole check
+ * failed when all were. An empty reply checked nothing: `undefined`, which
+ * `collectSentenceChecks` lists as unchecked.
+ */
+export function readSingleCheck(reply: string): string | undefined {
+  const correction = parseCheckReply(reply, 1)?.[0] ?? stripNumbering(reply);
+  return correction.trim() ? correction : undefined;
 }

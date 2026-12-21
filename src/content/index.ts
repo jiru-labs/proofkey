@@ -1,4 +1,5 @@
 import {
+  answersInvoke,
   askWorker,
   failureNeedsSettings,
   type ContentState,
@@ -60,7 +61,7 @@ chrome.runtime.onMessage.addListener((message: WorkerRequest, _sender, sendRespo
       return false;
 
     case 'proofkey:invoke':
-      void invoke(message.actionId, message.targetLanguage, message.broadcast === true);
+      void invoke(message.actionId, message.targetLanguage, message.broadcast === true, message.viaFrame === true);
       sendResponse(true);
       return false;
 
@@ -243,16 +244,17 @@ function showClipboardFallback(text: string, kind: 'ok' | 'info' | 'error', copi
   });
 }
 
-async function invoke(actionId: string, targetLanguage?: string, broadcast = false): Promise<void> {
+async function invoke(actionId: string, targetLanguage?: string, broadcast = false, viaFrame = false): Promise<void> {
   if (running) return;
-  // The keyboard command reaches every frame. A frame without focus may still
-  // hold a selection from before focus moved on, and acting on it would rewrite
-  // text the user left behind, at a second paid request. The top frame keeps
-  // focus while it is inside a child frame, so it still answers for one it
-  // has to offer a grant for.
-  if (broadcast && !document.hasFocus()) return;
+  // The keyboard command reaches every frame; which of them act is
+  // `answersInvoke`'s to say. The top frame keeps focus while it is inside a
+  // child frame, so it still answers for one it has to offer a grant for.
+  if (!answersInvoke(broadcast, window === window.top, document.hasFocus())) return;
 
-  const target = readTarget();
+  // A menu click made in a frame the script cannot reach. This page's own
+  // selection is not what the click was on: reading it first ran a paid action,
+  // and could rewrite, text the user had left here.
+  const target = viaFrame ? null : readTarget();
   if (!target) {
     // The cursor may well be in a text field — one inside a frame on another
     // origin, where this copy of the script cannot see it. If that frame is

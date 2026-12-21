@@ -37,7 +37,7 @@ import {
   withSettingsLock,
   type SettingsLock,
 } from '../src/core/storage.ts';
-import { collectSentenceChecks, mapWithConcurrency } from '../src/core/concurrency.ts';
+import { collectSentenceChecks, mapWithConcurrency, readSingleCheck } from '../src/core/concurrency.ts';
 import type { Connection, PresetId } from '../src/core/types.ts';
 
 let failures = 0;
@@ -906,6 +906,18 @@ console.log('\nthe per-sentence fallback:');
   check('when no sentence was checked the batch fails, with the first error', none.value === undefined && none.error === first, String(none.error));
   const unread = settle(['a', 'b'], [{ ok: true, value: undefined }, { ok: true, value: undefined }]);
   check('and when no reply could be read it fails too', unread.value === undefined && unread.error instanceof Error, JSON.stringify(unread));
+
+  // The per-sentence fallback asks for one sentence at a time, and a model
+  // answering one sentence often leaves the number off. Read as unreadable,
+  // every such reply left its sentence unchecked, and when all were the check
+  // failed with "could not read". The one-sentence batch already took the
+  // reply as the correction; the fallback reads it the same way.
+  check('an unnumbered single reply is its correction', readSingleCheck('She goes home.') === 'She goes home.', String(readSingleCheck('She goes home.')));
+  check('a numbered single reply reads as before', readSingleCheck('1. She goes home.') === 'She goes home.', String(readSingleCheck('1. She goes home.')));
+  check('an empty single reply checked nothing', readSingleCheck('  \n ') === undefined, JSON.stringify(readSingleCheck('  \n ')));
+  const unnumbered = settle(['I has a cat.', 'She go home.'], ['I have a cat.', 'She goes home.'].map((reply) => ({ ok: true, value: readSingleCheck(reply) })));
+  check('so a fallback of unnumbered replies checks every sentence',
+    unnumbered.value?.corrections.join('|') === 'I have a cat.|She goes home.' && unnumbered.value.unchecked.length === 0, JSON.stringify(unnumbered));
 
   const aborted = await mapWithConcurrency(['a', 'b'], 2, async () => {
     throw new DOMException('Request cancelled.', 'AbortError');

@@ -167,8 +167,6 @@ const withLive = (extra: Record<string, unknown>) =>
 refuse('a non-string authHeaderName', withConnection({ authStyle: 'header', authHeaderName: 5 }));
 refuse('a non-string authQueryParam', withConnection({ authStyle: 'query', authQueryParam: ['key'] }));
 refuse('a temperature that is text', withConnection({ temperature: 'hot' }));
-refuse('a temperature above 2', withConnection({ temperature: 2.5 }));
-refuse('a negative temperature', withConnection({ temperature: -0.1 }));
 refuse('a live-check pause under the page minimum', withLive({ debounceMs: 0 }));
 refuse('a negative minimum length', withLive({ minChars: -5 }));
 refuse('zero sentences per request', withLive({ maxSentencesPerRequest: 0 }));
@@ -176,6 +174,21 @@ refuse('a fractional sentences per request', withLive({ maxSentencesPerRequest: 
 {
   const ok = parseBackup(withConnection({ authStyle: 'header', authHeaderName: 'api-key', temperature: 0.3 }), defaults);
   check('a valid header name and temperature still import', 'settings' in ok, 'error' in ok ? ok.error : '');
+  // 0.1.27 and 0.1.28 saved any finite temperature, and every later export
+  // writes stored values unchanged, so an out-of-range one is in real files.
+  // Refusing it refused this version's own export; it is dropped instead, which
+  // leaves the provider's default, as the settings page's empty field does.
+  for (const temperature of [2.5, -0.1]) {
+    const dropped = parseBackup(withConnection({ temperature }), defaults);
+    check(`a temperature of ${temperature} imports without it`,
+      'settings' in dropped && dropped.settings.connections?.[0] !== undefined && !('temperature' in dropped.settings.connections[0]),
+      'error' in dropped ? dropped.error : JSON.stringify(dropped.settings.connections?.[0]?.temperature));
+  }
+  const hot = { ...settings, connections: [connection('t', 'openrouter', { temperature: 3 })], activeConnectionId: 't' } as Settings;
+  const ownExport = parseBackup(exportBackup(hot, options(false)).text, defaults);
+  check('this version\'s own export of a temperature of 3 imports, with no temperature',
+    'settings' in ownExport && ownExport.settings.connections?.length === 1 && !('temperature' in ownExport.settings.connections[0]!),
+    'error' in ownExport ? ownExport.error : JSON.stringify(ownExport.settings.connections));
   const edge = parseBackup(withLive({ debounceMs: 200, minChars: 0, maxSentencesPerRequest: 1 }), defaults);
   check('the page minimums themselves still import', 'settings' in edge, 'error' in edge ? edge.error : '');
 }

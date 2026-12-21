@@ -26,8 +26,11 @@ export async function ensureInjected(deps: InjectionDeps): Promise<'present' | '
 export interface InvokeDeps {
   /** Gets a live content script into that frame; false when it cannot. */
   ensure(frameId: number): Promise<boolean>;
-  /** Sends the invoke to one frame, or to every frame of the tab when `frameId` is undefined. */
-  send(frameId: number | undefined, broadcast: boolean): Promise<void>;
+  /**
+   * Sends the invoke to one frame, or to every frame of the tab when `frameId`
+   * is undefined. `viaFrame` marks a menu click that was made in another frame.
+   */
+  send(frameId: number | undefined, broadcast: boolean, viaFrame?: boolean): Promise<void>;
   /** The badge, the only feedback left when no frame has the script. */
   flash(): Promise<void>;
 }
@@ -45,7 +48,9 @@ export interface InvokeDeps {
  * A menu click in a frame the script cannot reach (a cross-origin frame
  * ProofKey was never allowed on) goes to the top frame instead, whose script
  * sees focus on that frame and offers "Allow <host>". Before, it only flashed
- * the badge.
+ * the badge. That send is marked: unmarked, the top frame read its own page
+ * first, and a selection left there ran a paid action on text the click was
+ * not on.
  */
 export async function deliverInvoke(deps: InvokeDeps, frameId?: number): Promise<'sent' | 'top-frame' | 'failed'> {
   if (frameId === undefined) {
@@ -61,7 +66,7 @@ export async function deliverInvoke(deps: InvokeDeps, frameId?: number): Promise
     return 'sent';
   }
   if (frameId !== 0 && (await deps.ensure(0))) {
-    await deps.send(0, false);
+    await deps.send(0, false, true);
     return 'top-frame';
   }
   await deps.flash();
