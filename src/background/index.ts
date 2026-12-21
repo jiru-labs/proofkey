@@ -46,7 +46,7 @@ import {
   askAgainForMixture,
   TARGET_LANGUAGE,
 } from '../core/prompts';
-import { originPattern, runCompletion, validateConnection, type ChainResult } from '../core/providers';
+import { originPattern, runCompletion, validateConnection, type ChainResult, type CompletionRequest } from '../core/providers';
 import { baseLanguage, borrowedWords, foreignWordsInEnglish, isBorrowedBase, KEEPS_BORROWED_WORDS, loadLexicon, lostMixture, mixedClauses, splitMixedClauses, type Lexicon } from '../core/borrowed';
 import { collectSentenceChecks, mapWithConcurrency } from '../core/concurrency';
 import { appliedMayAsk, emptyReviewState, recordApplied, reviewUrl, type ReviewState } from '../core/review';
@@ -841,13 +841,12 @@ async function check(sentences: string[], signal?: AbortSignal): Promise<Result<
   const liveId = chain[0]?.id;
 
   try {
-    const result = await runCompletion(chain, {
+    const result = await runCounted(chain, {
       systemPrompt: composeCheckPrompt(settings.profile, sentences.length),
       userText: formatCheckPayload(sentences),
       liveCheck: true,
       signal,
     });
-    void noteUsage(result.connection.id, result);
     const notice = await keepMovedModel(result);
     chain = withServedConnection(chain, result);
 
@@ -872,13 +871,12 @@ async function check(sentences: string[], signal?: AbortSignal): Promise<Result<
     const concurrency = transport === 'in_browser' || transport === 'chrome_builtin' ? 1 : 3;
     const outcomes = await mapWithConcurrency(sentences, concurrency, async (sentence) => {
       if (signal?.aborted) throw signal.reason ?? new DOMException('Request cancelled.', 'AbortError');
-      const single = await runCompletion(chain, {
+      const single = await runCounted(chain, {
         systemPrompt: composeCheckPrompt(settings.profile, 1),
         userText: formatCheckPayload([sentence]),
         liveCheck: true,
         signal,
       });
-      void noteUsage(single.connection.id, single);
       // A reply that cannot be read checked nothing: handing the sentence back
       // as its own correction would show it clean.
       const reply = parseCheckReply(single.text, 1)?.[0];
@@ -1119,12 +1117,11 @@ async function runAction(
       // numbered line in one request so the model does not leak the other
       // language beside the original words (issue #1).
       const firstReq = composeNumberedExpandPrompt(action, profile, text, borrowed, numberedExpand.segments, false);
-      result = await runCompletion(chain, {
+      result = await runCounted(chain, {
         systemPrompt: firstReq.systemPrompt,
         userText: firstReq.userText,
         signal,
       });
-      void noteUsage(result.connection.id, result);
       fallbackErrors.push(...result.fallbackErrors);
       notice = await keepMovedModel(result);
       chain = withServedConnection(chain, result);
@@ -1134,7 +1131,7 @@ async function runAction(
         let joined = reassembleExpandedClauses(numberedExpand.lead, numberedExpand.segments, parsed);
         if (result.connection.temperature !== 0 && lostMixture(text, joined)) {
           const retryReq = composeNumberedExpandPrompt(action, profile, text, borrowed, numberedExpand.segments, true);
-          const again = await runCompletion(chain, {
+          const again = await runCounted(chain, {
             systemPrompt: retryReq.systemPrompt,
             userText: retryReq.userText,
             signal,
@@ -1142,7 +1139,6 @@ async function runAction(
             if (err instanceof DOMException && err.name === 'AbortError') throw err;
             return undefined;
           });
-          if (again) void noteUsage(again.connection.id, again);
           const parsedAgain = again ? parseNumberedExpandReply(again.text, numberedExpand.segments.length) : undefined;
           if (again && parsedAgain) {
             const joinedAgain = reassembleExpandedClauses(numberedExpand.lead, numberedExpand.segments, parsedAgain);
@@ -1158,15 +1154,13 @@ async function runAction(
       } else {
         // Model broke the numbered-line contract: fall back cleanly to the plain
         // single-text prompt rather than returning numbered lines to the page.
-        const plain = await runCompletion(chain, { systemPrompt, userText: text, signal });
-        void noteUsage(plain.connection.id, plain);
+        const plain = await runCounted(chain, { systemPrompt, userText: text, signal });
         result = plain;
         fallbackErrors.push(...plain.fallbackErrors);
         notice = (await keepMovedModel(plain)) ?? notice;
       }
     } else {
-      result = await runCompletion(chain, { systemPrompt, userText: text, signal });
-      void noteUsage(result.connection.id, result);
+      result = await runCounted(chain, { systemPrompt, userText: text, signal });
       fallbackErrors.push(...result.fallbackErrors);
       notice = await keepMovedModel(result);
       chain = withServedConnection(chain, result);
@@ -1177,12 +1171,11 @@ async function runAction(
       // Asked once more with the rule restated at the end; if it still leaves the
       // language, the text is left as it was.
       if (keepsAuthorsWords(action) && changedLanguage(text, result.text)) {
-        result = await runCompletion(chain, {
+        result = await runCounted(chain, {
           systemPrompt: `${systemPrompt}\n\n${SAME_LANGUAGE_RETRY_NOTE}`,
           userText: text,
           signal,
         });
-        void noteUsage(result.connection.id, result);
         fallbackErrors.push(...result.fallbackErrors);
         notice = (await keepMovedModel(result)) ?? notice;
         if (changedLanguage(text, result.text)) {
@@ -1201,7 +1194,7 @@ async function runAction(
       if (parts.length > 0 && result.connection.temperature !== 0 && lostMixture(text, result.text)) {
         // The first reply is still a rewrite the user can read and refuse, so a
         // failed second request does not cost them it.
-        const again = await runCompletion(chain, {
+        const again = await runCounted(chain, {
           systemPrompt: askAgainForMixture(systemPrompt),
           userText: text,
           signal,
@@ -1209,7 +1202,6 @@ async function runAction(
           if (err instanceof DOMException && err.name === 'AbortError') throw err;
           return undefined;
         });
-        if (again) void noteUsage(again.connection.id, again);
         if (again && !lostMixture(text, again.text)) {
           result = again;
           fallbackErrors.push(...again.fallbackErrors);
@@ -1264,12 +1256,11 @@ async function explain(
 ): Promise<Result<RunResult>> {
   const settings = await loadSettings();
   try {
-    const result = await runCompletion(connectionChain(settings), {
+    const result = await runCounted(connectionChain(settings), {
       systemPrompt: composeExplainPrompt(settings.profile),
       userText: `Written: ${original}\nSuggested: ${replacement}`,
       signal,
     });
-    void noteUsage(result.connection.id, result);
     const notice = await keepMovedModel(result);
     return {
       ok: true,
@@ -1363,6 +1354,18 @@ function updateUsage(mutate: (state: UsageState) => UsageState | null): Promise<
   });
   usageQueue = next.catch(() => undefined);
   return next;
+}
+
+/**
+ * `runCompletion` with every request it sends counted, the ones that failed
+ * included (`RunOptions.onAttempt`): counting only the reply that came back
+ * left out a refused primary, a retired model's first request and a reply
+ * thrown away for being cut short, each of which the provider may bill.
+ */
+function runCounted(chain: Connection[], request: CompletionRequest): Promise<ChainResult> {
+  return runCompletion(chain, request, {
+    onAttempt: (attempt) => void noteUsage(attempt.connectionId, attempt),
+  });
 }
 
 /** Never throws: a counter that cannot be written must not cost the user the result. */

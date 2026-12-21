@@ -525,6 +525,87 @@ console.log('\nproviders — URL, headers, validation, abort:');
   check('chatCompletions drops an inline <think> block from content', thought.text === 'There is a problem.', JSON.stringify(thought.text));
 }
 
+console.log('\nproviders — every request sent is counted, failed or not:');
+{
+  type Attempt = { connectionId: string; inputTokens?: number; outputTokens?: number };
+  const counted = async (chain: Connection[], signal?: AbortSignal) => {
+    const attempts: Attempt[] = [];
+    const outcome = await runCompletion(chain, { systemPrompt: 's', userText: 'u', signal }, {
+      onAttempt: (attempt: Attempt) => attempts.push(attempt),
+    }).then(
+      (r) => r.connection.id,
+      (err: unknown) => (err instanceof Error ? `${err.name}: ${err.message}` : String(err)),
+    );
+    return { attempts, outcome, ids: attempts.map((a) => a.connectionId).join(',') };
+  };
+  const reply = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
+  const ok = { choices: [{ message: { content: 'ok' }, finish_reason: 'stop' }], usage: { prompt_tokens: 7, completion_tokens: 3 } };
+
+  // The first connection refuses, the second answers: both requests reached a provider.
+  globalThis.fetch = (async (url: string | URL | Request) =>
+    String(url).startsWith('https://one.test')
+      ? reply({ error: { message: 'Incorrect API key' } }, 401)
+      : reply(ok)) as typeof fetch;
+  const fellBack = await counted([
+    makeConn({ id: 'one', baseUrl: 'https://one.test/v1' }),
+    makeConn({ id: 'two', baseUrl: 'https://two.test/v1' }),
+  ]);
+  check('a failed primary and the backup that answered count as two requests', fellBack.ids === 'one,two', JSON.stringify(fellBack));
+  check(
+    'only the answered request carries tokens',
+    fellBack.attempts[0]?.inputTokens === undefined && fellBack.attempts[1]?.inputTokens === 7 && fellBack.attempts[1]?.outputTokens === 3,
+    JSON.stringify(fellBack.attempts),
+  );
+
+  // A retired model: the refused request and the one on its replacement, on one connection.
+  // The catalogue lookup between them is not counted, as the settings page's never was.
+  const DEFAULT = getPreset('openrouter').defaultModel;
+  globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
+    if (String(url).endsWith('/models')) return reply({ data: [{ id: DEFAULT }] });
+    const model = String((JSON.parse(String(init?.body)) as Record<string, unknown>)['model']);
+    return model === DEFAULT ? reply(ok) : reply({ error: { message: 'No such model' } }, 404);
+  }) as typeof fetch;
+  const moved = await counted([{ ...connectionFromPreset('openrouter'), id: 'or', apiKey: 'sk-test-123456', model: 'gone/model' }]);
+  check('a retired model and its replacement count as two requests on the same connection', moved.ids === 'or,or', JSON.stringify(moved));
+
+  // An HTTP 200 the adapter then refuses still reached the provider and was billed.
+  globalThis.fetch = (async () =>
+    reply({ choices: [{ message: { content: 'The first half of' }, finish_reason: 'length' }], usage: { prompt_tokens: 9, completion_tokens: 50 } })) as typeof fetch;
+  const truncated = await counted([makeConn({ id: 'cut' })]);
+  check(
+    'a reply cut at the output limit counts as one request although the call failed',
+    truncated.ids === 'cut' && truncated.outcome.startsWith('ProviderError'),
+    JSON.stringify(truncated),
+  );
+  globalThis.fetch = (async () => reply({ choices: [{ message: { content: '' }, finish_reason: 'content_filter' }] })) as typeof fetch;
+  const filtered = await counted([makeConn({ id: 'filtered' }), makeConn({ id: 'filtered-too' })]);
+  check('a filtered reply on every connection counts each request', filtered.ids === 'filtered,filtered-too', JSON.stringify(filtered));
+
+  // Nothing sent, nothing counted.
+  let sent = 0;
+  globalThis.fetch = (async () => {
+    sent++;
+    return reply(ok);
+  }) as typeof fetch;
+  const cancelled = new AbortController();
+  cancelled.abort();
+  const early = await counted([makeConn({ id: 'early' })], cancelled.signal);
+  check('a request cancelled before it was sent counts nothing', early.ids === '' && sent === 0 && /AbortError/.test(early.outcome), JSON.stringify({ ...early, sent }));
+  const invalid = await counted([makeConn({ id: 'nokey', apiKey: '' }), makeConn({ id: 'good' })]);
+  check('a connection refused locally (no key) counts nothing; its backup counts once', invalid.ids === 'good', JSON.stringify(invalid));
+  globalThis.fetch = (async (url: string | URL | Request) => {
+    if (String(url).startsWith('https://down.test')) throw new TypeError('Failed to fetch');
+    return reply(ok);
+  }) as typeof fetch;
+  const unreachable = await counted([makeConn({ id: 'down', baseUrl: 'https://down.test/v1' }), makeConn({ id: 'up' })]);
+  check('an endpoint that could not be reached counts nothing; its backup counts once', unreachable.ids === 'up', JSON.stringify(unreachable));
+
+  // The built-in model counts what it answers, as before, not each failure to start.
+  globalThis.fetch = (async () => reply(ok)) as typeof fetch;
+  const builtin = await counted([{ ...connectionFromPreset('chrome-builtin'), id: 'nano' }, makeConn({ id: 'cloud' })]);
+  check('a built-in model that could not run counts nothing; its backup counts once', builtin.ids === 'cloud', JSON.stringify(builtin));
+}
+
 console.log('\nproviders — moving a refused model to the preset default:');
 {
   const DEFAULT = getPreset('openrouter').defaultModel;

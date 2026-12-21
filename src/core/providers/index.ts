@@ -37,6 +37,40 @@ export interface ChainResult extends CompletionResult {
   movedModel?: { connectionId: string; from: string; to: string };
 }
 
+/** One request that reached a provider. Tokens only on the one that answered, and only if it said. */
+export interface Attempt {
+  connectionId: string;
+  inputTokens?: number;
+  outputTokens?: number;
+}
+
+export interface RunOptions {
+  /**
+   * Called for each request that reached a provider, failed ones included, so
+   * the toolbar's counter shows what the key spent and not only what came
+   * back: a refused primary, the request a retired model refused, a reply
+   * thrown away for hitting the output limit. Not called for what never left
+   * (a connection missing its key, an unreachable host, a request cancelled
+   * first), nor for the catalogue lookup a retired model triggers, which the
+   * counter never counted. The built-in and in-browser models count what they
+   * answer, as they always did: they bill nothing, and their failures are
+   * mostly a model that could not start.
+   */
+  onAttempt?: (attempt: Attempt) => void;
+}
+
+function isOnDevice(connection: Connection): boolean {
+  const transport = effectiveTransport(connection);
+  return transport === 'chrome_builtin' || transport === 'in_browser';
+}
+
+/** Whether a failed request on a network transport got as far as the provider. */
+function reachedProvider(connection: Connection, error: unknown): boolean {
+  if (isOnDevice(connection)) return false;
+  if (error instanceof DOMException && error.name === 'AbortError') return false;
+  return !(error instanceof ProviderError && error.notSent);
+}
+
 /**
  * A refused request whose model may simply be gone: 404 is OpenAI's and
  * Gemini's answer, 400 OpenRouter's and OpenCode Go's (each measured
@@ -98,12 +132,22 @@ async function retryOnReplacement(
 export async function runCompletion(
   chain: Connection[],
   request: CompletionRequest,
+  options: RunOptions = {},
 ): Promise<ChainResult> {
   if (chain.length === 0) {
     throw new ProviderError('No provider is configured. Open ProofKey settings first.', '—');
   }
 
   const failures: { label: string; message: string }[] = [];
+  const note = (attempt: Attempt): void => {
+    try {
+      options.onAttempt?.(attempt);
+    } catch {
+      // A counter that cannot count must not cost the user the reply.
+    }
+  };
+  const answered = (connectionId: string, result: CompletionResult): void =>
+    note({ connectionId, inputTokens: result.inputTokens, outputTokens: result.outputTokens });
 
   for (const connection of chain) {
     const invalid = validateConnection(connection);
@@ -114,16 +158,23 @@ export async function runCompletion(
 
     try {
       const result = await ADAPTERS[effectiveTransport(connection)].complete(connection, request);
+      answered(connection.id, result);
       return { ...result, connection, fallbackErrors: failures };
     } catch (error) {
       if (error instanceof DOMException && error.name === 'AbortError') throw error;
+      if (reachedProvider(connection, error)) note({ connectionId: connection.id });
       let message = error instanceof Error ? error.message : String(error);
       if (mayBeRetiredModel(error)) {
         try {
           const moved = await retryOnReplacement(connection, request);
-          if (moved) return { ...moved, fallbackErrors: failures };
+          if (moved) {
+            answered(connection.id, moved);
+            return { ...moved, fallbackErrors: failures };
+          }
         } catch (retryError) {
           if (retryError instanceof DOMException && retryError.name === 'AbortError') throw retryError;
+          // Only the replacement's own request throws here: a failed catalogue lookup is swallowed above.
+          if (reachedProvider(connection, retryError)) note({ connectionId: connection.id });
           // The replacement failed too; its reason is the current one.
           message = retryError instanceof Error ? retryError.message : String(retryError);
         }

@@ -15,12 +15,20 @@ import type { Connection } from '../types';
 export class ProviderError extends Error {
   readonly status: number | undefined;
   readonly connectionLabel: string;
+  /**
+   * The request never reached the endpoint (refused connection, unknown host,
+   * blocked by CORS), so the provider saw nothing to bill. False for everything
+   * else, an HTTP 200 the adapter then refused included: the usage counter
+   * counts those.
+   */
+  readonly notSent: boolean;
 
-  constructor(message: string, connectionLabel: string, status?: number) {
+  constructor(message: string, connectionLabel: string, status?: number, options: { notSent?: boolean } = {}) {
     super(message);
     this.name = 'ProviderError';
     this.connectionLabel = connectionLabel;
     this.status = status;
+    this.notSent = options.notSent === true;
   }
 }
 
@@ -142,8 +150,10 @@ async function requestJson(
 
   let response: Response;
   let payload: unknown;
+  let answered = false;
   try {
     response = await fetch(url, { ...init, signal: combined });
+    answered = true;
     payload = await readBody(response);
   } catch (cause) {
     // Caller-initiated aborts must propagate unwrapped so `runCompletion` stops
@@ -151,7 +161,14 @@ async function requestJson(
     if (signal?.aborted) {
       throw signal.reason ?? (cause instanceof Error ? cause : new DOMException('Request cancelled.', 'AbortError'));
     }
-    throw new ProviderError(capMessage(redactKey(describeNetworkFailure(cause, url), connection.apiKey)), connection.label);
+    // A timed-out request was sent and may still be running, so it counts as sent.
+    const timedOut = cause instanceof DOMException && cause.name === 'TimeoutError';
+    throw new ProviderError(
+      capMessage(redactKey(describeNetworkFailure(cause, url), connection.apiKey)),
+      connection.label,
+      undefined,
+      { notSent: !answered && !timedOut },
+    );
   }
 
   if (!response.ok) {
