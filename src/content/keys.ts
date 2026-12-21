@@ -23,6 +23,10 @@ export function createShortcuts(run: (actionId: string) => void): ShortcutListen
 
   const onKeydown = (event: KeyboardEvent): void => {
     if (bindings.length === 0) return;
+    // Only the user's own keypress: a page script can dispatch a synthetic
+    // keydown with the same chord, and a match spends a request on the user's
+    // text with the user's key.
+    if (!event.isTrusted) return;
     // Auto-repeat would queue one request per frame while the key is held.
     if (event.repeat) return;
     // Mid-composition the keydown belongs to the IME, not to a shortcut. 229 is

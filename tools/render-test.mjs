@@ -899,8 +899,23 @@ async function run() {
     await page.waitForTimeout(500);
     check('an unbound chord changes nothing', (await readPlain()) === original);
 
+    // A page script can dispatch the same chord as a synthetic keydown; it must
+    // not spend a request on the user's text with the user's key.
+    const runs = () => page.evaluate(() => window.__pkSent.filter((type) => type === 'proofkey:run').length);
+    const runsBefore = await runs();
+    await page.evaluate(() => {
+      document.getElementById('plain').dispatchEvent(new KeyboardEvent('keydown', {
+        key: 'g', code: 'KeyG', altKey: true, bubbles: true, cancelable: true, composed: true,
+      }));
+    });
+    await page.waitForTimeout(500);
+    check('a page script\'s synthetic Alt+G starts no request',
+      (await runs()) === runsBefore && (await readPlain()) === original,
+      `${(await runs()) - runsBefore} run request(s)`);
+
     await page.keyboard.press('Alt+KeyG');
     await page.waitForTimeout(700);
+    check('the user\'s Alt+G starts one', (await runs()) === runsBefore + 1, `${(await runs()) - runsBefore} run request(s)`);
     const afterBound = await readPlain();
     check(
       'the bound chord runs its action',
@@ -1626,6 +1641,24 @@ async function run() {
         'Meta+Enter is not consumed: it reaches the page and the card stays open',
         afterMetaEnter.leaked && afterMetaEnter.cardOpen && !afterMetaEnter.value.includes('There is'),
         JSON.stringify(afterMetaEnter),
+      );
+
+      // A page script's synthetic Ctrl+Enter must not apply the suggestion to
+      // the user's text behind their back.
+      await page.evaluate(() => {
+        document.getElementById('plain').dispatchEvent(new KeyboardEvent('keydown', {
+          key: 'Enter', code: 'Enter', ctrlKey: true, bubbles: true, cancelable: true, composed: true,
+        }));
+      });
+      await page.waitForTimeout(250);
+      const afterScriptedEnter = await page.evaluate(() => ({
+        cardOpen: !document.getElementById('proofkey-root')?.shadowRoot?.querySelector('.pk-card')?.hidden,
+        value: document.getElementById('plain').value,
+      }));
+      check(
+        'a page script\'s synthetic Ctrl+Enter applies nothing and leaves the card open',
+        afterScriptedEnter.cardOpen && !afterScriptedEnter.value.includes('There is'),
+        JSON.stringify(afterScriptedEnter),
       );
 
       // Pressing Ctrl+Enter while the card is open applies the suggestion. As

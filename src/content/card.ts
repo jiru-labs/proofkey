@@ -207,9 +207,11 @@ export function createCard(shadow: ShadowRoot, handlers: CardHandlers): Suggesti
       hide();
       event.preventDefault();
       event.stopImmediatePropagation();
-    } else if (event.key === 'Enter' && event.ctrlKey) {
+    } else if (event.key === 'Enter' && event.ctrlKey && event.isTrusted) {
       // Ctrl only: Cmd+Enter is Gmail/Slack's own send and must reach them.
       // Only the default action is prevented; the event still propagates.
+      // Trusted only: a page script's synthetic Ctrl+Enter must not write the
+      // suggestion into the user's text.
       handlers.apply(open);
       hide();
       event.preventDefault();
