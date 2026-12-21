@@ -4,14 +4,22 @@
 
 const fake = (globalThis.__fake = {
   engines: 0,
+  /** Every CreateMLCEngine call, failed ones included. */
+  loads: 0,
+  /** Pause inside each CreateMLCEngine call. */
+  createMs: 0,
   /** userText of every generation that started, in order. */
   generations: [],
+  /** How many messages each of those generations was sent. */
+  lengths: [],
   interrupts: 0,
   /** Chunks per reply and the pause before each: a reply takes chunks × chunkMs. */
   chunks: 1,
   chunkMs: 0,
   /** Errors the next engine creations throw, one per creation. */
   createErrors: [],
+  /** Errors the next generations on a loaded engine throw, one per generation: [name, message]. */
+  generateErrors: [],
   inCache: true,
   /** Loses the device of every engine created so far, as WebLLM's `device.lost` handler does (`this.unload()`). */
   lose: () => {},
@@ -24,6 +32,8 @@ function named(name, message) {
 }
 
 export async function CreateMLCEngine(_model, config) {
+  fake.loads++;
+  if (fake.createMs) await new Promise((resolve) => setTimeout(resolve, fake.createMs));
   const failure = fake.createErrors.shift();
   if (failure) throw named(failure, `${failure} while loading`);
   const id = ++fake.engines;
@@ -42,8 +52,11 @@ export async function CreateMLCEngine(_model, config) {
           if (!loaded) {
             throw named('ModelNotLoadedError', 'Model not loaded before trying to complete ChatCompletionRequest.');
           }
+          const failure = fake.generateErrors.shift();
+          if (failure) throw named(...failure);
           const userText = request.messages.at(-1).content;
           fake.generations.push(userText);
+          fake.lengths.push(request.messages.length);
           interrupt = false; // as WebLLM's asyncGenerate does at its start
           const chunks = fake.chunks;
           return (async function* () {

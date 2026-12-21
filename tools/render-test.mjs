@@ -3159,6 +3159,32 @@ async function run() {
       }
       await page.evaluate(() => { window.__pkFrameNeeded = false; });
     }
+
+    // (7) A frame that fills the viewport (a page that is one editor frame):
+    // no room above or below it, and pinned to the top it covered the frame's
+    // own toolbar. The corner, as with nothing focused.
+    {
+      await page.goto(`${BASE}?field=plain`, { waitUntil: 'load' });
+      await page.waitForSelector('#pk-harness-ready', { timeout: 5000 }).catch(() => {});
+      await page.waitForTimeout(300);
+      await page.evaluate(() => {
+        window.__pkFrameNeeded = true;
+        const wrap = document.createElement('div');
+        wrap.innerHTML =
+          '<iframe id="pk-place" src="http://composer.mail-frame.localhost:8777/tools/no-such-page" '
+          + 'style="position:fixed;left:0;top:0;width:100%;height:100%;margin:0;border:0;"></iframe>';
+        document.body.append(wrap);
+        document.getElementById('pk-place').focus();
+      });
+      await page.waitForTimeout(500);
+      const m = await measure();
+      check('the frame offer is shown for a frame filling the viewport', /Allow composer\.mail-frame\.localhost/.test(m.text), JSON.stringify(m.text));
+      if (m.toast) {
+        check('in the bottom-right corner, 20 px in', near(m.toast.right, m.vw - 20) && near(m.toast.bottom, m.vh - 20),
+          `toast ${fmt(m.toast)}, viewport ${m.vw}x${m.vh}`);
+      }
+      await page.evaluate(() => { window.__pkFrameNeeded = false; });
+    }
   }
 
 

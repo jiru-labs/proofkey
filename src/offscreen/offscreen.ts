@@ -111,7 +111,8 @@ let persistAsked = false;
 /** Requests waiting in the queue, by id, and the one generating now. */
 const queued = new Set<string>();
 const cancelled = new Set<string>();
-let generating: { id: string; engine: Engine; stop: boolean } | null = null;
+/** `chained`: a live check, which extends the conversation and so is never interrupted (`cancel`). */
+let generating: { id: string; engine: Engine; stop: boolean; chained: boolean } | null = null;
 /** Bumped by every touch(): an idle task from an older touch has been superseded. */
 let touchGen = 0;
 /**
@@ -177,10 +178,14 @@ function primeAfter(delay: number, seq: number): void {
 async function warm(systemPrompt: string): Promise<void> {
   liveSystem = systemPrompt;
   if (!engine) {
-    if (downloading || (await webgpuProblem())) return;
+    if (downloading || coolingDown() || (await webgpuProblem())) return;
     const lib = await loadWebLLM();
     if (!loading && !(await lib.hasModelInCache(IN_BROWSER_MODEL, appConfig()))) return;
-    await startEngine();
+    try {
+      await startEngine();
+    } catch (error) {
+      throw lostModel(error) ? await reloadFailed(error) : error;
+    }
   }
   touch();
   await prime();
@@ -216,6 +221,7 @@ function startEngine(): Promise<Engine> {
             },
           });
           engine = created;
+          reloadFailedAt = null;
           return created;
         } catch (error) {
           if (!isNetworkError(error) || attempt >= IN_BROWSER_NETWORK_RETRIES.length) throw error;
@@ -256,6 +262,28 @@ const GPU_RESET = 'The in-browser model stopped (the GPU was reset). Try again; 
 function lostModel(error: unknown): boolean {
   const name = (error as { name?: unknown } | null)?.name;
   return name === 'ModelNotLoadedError' || name === 'DeviceLostError';
+}
+
+/**
+ * When loading the model after a GPU reset failed. Live checks arrive
+ * on every pause in typing, and each one used to load the ~2.4 GB model again
+ * on a GPU that had just refused it; until `RELOAD_COOLDOWN_MS` has passed they
+ * answer with `GPU_RESET` instead. A quick action, the settings card's test and
+ * the user's own retry still load it: someone asked for those.
+ */
+const RELOAD_COOLDOWN_MS = 60_000;
+let reloadFailedAt: number | null = null;
+function coolingDown(): boolean {
+  return reloadFailedAt !== null && Date.now() - reloadFailedAt < RELOAD_COOLDOWN_MS;
+}
+
+/** A load after a GPU reset failed: what the next live checks and the card say. */
+async function reloadFailed(error: unknown): Promise<Error> {
+  reloadFailedAt = Date.now();
+  if (!lostModel(error)) return error instanceof Error ? error : new Error(String(error));
+  await dropEngine();
+  lastError = GPU_RESET;
+  return new Error(GPU_RESET);
 }
 
 /** Drops an engine that can no longer answer, so the next request loads the model again. */
@@ -379,13 +407,25 @@ function cancelledError(): Error {
 }
 
 async function complete(request: Extract<OffscreenRequest, { op: 'complete' }>): Promise<string> {
-  if (request.id) {
-    queued.delete(request.id);
+  let current: Engine;
+  try {
     // Superseded while it waited: it never reaches the GPU.
-    if (cancelled.delete(request.id)) throw cancelledError();
+    if (request.id && cancelled.has(request.id)) throw cancelledError();
+    if (request.liveCheck && !engine && !loading && coolingDown()) throw new Error(GPU_RESET);
+    // Still `queued` while the model loads, so a cancel that comes meanwhile is kept.
+    try {
+      current = await loadEngine();
+    } catch (error) {
+      throw lostModel(error) ? await reloadFailed(error) : error;
+    }
+    touch();
+    if (request.id && cancelled.has(request.id)) throw cancelledError();
+  } finally {
+    if (request.id) {
+      queued.delete(request.id);
+      cancelled.delete(request.id);
+    }
   }
-  let current = await loadEngine();
-  touch();
   let conversation = chainFor(request);
   // Whatever happens below, the engine's conversation is no longer the chain's
   // until this request completes as a live check.
@@ -393,7 +433,7 @@ async function complete(request: Extract<OffscreenRequest, { op: 'complete' }>):
   let reply: { content: string; finish: string | null };
   try {
     try {
-      generating = request.id ? { id: request.id, engine: current, stop: false } : null;
+      generating = request.id ? { id: request.id, engine: current, stop: false, chained: conversation !== null } : null;
       reply = await generate(current, request, conversation);
     } catch (error) {
       if (!lostModel(error)) throw error;
@@ -401,17 +441,23 @@ async function complete(request: Extract<OffscreenRequest, { op: 'complete' }>):
       await dropEngine();
       try {
         current = await loadEngine();
-        // A new engine has computed nothing: a live check starts the conversation again.
-        conversation = conversation && { system: conversation.system, turns: [] };
-        generating = request.id ? { id: request.id, engine: current, stop: generating?.stop ?? false } : null;
-        reply = await generate(current, request, conversation);
       } catch (again) {
         if (again instanceof Error && (again.message === IN_BROWSER_NOT_DOWNLOADED || again.message === IN_BROWSER_STILL_DOWNLOADING)) {
           throw again;
         }
-        await dropEngine();
-        lastError = GPU_RESET;
-        throw new Error(GPU_RESET);
+        throw await reloadFailed(again);
+      }
+      // A new engine has computed nothing: a live check starts the conversation again.
+      conversation = conversation && { system: conversation.system, turns: [] };
+      generating = request.id
+        ? { id: request.id, engine: current, stop: generating?.stop ?? false, chained: conversation !== null }
+        : null;
+      try {
+        reply = await generate(current, request, conversation);
+      } catch (again) {
+        // Anything else is this request's own failure, in its own words.
+        if (!lostModel(again)) throw again;
+        throw await reloadFailed(again);
       }
     }
   } finally {
@@ -435,12 +481,19 @@ async function complete(request: Extract<OffscreenRequest, { op: 'complete' }>):
 }
 
 /**
- * The worker stopped waiting for request `id`. Still queued, it is dropped when
- * its turn comes; generating, WebLLM is told to stop after the token it is on.
- * Either way the next request starts without waiting for a reply nobody reads.
+ * The worker stopped waiting for request `id`. Still queued or loading the
+ * model, it is dropped before it generates; generating, WebLLM is told to stop
+ * after the token it is on, so the next request does not wait for a reply nobody
+ * reads.
+ *
+ * Except a live check that is generating: it runs to its end. Stopped, it left
+ * WebLLM's conversation ending in a cut reply the chain does not hold, so the
+ * next check no longer extended it and WebLLM started over — the full read of
+ * the check prompt (3.7 s of GPU, see `chain`) to save the rest of a short reply.
  */
 function cancel(id: string): void {
   if (generating?.id === id) {
+    if (generating.chained) return;
     generating.stop = true;
     interrupt(generating.engine);
   } else if (queued.has(id)) {

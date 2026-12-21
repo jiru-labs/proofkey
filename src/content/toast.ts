@@ -60,7 +60,9 @@ function focusedField(): HTMLElement | null {
  * the user was reaching for. Above the field, start-aligned with it, so it
  * reads as being about that text and covers neither the text nor the controls
  * beside it; below when there is no room above; at the top of the viewport
- * when neither fits. Without a visible field the CSS corner stands.
+ * when neither fits. Without a visible field the CSS corner stands, and for a
+ * frame with no room above or below: a frame that fills the page is the whole
+ * editor, and its top is where its own toolbar is.
  */
 function place(node: HTMLElement, field: HTMLElement): void {
   const { style } = node;
@@ -93,6 +95,7 @@ function place(node: HTMLElement, field: HTMLElement): void {
   let top: number;
   if (anchor.top >= height + 2 * GAP) top = anchor.top - GAP - height;
   else if (anchor.bottom + GAP + height + GAP <= viewHeight) top = anchor.bottom + GAP;
+  else if (field instanceof HTMLIFrameElement) return;
   else top = GAP;
 
   style.setProperty('left', `${left}px`);

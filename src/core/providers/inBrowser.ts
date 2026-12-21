@@ -94,8 +94,9 @@ export async function complete(
   // The same ceiling every other transport has, so a stalled GPU cannot hold
   // the fallback chain forever. On a timeout the document is not told to stop:
   // WebLLM finishes the reply, and the next request queues behind it. A
-  // cancelled request (a newer live check superseded it) is stopped there too,
-  // so the check that replaced it does not wait behind a reply nobody reads.
+  // cancelled request is dropped there too if it has not started, and stopped
+  // if it has, unless it is a live check: that one runs on, because stopping it
+  // costs the next check the conversation it extends (`cancel` in offscreen.ts).
   const stop = new Promise<never>((_, reject) => {
     timer = setTimeout(
       () => reject(new ProviderError(`The in-browser model did not answer within ${REQUEST_TIMEOUT_MS / 1000}s.`, connection.label)),

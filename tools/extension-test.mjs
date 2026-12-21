@@ -2144,12 +2144,12 @@ async function run() {
     return String(seen[0]?.body?.messages?.[0]?.content ?? '');
   };
   const improveSystem = await systemFor('improve-writing');
-  check('a rewrite of Spanish text is told the English words in it', /- "deadline"\n- "draft"\s*$/.test(improveSystem), improveSystem.slice(-120));
+  check('a rewrite of Spanish text is told the English words in it', /- deadline\n- draft\s*$/.test(improveSystem), improveSystem.slice(-120));
   const fixSystem = await systemFor('fix-grammar');
   check('Fix grammar is not', !fixSystem.includes('- deadline'), fixSystem.slice(-120));
   // The other direction needs no word list: accents and a short list of words.
   const englishSystem = await systemFor('improve-writing', 'I told her mañana works better, pero she wants to meet today.');
-  check('a rewrite of English text is told the Spanish words in it', /- "mañana"\n- "pero"\s*$/.test(englishSystem), englishSystem.slice(-120));
+  check('a rewrite of English text is told the Spanish words in it', /- mañana\n- pero\s*$/.test(englishSystem), englishSystem.slice(-120));
   // A text that switches language clause by clause gets each part named.
   const clauses = 'Ya terminé el informe, I just need to send it to Laura before lunch.';
   const clauseSystem = await systemFor('improve-writing', clauses);
