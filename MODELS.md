@@ -552,7 +552,7 @@ measured. What disqualifies a model is one of:
    connection is the only one it tries, and a failed check is skipped, not
    retried (in 0.1.33, with more than one batch waiting, a failure sent the
    same batch again one pause later, without end — 24 requests in 5 s on a 429;
-   fixed on `main`, not yet in a release, `test:render` "failing check with
+   fixed in 0.1.34, `test:render` "failing check with
    more sentences than one request carries"). A model that thinks for 15s
    does not produce a late underline, it produces a feature that looks broken.
 2. **It bills you for the thinking.** On xAI reasoning tokens are charged and

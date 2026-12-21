@@ -94,8 +94,7 @@ anywhere. Clicking **Rate ProofKey** opens the store's reviews page in a new
 tab; nothing else happens, and ignoring it means it is not asked again.
 
 Also in `chrome.storage.local`: which "New in ProofKey" notes this computer has
-shown, and when the last one was (`src/core/news.ts`); on `main`, not yet in a
-release, also which shown note's button has not been pressed yet, so that
+shown, and when the last one was (`src/core/news.ts`); since 0.1.34, also which shown note's button has not been pressed yet, so that
 button works once and no other message can stand in for it. The notes are part
 of the extension itself — nothing is fetched to show one — and this list exists
 only so each is shown once, at most one a day, and never to a fresh install. It is never

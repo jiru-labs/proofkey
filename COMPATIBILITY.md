@@ -235,7 +235,7 @@ already there, because the parent's origin is the one the user granted — catch
 that moment, asks the worker whether the origin is set up, and if not shows a
 toast naming it with an *Allow* button. The same offer is made when a menu or
 shortcut action lands while the cursor is in such a frame, which was the silent
-case before. On `main`, not yet in a release, a right-click action in a frame
+case before. Since 0.1.34, a right-click action in a frame
 ProofKey cannot reach falls back to the top frame, which makes that offer
 instead of showing a bare "!", and the keyboard command acts only in the frame
 whose document has focus: it used to reach every frame, so a stale selection in
@@ -261,7 +261,7 @@ before anything is awaited.
 Once granted, the frame origin follows the page: the toolbar toggle on
 `www.icloud.com` switches `www-mail.icloud-sandbox.com` with it, so a frame the
 user switched off does not keep spending the key. That is `frameOrigins` in the
-settings, page origin to frame origins. On `main`, not yet in a release,
+settings, page origin to frame origins. Since 0.1.34,
 switching the page off leaves the frame origin on only when another page still
 on lists it, or when the user also switched it on as a site of its own, from
 its own tab or the settings page (`liveCheck.directOrigins`;
@@ -280,7 +280,7 @@ shortcut works; sandboxed `srcdoc` stays inactive) and in `npm run test:editors`
 on real TinyMCE 7.9.1 (11/0 across ProseMirror, Lexical, Quill, CKEditor 5 and
 TinyMCE, run weekly in `.github/workflows/editors.yml`). Chrome documents
 `matchOriginAsFallback` from Chrome 119, and the manifest still installs on 116.
-On `main`, not yet in a release, a registration the browser refuses is retried
+Since 0.1.34, a registration the browser refuses is retried
 without the field, so on 116–118 only these `about:` frames are lost rather
 than the script on every site (`tools/registration-check.ts`, against a stubbed
 browser; no real Chrome 116–118 has been run).
@@ -444,13 +444,13 @@ and the model naming, not the logic.
 `test:ext` asserts the shape of what goes on the wire against a stub that
 records requests. It does **not** prove any real provider accepts it — a stub
 agrees with whatever you send it. That is the gap this table exists to close.
-On `main`, not yet in a release, `tools/wire-check.ts` (in `npm test`) also holds
+Since 0.1.34, `tools/wire-check.ts` (in `npm test`) also holds
 the exact request every network preset sends to a checked-in table
 (`tools/wire-shapes.json`), and checks that each connection's key goes only to
 its own host, across the backup and the retired-model retry too — still against
 a stub.
 
-Two reply rules on `main`, not yet in a release (`tools/core-check.ts`, section
+Two reply rules since 0.1.34 (`tools/core-check.ts`, section
 "providers — URL, headers, validation, abort"; the in-browser model's in
 `test:ext`). A reply the provider cut at the output limit
 (`finish_reason: length`, `stop_reason: max_tokens`, a Responses
@@ -563,7 +563,7 @@ of the models rather than of the server:
   Reproduced through the real service worker 2026-08-13: identical connection,
   key present in both, `authStyle: 'none'` answers *"Invalid API Key"* and
   `'bearer'` returns the correction.
-  On `main`, not yet in a release, a change of preset that moves the address to
+  Since 0.1.34, a change of preset that moves the address to
   another origin empties the key, so it is not sent to another company
   (`tools/presets-check.ts`); re-picking here keeps the address, so the key
   stays.
@@ -645,8 +645,7 @@ base URLs come from Hermes Agent's registry rather than from anyone here having
 called them with a key. Three use `anthropic_messages` — Anthropic, MiniMax and
 MiniMax (China) — and the rest use `chat_completions`.
 
-**Azure OpenAI's Target URI can be pasted whole** (on `main`, not yet in a
-release). Azure shows it as `…/chat/completions?api-version=…`; the endpoint
+**Azure OpenAI's Target URI can be pasted whole** (since 0.1.34). Azure shows it as `…/chat/completions?api-version=…`; the endpoint
 path is trimmed and the query kept, where 0.1.33 kept the path and appended it
 a second time, and an `api-version` in the pasted address wins over the
 preset's default `2024-10-21` (`tools/presets-check.ts`). Not run against
@@ -694,8 +693,7 @@ its model list (`GET /models`, same endpoint and key, nothing new contacted).
 If the stored model is not on the list and the preset's default is, it sends
 the request once more with the default. It also saves that model to the
 connection and tells the user which model replaced which. A model still on the
-list is left alone, because the refusal was about something else. On `main`,
-not yet in a release, so is an OpenRouter routing variant such as `:nitro`
+list is left alone, because the refusal was about something else. Since 0.1.34, so is an OpenRouter routing variant such as `:nitro`
 whose base id is on the list, which names only the base id (`tools/core-check.ts`,
 "providers — moving a refused model to the preset default"). So is any
 connection whose preset has no default, or whose list is empty or fails. The
