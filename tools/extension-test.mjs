@@ -3635,7 +3635,9 @@ async function run() {
     };
     from = seen.length;
     await click();
-    await paraPage.waitForFunction(() => /cannot reach/.test(
+    // The offer toast above also says "cannot reach", so wait for this toast's own words
+    // or a loaded machine reads the old one before it is replaced.
+    await paraPage.waitForFunction(() => /cannot reach the frame you clicked in/.test(
       document.getElementById('proofkey-root')?.shadowRoot?.querySelector('.pk-toast')?.textContent ?? ''), null, { timeout: 4000 }).catch(() => {});
     const asked = await toastText();
     const controlRequests = await quiet(from);
