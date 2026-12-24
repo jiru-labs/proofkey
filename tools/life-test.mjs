@@ -135,23 +135,36 @@ async function openBrowser(fromDir) {
   const profile = join(work, 'profile');
   await install(fromDir, ext);
   const provider = await startProvider();
-  const child = spawn(process.env.PROOFKEY_BROWSER ?? chromium.executablePath(), [
+  const launch = () => spawn(process.env.PROOFKEY_BROWSER ?? chromium.executablePath(), [
     '--headless=new', `--user-data-dir=${profile}`, '--remote-debugging-port=0', '--enable-unsafe-extension-debugging',
     `--disable-extensions-except=${ext}`, `--load-extension=${ext}`, '--no-first-run', '--no-default-browser-check', 'about:blank',
   ], { stdio: 'ignore' });
-  const exited = new Promise((done) => child.once('exit', done));
-  const stop = async () => {
-    provider.stop();
+  let child = launch();
+  const quit = async () => {
+    const exited = new Promise((done) => child.once('exit', done));
     child.kill('SIGTERM');
     await Promise.race([exited, sleep(5000)]);
+  };
+  const stop = async () => {
+    provider.stop();
+    await quit();
     await rm(work, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }).catch(() => {});
   };
 
-  try {
-    const lines = await until(async () => (await readFile(join(profile, 'DevToolsActivePort'), 'utf8').catch(() => '')).split('\n')[1] && readFile(join(profile, 'DevToolsActivePort'), 'utf8'), 15_000);
+  const portFile = join(profile, 'DevToolsActivePort');
+  /** Where the browser listens: it writes the port it took, and the path of its own target. */
+  const address = async () => {
+    const lines = await until(async () => {
+      const [port, path] = (await readFile(portFile, 'utf8').catch(() => '')).trim().split('\n');
+      return path && { port, path };
+    }, 15_000);
     if (!lines) throw new Error('the browser did not start');
-    const [port, browserPath] = lines.trim().split('\n');
-    const http = `http://127.0.0.1:${port}/json`;
+    return lines;
+  };
+
+  try {
+    const { port, path: browserPath } = await address();
+    let http = `http://127.0.0.1:${port}/json`;
     const targets = async () => (await fetch(`${http}/list`)).json();
     // Only the browser target: attaching to the worker would keep it awake.
     const root = await attach(`ws://127.0.0.1:${port}${browserPath}`);
@@ -198,8 +211,17 @@ async function openBrowser(fromDir) {
       await root.send('Extensions.loadUnpacked', { path: ext });
       await sleep(2500);
     };
+    /** Closes the browser and opens it again on the same profile, as at the start of a day. */
+    const restart = async () => {
+      await quit();
+      await rm(portFile, { force: true });
+      child = launch();
+      http = `http://127.0.0.1:${(await address()).port}/json`;
+      await until(async () => (await targets().catch(() => [])).length > 0, 10_000);
+      await sleep(1500);
+    };
     const workerAwake = async () => (await targets()).some((t) => t.type === 'service_worker' && t.url.includes(extensionId));
-    return { provider, settings, save, open, update, workerAwake, stop };
+    return { provider, settings, save, open, update, restart, workerAwake, stop };
   } catch (error) {
     await stop();
     throw error;
@@ -290,6 +312,42 @@ const SITUATIONS = {
     down = false;
     await tab.type('She ate teh apple. ');
     return checked(tab, 2);
+  },
+  'a local server started only after the first check failed': async (b) => {
+    let running = false;
+    // As a server still loading its model answers; one not started at all gives the same badge.
+    b.provider.status = () => (running ? 200 : 503);
+    const tab = await b.open();
+    await tab.focus();
+    await tab.type('I saw teh cat. ');
+    if (!(await until(async () => (await tab.sees()).badge === 'error', 6000))) return { ok: false, detail: 'the failure was not reported' };
+    await b.settings.front();
+    await sleep(500);
+    running = true;
+    await tab.front();
+    return checked(tab, 1);
+  },
+  'restarting the browser': async (b) => {
+    await b.restart();
+    const tab = await b.open();
+    await tab.focus();
+    await tab.type('I saw teh cat. ');
+    return checked(tab, 1);
+  },
+  'a composer the page draws again while a check is out': async (b) => {
+    b.provider.holdMs = 1500;
+    const tab = await b.open();
+    await tab.focus();
+    await tab.type('I saw teh cat. ');
+    await until(() => b.provider.seen.length > 0, 5000);
+    await tab.run(`(() => {
+      const old = document.getElementById('field');
+      const fresh = old.cloneNode();
+      fresh.value = old.value;
+      old.replaceWith(fresh);
+      fresh.focus();
+    })()`);
+    return checked(tab, 1);
   },
   'reloading the page': async (b) => {
     const tab = await b.open();

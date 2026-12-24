@@ -1368,11 +1368,16 @@ export function createLive(shadow: ShadowRoot, initialState: ContentState): Live
     if (field) attach(field);
   }
 
-  const onVisibility = (): void => {
-    if (!document.hidden && session?.dueWhileHidden) schedule();
+  // Back on the page. A failed check is tried once more as well: what fixes it
+  // (starting Ollama, a VPN, topping up an account) happens somewhere else, and
+  // "check failed" stayed up over a provider that answers by now.
+  const onReturn = (): void => {
+    if (document.hidden || !session || session.inFlight) return;
+    if (session.dueWhileHidden || session.badgeKind === 'error') schedule();
   };
 
-  document.addEventListener('visibilitychange', onVisibility);
+  document.addEventListener('visibilitychange', onReturn);
+  window.addEventListener('focus', onReturn);
   document.addEventListener('focusin', onFocusIn, true);
   document.addEventListener('pointerdown', onPointerDown, true);
   document.addEventListener('pointerup', onPointerUp, true);
@@ -1486,7 +1491,8 @@ export function createLive(shadow: ShadowRoot, initialState: ContentState): Live
       if (hasUncheckedSentences(active, segment(fresh.text))) schedule();
     },
     destroy() {
-      document.removeEventListener('visibilitychange', onVisibility);
+      document.removeEventListener('visibilitychange', onReturn);
+      window.removeEventListener('focus', onReturn);
       document.removeEventListener('focusin', onFocusIn, true);
       document.removeEventListener('pointerdown', onPointerDown, true);
       document.removeEventListener('pointerup', onPointerUp, true);

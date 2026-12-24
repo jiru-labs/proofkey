@@ -104,8 +104,10 @@ const SHORTCUT_SCRIPT_ID = 'proofkey-shortcuts';
 chrome.runtime.onInstalled.addListener((details) => {
   // An update is the moment every installed copy runs this release, so each
   // computer moves its settings out of sync here before menus/registrations read them.
-  void afterMigration(migrateSettingsToLocal, () => Promise.all([rebuildContextMenus(), syncRegistration()]))
-    .then(() => (details.reason === 'update' ? reviveOpenTabs() : undefined));
+  const setUp = afterMigration(migrateSettingsToLocal, () => Promise.all([rebuildContextMenus(), syncRegistration()]));
+  void setUp;
+  // After it, for the settings the new scripts read; a menu that would not build is no reason to skip them.
+  if (details.reason === 'update') void setUp.catch(() => undefined).then(reviveOpenTabs);
   // Nothing works until a provider exists, so send first-time users straight there.
   if (details.reason === 'install') void chrome.runtime.openOptionsPage();
   // Nothing that ships today is news to someone who has only just installed it.
