@@ -998,13 +998,24 @@ export function createLive(shadow: ShadowRoot, initialState: ContentState): Live
 
         const next = nextAutoFix(active);
         if (!next) break;
-        active.autoTouched.add(parseSuggestionId(next.id).key);
+        const { key } = parseSuggestionId(next.id);
+        const began = performance.now();
+        const interrupted = (): boolean => active.lastUserAt > since || pointerDownAt > began;
+        active.autoTouched.add(key);
         capSet(active.autoTouched, MAX_CACHE_ENTRIES);
 
         const caret = caretOffset(active.field);
-        if (!(await applySuggestion(next, true, false))) break;
+        if (!(await applySuggestion(next, true, false))) {
+          // Stood aside for the user, who moved the caret: tried again on the
+          // next pause, since nothing was written in this sentence.
+          if (interrupted()) {
+            active.autoTouched.delete(key);
+            interruptedByUser = true;
+          }
+          break;
+        }
         if (session !== active) break;
-        if (active.lastUserAt <= since) {
+        if (!interrupted()) {
           placeCaret(active.field, shiftedCaret(caret, next));
         } else {
           interruptedByUser = true;
@@ -1385,9 +1396,12 @@ export function createLive(shadow: ShadowRoot, initialState: ContentState): Live
   // drag-select across an underline does not; any release outside one still
   // closes it, as a click did.
   let pointerDown: { x: number; y: number } | null = null;
+  /** When the user last pressed the pointer: a click moves the caret, and putting it back would undo that. */
+  let pointerDownAt = 0;
 
   const onPointerDown = (event: PointerEvent) => {
     reviewedAt = null;
+    pointerDownAt = performance.now();
     if (event.button !== 0 || !event.isPrimary) return;
     pointerDown = { x: event.clientX, y: event.clientY };
   };

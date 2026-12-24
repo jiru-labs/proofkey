@@ -366,6 +366,31 @@ function settle(): Promise<void> {
   });
 }
 
+/**
+ * `settle`, for the wait between selecting what to replace and writing over it.
+ * False when the user pressed or clicked something in those frames and the
+ * selection is no longer the one set here: an insert would then land where
+ * they moved the caret, a second copy of the word in the wrong place.
+ */
+async function settleSelected(selection: Selection): Promise<boolean> {
+  const { anchorNode, anchorOffset, focusNode, focusOffset } = selection;
+  let touched = false;
+  const onTouch = (event: Event): void => {
+    if (event.isTrusted) touched = true;
+  };
+  window.addEventListener('keydown', onTouch, true);
+  window.addEventListener('pointerdown', onTouch, true);
+  await settle();
+  window.removeEventListener('keydown', onTouch, true);
+  window.removeEventListener('pointerdown', onTouch, true);
+  // Only with a key or a click: editors redraw the selection on their own, to
+  // the same place under other nodes.
+  return !touched || (
+    selection.anchorNode === anchorNode && selection.anchorOffset === anchorOffset &&
+    selection.focusNode === focusNode && selection.focusOffset === focusOffset
+  );
+}
+
 function applyToInput(node: TextInput, start: number, end: number, text: string): boolean {
   const before = node.value;
   const expected = before.slice(0, start) + text + before.slice(end);
@@ -530,7 +555,7 @@ async function replaceTargetOnly(
   selection.addRange(range);
   // The same wait as the other paths: an editor that keeps its own selection
   // has to hear about this one before the insert, and the user may type in it.
-  await settle();
+  if (!(await settleSelected(selection))) return 'abort';
   const settled = located();
   if (!settled || settled.flat.text !== current.flat.text) return 'abort';
 
@@ -699,7 +724,7 @@ async function applyOneEdit(
   // selection hears about this one through an asynchronously dispatched
   // `selectionchange`, and inserting before it arrives writes at the caret the
   // editor still believes in.
-  await settle();
+  if (!(await settleSelected(selection))) return 'abort';
   // Re-verify after waiting: user typing during the two-frame settle must not
   // be overwritten.
   if (!sameText(flatten(node).text.slice(from, to), original.slice(span.start, span.end))) return 'abort';
@@ -767,7 +792,7 @@ async function applyChanges(
     selection.removeAllRanges();
     selection.addRange(range);
     // Let framework editors sync their internal selection before execCommand.
-    await settle();
+    if (!(await settleSelected(selection))) return 'abort';
     if (!sameText(flatten(node).text.slice(from, to), original.slice(change.start, change.end))) return 'abort';
 
     const applied = change.replacement
@@ -819,7 +844,7 @@ async function replaceEverything(
   // `selectionchange` event, which is dispatched asynchronously. Inserting
   // immediately means it still believes the caret is where it last left it,
   // and the replacement lands there instead of over the selection.
-  await settle();
+  if (!(await settleSelected(selection))) return false;
 
   // `insertText` drops line breaks in Lexical (`offerReplacement`); an editor
   // that ignores the offer leaves it unhandled, and the paths below still run.

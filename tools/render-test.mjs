@@ -1687,6 +1687,56 @@ async function run() {
     const lexicalTyped = await page.evaluate(() => window.__pkLexicalText());
     check('typing afterwards continues at the end',
       lexicalTyped === `${lexicalExpected} fin`, JSON.stringify(lexicalTyped.slice(-40)));
+
+    // A fix selects its word, waits two frames for the editor to hear of it,
+    // and writes. The user can move the caret in those frames, and the word
+    // then went in where they had moved it. The frames are held here until the
+    // key or the click is in: `before` the write, or `after` it.
+    console.log('\nautomatic correction — the caret moved while a fix is being written:');
+    for (const [how, moment] of [['End', 'before'], ['a click', 'before'], ['a click', 'after']]) {
+      await page.goto(`${BASE}?field=lexical&auto`, { waitUntil: 'load' });
+      await page.evaluate((when) => {
+        const { requestAnimationFrame: frame } = window;
+        const held = [];
+        let writes = 0;
+        let letGo = false;
+        window.__pkAstray = [];
+        const { execCommand } = document;
+        document.execCommand = (...args) => {
+          writes++;
+          // Every fix here replaces a word, so a write with nothing selected is astray.
+          if (args[0] !== 'insertText' || getSelection().isCollapsed) window.__pkAstray.push(args.join(' ').trim().slice(0, 30));
+          return execCommand.apply(document, args);
+        };
+        window.requestAnimationFrame = (callback) => {
+          const selection = getSelection();
+          const editing = !!selection.focusNode && document.getElementById('lexical').contains(selection.focusNode);
+          if (letGo || !editing || (when === 'before' ? selection.isCollapsed : writes === 0)) return frame.call(window, callback);
+          return held.push(callback);
+        };
+        window.__pkHeld = () => held.length > 0;
+        window.__pkLetGo = () => { letGo = true; for (const callback of held) frame.call(window, callback); };
+        window.__pkCaret = () => {
+          const range = document.createRange();
+          range.selectNodeContents(document.getElementById('lexical'));
+          range.setEnd(getSelection().focusNode, getSelection().focusOffset);
+          return range.toString().length;
+        };
+      }, moment);
+      await page.focus('#lexical');
+      const reached = await page.waitForFunction(() => window.__pkHeld(), null, { timeout: 5000 }).then(() => true, () => false);
+      if (how === 'End') await page.keyboard.press('Control+End');
+      else await page.click('#lexical', { position: { x: 60, y: 14 } });
+      await page.waitForTimeout(60);
+      const moved = await page.evaluate(() => window.__pkCaret());
+      await page.evaluate(() => window.__pkLetGo());
+      await page.waitForTimeout(2600);
+      const kept = await page.evaluate(() => ({ text: window.__pkLexicalText(), caret: window.__pkCaret(), astray: window.__pkAstray }));
+      check(`${how} ${moment} the write: no word goes in where the caret went`, reached && kept.text === lexicalExpected && kept.astray.length === 0,
+        `${kept.text.length} characters, ${lexicalExpected.length} expected; astray: ${kept.astray.join(', ') || 'none'}`);
+      check(`${how} ${moment} the write: the caret stays where the user put it`,
+        reached && Math.abs(kept.caret - moved) <= 2, `put at ${moved}, now at ${kept.caret}`);
+    }
   }
 
   // What's new: one note, in a page where ProofKey is already at work, that
