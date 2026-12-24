@@ -156,6 +156,8 @@
 
       window.chrome = {
         runtime: {
+          // Gone from a script whose extension was updated under it; `standDownIfOrphaned` looks.
+          id: 'harness',
           sendMessage: async (message) => {
             switch (message.type) {
               case 'proofkey:run':

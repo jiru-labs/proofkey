@@ -67,7 +67,7 @@ import { warmUp } from '../core/providers/chatCompletions';
 import { keepLoadedBody } from '../core/presets';
 import { settleDelayMs } from '../core/localServers';
 import { coalesced } from './coalesce';
-import { deliverInvoke, ensureInjected } from './injection';
+import { deliverInvoke, ensureInjected, removeOrphan, REPLACED_EVENT, reviveFrames } from './injection';
 import { directOriginsAfterSwitch, liveOriginsAfterSwitch, writeContentScript } from './registration';
 import { afterMigration } from './lifecycle';
 import {
@@ -104,7 +104,8 @@ const SHORTCUT_SCRIPT_ID = 'proofkey-shortcuts';
 chrome.runtime.onInstalled.addListener((details) => {
   // An update is the moment every installed copy runs this release, so each
   // computer moves its settings out of sync here before menus/registrations read them.
-  void afterMigration(migrateSettingsToLocal, () => Promise.all([rebuildContextMenus(), syncRegistration()]));
+  void afterMigration(migrateSettingsToLocal, () => Promise.all([rebuildContextMenus(), syncRegistration()]))
+    .then(() => (details.reason === 'update' ? reviveOpenTabs() : undefined));
   // Nothing works until a provider exists, so send first-time users straight there.
   if (details.reason === 'install') void chrome.runtime.openOptionsPage();
   // Nothing that ships today is news to someone who has only just installed it.
@@ -353,10 +354,7 @@ async function ensureContentScript(
         // be reused with nothing behind it; the new script builds its own.
         if (hasScriptingApi()) {
           const target = { tabId, frameIds: [frameId ?? 0] };
-          await chrome.scripting.executeScript({
-            target,
-            func: () => document.getElementById('proofkey-root')?.remove(),
-          });
+          await chrome.scripting.executeScript({ target, func: removeOrphan, args: [REPLACED_EVENT] });
           await chrome.scripting.executeScript({ target, files: [CONTENT_SCRIPT] });
         } else {
           await injectFiles(tabId, [CONTENT_SCRIPT]);
@@ -367,6 +365,50 @@ async function ensureContentScript(
     console.warn('[ProofKey] injection failed', error);
     return false;
   }
+}
+
+/**
+ * Chrome updates an extension under the pages that are open. The registration
+ * only reaches pages loaded from then on, so in every open tab live checking
+ * and the shortcuts were dead until a reload, behind a badge that offered a
+ * retry that could not work ("Extension context invalidated", seen in Chromium
+ * 2026-12-24). Tabs on an origin the browser has not granted are left alone:
+ * their url is not even readable here, and the old script says what to do.
+ *
+ * Side by side, because a frozen tab answers only once it is thawed.
+ */
+async function reviveOpenTabs(): Promise<void> {
+  if (!hasScriptingApi()) return;
+  const tabs = await chrome.tabs.query({ discarded: false });
+  await Promise.all(
+    tabs.map(async (tab) => {
+      if (tab.id === undefined || !isInjectableUrl(tab.url)) return;
+      const tabId = tab.id;
+      try {
+        await reviveFrames({
+          marked: async () => {
+            const probes = await chrome.scripting.executeScript({
+              target: { tabId, allFrames: true },
+              func: () => !!document.getElementById('proofkey-root'),
+            });
+            return probes.filter((probe) => probe.result === true).map((probe) => probe.frameId);
+          },
+          ping: async (frameId) =>
+            !!(await chrome.tabs
+              .sendMessage(tabId, { type: 'proofkey:ping' } satisfies WorkerRequest, { frameId })
+              .catch(() => false)),
+          replace: async (frameIds) => {
+            const target = { tabId, frameIds };
+            await chrome.scripting.executeScript({ target, func: removeOrphan, args: [REPLACED_EVENT] });
+            await chrome.scripting.executeScript({ target, files: [CONTENT_SCRIPT] });
+          },
+        });
+      } catch (error) {
+        // A page the browser keeps extensions out of, or one that just closed.
+        console.warn('[ProofKey] could not refresh an open tab after the update', error);
+      }
+    }),
+  );
 }
 
 async function sendToTab(tabId: number, message: WorkerRequest, frameId?: number): Promise<void> {

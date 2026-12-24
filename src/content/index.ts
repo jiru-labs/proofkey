@@ -42,9 +42,14 @@ function ui(): ShadowRoot {
   style.textContent = css;
   shadow.append(style);
 
+  host.addEventListener(REPLACED_EVENT, () => onReplaced?.());
   document.documentElement.append(host);
   return shadow;
 }
+
+/** `REPLACED_EVENT` in background/injection.ts, which dispatches it on an orphan's root. */
+const REPLACED_EVENT = 'proofkey:replaced';
+let onReplaced: (() => void) | null = null;
 
 // ---------------------------------------------------------------- messages
 
@@ -54,6 +59,41 @@ if (!mountedFlag.__proofkeyMounted) {
 }
 
 function mount(): void {
+/**
+ * An extension update leaves this script running in the open page with nothing
+ * behind it: every message to the worker throws. The worker puts a new script
+ * in the pages it may reach (`reviveOpenTabs`), and this one has to go, or it
+ * takes the shortcut before the new one sees it and clears its underlines.
+ *
+ * Checked on the user's own events, in capture and before every other listener
+ * here, and when the worker says it is being replaced.
+ */
+const USER_EVENTS = ['focusin', 'pointerdown', 'keydown', 'input'] as const;
+
+function standDownIfOrphaned(): void {
+  if (chrome.runtime?.id) return;
+  for (const type of USER_EVENTS) window.removeEventListener(type, standDownIfOrphaned, true);
+  onReplaced = null;
+
+  const wasOn = live?.isEnabled() || shortcuts.active();
+  live?.destroy();
+  shortcuts.destroy();
+  frames?.destroy();
+  resultPanel?.destroy();
+  // Still in the page: no new script came. `ui()` would build a second root.
+  if (!shadow?.host.isConnected) return;
+  if (wasOn) {
+    toast(shadow, {
+      kind: 'info',
+      sticky: true,
+      text: 'ProofKey was updated. Reload this page, or open ProofKey from the toolbar, to keep using it here.',
+    });
+  }
+}
+
+for (const type of USER_EVENTS) window.addEventListener(type, standDownIfOrphaned, true);
+onReplaced = standDownIfOrphaned;
+
 chrome.runtime.onMessage.addListener((message: WorkerRequest, _sender, sendResponse) => {
   switch (message.type) {
     case 'proofkey:ping':

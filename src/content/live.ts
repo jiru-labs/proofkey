@@ -71,6 +71,8 @@ interface Session {
   settleTimer: number;
   inFlight: boolean;
   dirtyWhileChecking: boolean;
+  /** A check came due while the tab was in the background; it runs when the tab is shown again. */
+  dueWhileHidden: boolean;
   /** When the worker was last asked to keep the model ready, so typing does not ask on every key. */
   warmedAt: number;
   /** Watches rich-text fields for edits that emit no `input` event. */
@@ -273,6 +275,7 @@ export function createLive(shadow: ShadowRoot, initialState: ContentState): Live
       settleTimer: 0,
       inFlight: false,
       dirtyWhileChecking: false,
+      dueWhileHidden: false,
       warmedAt: now,
       observer: null,
       lastText: fieldText(field),
@@ -479,14 +482,28 @@ export function createLive(shadow: ShadowRoot, initialState: ContentState): Live
   }
 
   async function check(includeCaret: boolean): Promise<void> {
-    if (!session || session.inFlight || session.composing || session.externalRunning) return;
+    if (!session || session.composing || session.externalRunning) return;
     const active = session;
+    // Not dropped: a check asked for while one is out (new settings, the end of
+    // a shortcut's edit) follows it. Dropped, that text waited for a keystroke.
+    if (active.inFlight) {
+      active.dirtyWhileChecking = true;
+      return;
+    }
     if (!active.field.node.isConnected || isSensitive(active.field.node)) {
       detach();
       return;
     }
-    if (document.hidden) return;
+    // Nobody is looking, so nothing is sent, but the check is still owed: type,
+    // switch tabs inside the pause and come back, and the new sentence sat
+    // under the previous check's tick until the next keystroke.
+    if (document.hidden) {
+      active.dueWhileHidden = true;
+      return;
+    }
+    active.dueWhileHidden = false;
     const startedAt = performance.now();
+    const signature = state.checkSignature;
 
     const snapshot = readField(active.field);
     const { text, flat } = snapshot;
@@ -551,6 +568,13 @@ export function createLive(shadow: ShadowRoot, initialState: ContentState): Live
       if (session !== active || active.externalRunning) return; // focus moved or a shortcut took over
       if (!active.field.node.isConnected) {
         detach();
+        return;
+      }
+
+      // Another model, or other rules, than the settings ask for now: the cache
+      // was emptied for them, and this answer would fill it with the old ones.
+      if (state.checkSignature !== signature) {
+        active.dirtyWhileChecking = true;
         return;
       }
 
@@ -1344,6 +1368,11 @@ export function createLive(shadow: ShadowRoot, initialState: ContentState): Live
     if (field) attach(field);
   }
 
+  const onVisibility = (): void => {
+    if (!document.hidden && session?.dueWhileHidden) schedule();
+  };
+
+  document.addEventListener('visibilitychange', onVisibility);
   document.addEventListener('focusin', onFocusIn, true);
   document.addEventListener('pointerdown', onPointerDown, true);
   document.addEventListener('pointerup', onPointerUp, true);
@@ -1392,8 +1421,11 @@ export function createLive(shadow: ShadowRoot, initialState: ContentState): Live
           session.cache.clear();
           session.autoTouched.clear();
           schedule();
-        } else if (prevDict !== next.dictionary.join('\u0000')) {
-          rebuild();
+        } else {
+          if (prevDict !== next.dictionary.join('\u0000')) rebuild();
+          // The key is not in the signature (nor should it be), so a key fixed
+          // in settings left "check failed" up over a provider that now works.
+          if (session.badgeKind === 'error') schedule();
         }
       }
     },
@@ -1454,6 +1486,7 @@ export function createLive(shadow: ShadowRoot, initialState: ContentState): Live
       if (hasUncheckedSentences(active, segment(fresh.text))) schedule();
     },
     destroy() {
+      document.removeEventListener('visibilitychange', onVisibility);
       document.removeEventListener('focusin', onFocusIn, true);
       document.removeEventListener('pointerdown', onPointerDown, true);
       document.removeEventListener('pointerup', onPointerUp, true);

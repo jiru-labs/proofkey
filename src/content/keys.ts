@@ -2,6 +2,8 @@ import { matchBinding, type ShortcutBinding } from '../core/shortcuts';
 
 export interface ShortcutListener {
   setBindings(bindings: readonly ShortcutBinding[]): void;
+  /** Whether any chord is bound on this page. */
+  active(): boolean;
   destroy(): void;
 }
 
@@ -50,6 +52,7 @@ export function createShortcuts(run: (actionId: string) => void): ShortcutListen
     setBindings(next) {
       bindings = next;
     },
+    active: () => bindings.length > 0,
     destroy() {
       window.removeEventListener('keydown', onKeydown, true);
       bindings = [];

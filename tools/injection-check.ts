@@ -8,7 +8,7 @@
  * marker left the tab without toolbar, menu or shortcut until a reload.
  */
 
-import { deliverInvoke, ensureInjected, type InjectionDeps, type InvokeDeps } from '../src/background/injection.ts';
+import { deliverInvoke, ensureInjected, reviveFrames, type InjectionDeps, type InvokeDeps } from '../src/background/injection.ts';
 import { answersInvoke } from '../src/core/messages.ts';
 
 let failures = 0;
@@ -49,6 +49,25 @@ console.log('content script injection');
   const { deps, calls } = rig({ alive: false, bareFinds: false });
   const result = await ensureInjected(deps);
   check('an orphaned marker with no listener is injected anyway', result === 'injected' && calls.join() === 'bare,target', `${result} ${calls.join()}`);
+}
+
+console.log('\nopen tabs after an update');
+{
+  // Frame 0 lost its worker, 4 was loaded after the update; a frame with no
+  // marker is not in the list at all.
+  const replaced: number[][] = [];
+  const revive = (marked: number[], alive: number[]) =>
+    reviveFrames({
+      marked: async () => marked,
+      ping: async (frameId) => alive.includes(frameId),
+      replace: async (frameIds) => void replaced.push(frameIds),
+    });
+  const orphans = await revive([0, 4, 7], [4]);
+  check('only the frames whose script lost its worker get the new one', orphans.join() === '0,7' && JSON.stringify(replaced) === '[[0,7]]', JSON.stringify(replaced));
+  replaced.length = 0;
+  await revive([4], [4]);
+  await revive([], []);
+  check('a tab with nothing to replace is not written to', replaced.length === 0, JSON.stringify(replaced));
 }
 
 function invokeRig(reachable: number[]) {

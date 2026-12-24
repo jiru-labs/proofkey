@@ -22,6 +22,47 @@ export async function ensureInjected(deps: InjectionDeps): Promise<'present' | '
   return 'injected';
 }
 
+/** Told to an orphaned script, on its root, before a new one takes its place. */
+export const REPLACED_EVENT = 'proofkey:replaced';
+
+/**
+ * Runs in the page: takes an orphan's leavings out, so the new script builds
+ * its own root. Self-contained, because `executeScript` sends only its source.
+ * The highlight names are `highlight.ts`'s; an orphan from before 0.1.35 does
+ * not listen for the event and would leave its underlines painted.
+ */
+export function removeOrphan(replacedEvent: string): void {
+  const root = document.getElementById('proofkey-root');
+  root?.dispatchEvent(new Event(replacedEvent));
+  root?.remove();
+  if (typeof CSS === 'undefined' || !('highlights' in CSS)) return;
+  for (const name of ['grammar', 'spelling', 'style', 'corrected']) CSS.highlights.delete(`proofkey-${name}`);
+}
+
+/** Dependencies of {@link reviveFrames}; the worker wires them to chrome.*. */
+export interface ReviveDeps {
+  /** Frames of the tab that carry the `#proofkey-root` marker. */
+  marked(): Promise<number[]>;
+  /** Whether a live content script answers in that frame. */
+  ping(frameId: number): Promise<boolean>;
+  /** Swaps the orphans in those frames for the current script. */
+  replace(frameIds: number[]): Promise<void>;
+}
+
+/**
+ * After an update, puts the current script where the previous version's was
+ * left without a worker. Only there: a frame with no marker never had
+ * ProofKey, and one that answers was loaded after the update. Returns the
+ * frames it replaced.
+ */
+export async function reviveFrames(deps: ReviveDeps): Promise<number[]> {
+  const marked = await deps.marked();
+  const answers = await Promise.all(marked.map((frameId) => deps.ping(frameId)));
+  const orphans = marked.filter((_, index) => !answers[index]);
+  if (orphans.length > 0) await deps.replace(orphans);
+  return orphans;
+}
+
 /** Dependencies of {@link deliverInvoke}; the worker wires them to chrome.*. */
 export interface InvokeDeps {
   /** Gets a live content script into that frame; false when it cannot. */
