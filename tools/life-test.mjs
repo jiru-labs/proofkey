@@ -137,10 +137,17 @@ async function openBrowser(fromDir) {
   const profile = join(work, 'profile');
   await install(fromDir, ext);
   const provider = await startProvider();
-  const launch = () => spawn(process.env.PROOFKEY_BROWSER ?? chromium.executablePath(), [
-    '--headless=new', `--user-data-dir=${profile}`, '--remote-debugging-port=0', '--enable-unsafe-extension-debugging',
-    `--disable-extensions-except=${ext}`, `--load-extension=${ext}`, '--no-first-run', '--no-default-browser-check', 'about:blank',
-  ], { stdio: 'ignore' });
+  let complaint = '';
+  // No sandbox, as Playwright starts it for the other tests: Ubuntu, GitHub's
+  // runners included, does not let a browser outside its packages have one.
+  const launch = () => {
+    const started = spawn(process.env.PROOFKEY_BROWSER ?? chromium.executablePath(), [
+      '--headless=new', '--no-sandbox', `--user-data-dir=${profile}`, '--remote-debugging-port=0', '--enable-unsafe-extension-debugging',
+      `--disable-extensions-except=${ext}`, `--load-extension=${ext}`, '--no-first-run', '--no-default-browser-check', 'about:blank',
+    ], { stdio: ['ignore', 'ignore', 'pipe'] });
+    started.stderr.on('data', (chunk) => (complaint = (complaint + chunk).slice(-400)));
+    return started;
+  };
   let child = launch();
   const quit = async () => {
     const exited = new Promise((done) => child.once('exit', done));
@@ -160,7 +167,7 @@ async function openBrowser(fromDir) {
       const [port, path] = (await readFile(portFile, 'utf8').catch(() => '')).trim().split('\n');
       return path && { port, path };
     }, 15_000);
-    if (!lines) throw new Error('the browser did not start');
+    if (!lines) throw new Error(`the browser did not start: ${complaint.trim()}`);
     return lines;
   };
 
