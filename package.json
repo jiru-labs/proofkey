@@ -25,9 +25,10 @@
     "cost": "node --experimental-strip-types tools/cost.ts",
     "eval": "node --experimental-strip-types tools/eval.ts",
     "nano-bridge": "node tools/nano-bridge.mjs",
-    "test:render": "vite build --config vite.harness.config.ts && node tools/render-test.mjs",
+    "test:render": "vite build --config vite.harness.config.ts && node tools/render-test.mjs --parts",
     "serve": "python3 -m http.server 8777 --bind 127.0.0.1",
     "test:ext": "node tools/extension-test.mjs",
+    "test:life": "node tools/life-test.mjs",
     "test:egress": "node --import ./tools/ts-loader.mjs --experimental-strip-types tools/egress-check.ts",
     "test:translator": "node tools/translator-test.mjs",
     "test:provider": "node tools/provider-test.mjs",
@@ -41,7 +42,7 @@
     "status": "node --experimental-strip-types tools/cws-status.ts",
     "submit": "node --experimental-strip-types tools/cws-submit.ts",
     "edge": "node --experimental-strip-types tools/edge-release.ts",
-    "verify": "npm run typecheck && npm test && npm run build && npm run test:egress && npm run test:render && npm run test:ext"
+    "verify": "npm run typecheck && npm test && npm run build && npm run test:egress && node tools/side-by-side.mjs test:render test:ext test:life"
   },
   "devDependencies": {
     "@lexical/history": "^0.49.0",

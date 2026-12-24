@@ -33,7 +33,7 @@ npm run dev                       # rebuild on change
 ## Testing
 
 ```bash
-xvfb-run -a npm run verify   # typecheck, Node checks, build, egress check, render test, extension test
+xvfb-run -a npm run verify   # typecheck, Node checks, build, egress check, then the render, extension and everyday-situations tests side by side
 ```
 
 - `npm run verify` is the gate, and the same one CI runs on every push to `main`
@@ -50,8 +50,11 @@ xvfb-run -a npm run verify   # typecheck, Node checks, build, egress check, rend
   on the old code (add a stub export first if a new symbol does not exist yet, so
   it fails per assertion rather than on load), then pass. Include e2e coverage
   when a change touches extension or UI behavior, adding a new section if needed.
-- Browser tests (`test:render`, `test:ext`, `verify`) bind port `8777`: never run
-  two at once.
+- `test:ext` binds ports `8898` and `8899`: never run two of it (or two `verify`)
+  at once. `test:render` and `test:life` take a free port each time.
+- `npm run test:life` counts the everyday situations in which typed text ends up
+  checked on its own. It attaches to pages only: a debugger on the service worker,
+  which every Playwright test has, keeps it from ever being put to sleep.
 
 ## What must stay true
 
@@ -102,8 +105,8 @@ When implementing a planned phase delegated by a lead/reviewer:
   code.
 - Run `npm run typecheck`, `npm test`, `npm run build`, and `xvfb-run -a npm run test:ext`
   only if you touched that test — foreground only, waiting for every command to
-  exit. Leave `npm run verify` and `npm run test:render` to the lead so two runs
-  do not clash on port `8777`.
+  exit. Leave `npm run verify` to the lead so two runs do not clash on
+  `test:ext`'s ports.
 - Do not commit, push, or bump versions. Report files touched, the pre-fix `FAIL`
   lines, check pass/fail counts and exit codes, and any doubts or deviations from
   the brief.

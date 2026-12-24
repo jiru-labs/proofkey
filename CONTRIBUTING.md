@@ -43,21 +43,23 @@ npm run typecheck
 ## The tests
 
 ```bash
-npm run verify         # everything below, in order. Run this before opening a PR
+npm run verify         # everything below, the browser tests side by side. Run this before opening a PR
 ```
 
 | Command | What it covers | Needs |
 |---|---|---|
 | `npm test` | Fast Node unit checks (`tools/*-check.ts`): word diff & auto-correct heuristics, shortcut chords, prompt contracts, error extraction & redaction, thinking fragments, transports, presets, built-in/in-browser/local-server checks, review/news state, mixed-language detection, version sync, registration coalescing, backup validation, the usage counter, settings-page validation, the exact request each preset sends and which host each key goes to (`wire-check`, against `tools/wire-shapes.json`), Chrome's built-in model path (`builtin-complete-check`), and core storage/sentence/browser/provider checks | nothing |
 | `npm run test:egress` | Every `http(s)://` host written anywhere in the built `dist/` is on the allowlist in `tools/egress-check.ts`, each with its reason; a new host fails the build until someone says why it is there. It cannot see a host assembled at run time, such as the user's own base URL | a build in `dist/` (an empty or missing one fails) |
-| `npm run test:render` | The real built `dist/content.js` against `tools/harness.html`: underline rendering, overlay alignment, the card, apply, whole-field rewrite, and a bound key actually pressed | a static server on 8777 — reuses `npm run serve` if it is up, otherwise starts one and stops it after; Playwright |
+| `npm run test:render` | The real built `dist/content.js` against `tools/harness.html`: underline rendering, overlay alignment, the card, apply, whole-field rewrite, and a bound key actually pressed | a build in `dist/`; Playwright. It serves this checkout on a free port |
 | `npm run test:ext` | The **actual** extension loaded in Chromium — real service worker, real provider code — pointed at a stub that records requests, so the wire format is asserted rather than assumed. Also that a recorded shortcut reaches `chrome.storage` and that removing it clears it | Playwright with `channel: 'chromium'` |
+| `npm run test:life` | Whether typed text ends up checked with the user doing nothing about it, in twelve everyday situations: the tab left right after typing, a wrong key fixed in settings, a worker the browser put to sleep, a model that takes 40 s, an extension update under an open page. The browser is started bare and only pages are attached to, because a debugger on the service worker keeps it awake. `-- --ext <dir>` measures another build, `-- --from <dir>` updates from one | Playwright's Chromium |
 
 `test:render` loads `dist/content.js` as the browser would, so it tests the last
 build, not the working tree — `npm run build` first, or the change under test is
 not the one being measured. `npm run verify` orders it that way.
 
-`test:render` takes `--headed` if you want to watch it. Screenshots land in
+`node tools/render-test.mjs --headed` lets you watch it, and `RENDER_ONLY=ux` runs
+one part of it; `npm run test:render` runs the parts side by side. Screenshots land in
 `.test-shots/`.
 
 Four more tools sit outside `verify`, because one is arithmetic, two need a real

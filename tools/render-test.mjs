@@ -3,6 +3,8 @@
  *
  *     node tools/render-test.mjs            # headless
  *     node tools/render-test.mjs --headed   # watch it run
+ *     node tools/render-test.mjs --parts    # the same checks, a browser per part, side by side
+ *     RENDER_ONLY=ux,result node tools/render-test.mjs
  *
  * Loads the real built `dist/content.js` against `tools/harness.html`, which
  * stubs the service worker with canned corrections. No provider or API key is
@@ -18,11 +20,14 @@
 
 import { chromium } from 'playwright';
 import { spawn } from 'node:child_process';
-import { mkdir } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import { mkdir, readFile } from 'node:fs/promises';
+import { extname, join, normalize } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 
-const BASE = 'http://localhost:8777/tools/harness.html';
+/** Set by `startServer`: each run serves its own checkout on a port of its own. */
+let BASE = '';
 const SHOTS = fileURLToPath(new URL('../.test-shots/', import.meta.url));
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 
@@ -203,41 +208,78 @@ const probe = ([id, props]) => {
   }
 };
 
-// HEAD, not GET: a GET whose 67 kB body is never read leaves undici's parser
-// paused, and when the socket closes Node dies on an uncatchable
-// `assert(!this.paused)` (crashed verify on 2026-12-06; 3/3 GET vs 0/3 HEAD in
-// a 400-probe loop).
-const serving = () =>
-  fetch('http://localhost:8777/dist/content.js', {
-    method: 'HEAD',
-    signal: AbortSignal.timeout(700),
-  })
-    .then((response) => response.ok)
-    .catch(() => false);
+const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json' };
 
-// The harness is served over http. Reuse `npm run serve` if it is up; otherwise
-// start the same server here and take it down on exit, so `npm run verify` does
-// not depend on a second terminal and never leaves a listener behind.
-async function ensureServer() {
-  if (await serving()) return;
-  const server = spawn('python3', ['-m', 'http.server', '8777', '--bind', '127.0.0.1'], {
-    cwd: ROOT,
-    stdio: 'ignore',
+/**
+ * Serves this checkout to the harness. It used to take port 8777 and reuse
+ * whatever already answered there, so a server left up from another clone had
+ * its `dist` tested under this one's name, green or red. A free port also lets
+ * runs, and the parts of one run, go side by side.
+ */
+async function startServer() {
+  await readFile(join(ROOT, 'dist/content.js')).catch(() => {
+    console.error('No dist/content.js. Run `npm run build` first.');
+    process.exit(1);
   });
-  process.on('exit', () => server.kill());
-  for (const signal of ['SIGINT', 'SIGTERM']) {
-    process.on(signal, () => process.exit(1));
-  }
-  for (let i = 0; i < 50; i++) {
-    if (await serving()) return;
-    await sleep(100);
-  }
-  console.error('Could not serve http://localhost:8777/dist/content.js. Run `npm run build` first.');
-  process.exit(1);
+  const server = createServer(async (request, response) => {
+    const path = normalize(decodeURIComponent(new URL(request.url, 'http://localhost').pathname));
+    const body = await readFile(join(ROOT, path)).catch(() => null);
+    response.writeHead(body ? 200 : 404, { 'content-type': TYPES[extname(path)] ?? 'application/octet-stream', 'cache-control': 'no-store' });
+    response.end(body ?? 'Not found');
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  BASE = `http://localhost:${server.address().port}/tools/harness.html`;
+}
+
+/** The parts of this file, and which of them share a browser under `--parts`: the longest groups first. */
+const GROUPS = [
+  ['toasts'], ['fields'], ['auto'], ['ux'], ['write'], ['page'], ['capitalise', 'autosplit', 'result'], ['apply-all', 'toast-placement'],
+];
+/** Browsers at once: enough to fill four cores without starving a test that measures time. */
+const SIDE_BY_SIDE = 5;
+const PARTS = GROUPS.flat();
+
+const wanted = (process.env['RENDER_ONLY'] ?? '').split(',').filter(Boolean);
+const unknown = wanted.filter((name) => !PARTS.includes(name));
+if (unknown.length > 0) {
+  console.error(`RENDER_ONLY names no such part: ${unknown.join(', ')}. The parts: ${PARTS.join(', ')}.`);
+  process.exit(2);
+}
+const part = (name) => wanted.length === 0 || wanted.includes(name);
+
+/** Runs every group in a process of its own, and prints each one's output whole once it ends. */
+async function runParts() {
+  const queue = [...GROUPS];
+  const results = [];
+  const runGroup = (group) => new Promise((resolve) => {
+    const started = Date.now();
+    const child = spawn(process.execPath, [fileURLToPath(import.meta.url)], {
+      env: { ...process.env, RENDER_ONLY: group.join(',') },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let output = '';
+    child.stdout.on('data', (chunk) => (output += chunk));
+    child.stderr.on('data', (chunk) => (output += chunk));
+    child.on('close', (code) => {
+      const passed = output.match(/^  PASS  /gm)?.length ?? 0;
+      console.log(`\n== ${group.join(', ')} (${Math.round((Date.now() - started) / 1000)} s)${output}`);
+      // A group that checked nothing is a failure whatever it exited with.
+      resolve({ group, passed, ok: code === 0 && passed > 1 });
+    });
+  });
+  await Promise.all(Array.from({ length: SIDE_BY_SIDE }, async () => {
+    for (let group = queue.shift(); group; group = queue.shift()) results.push(await runGroup(group));
+  }));
+  const bad = results.filter((result) => !result.ok);
+  const total = results.reduce((sum, result) => sum + result.passed, 0);
+  console.log(bad.length === 0
+    ? `\nrender: all ${total} checks pass in ${GROUPS.length} groups.`
+    : `\nrender: FAILED in ${bad.map((result) => result.group.join(', ')).join('; ')} (${total} checks passed).`);
+  process.exit(bad.length === 0 ? 0 : 1);
 }
 
 async function run() {
-  await ensureServer();
+  await startServer();
 
   await mkdir(SHOTS, { recursive: true });
   // PROOFKEY_BROWSER renders in another Chromium build, e.g. Microsoft Edge.
@@ -265,9 +307,7 @@ async function run() {
     console.log(`    [page exception] ${error.message}`);
   });
 
-  const only = process.env['RENDER_ONLY'] || '';
-
-  if (!only) {
+  if (part('fields')) {
   for (const field of ['plain', 'odd', 'scrolled', 'single', 'chat', 'rich']) {
     console.log(`\n${field}:`);
     await page.goto(`${BASE}?field=${field}`, { waitUntil: 'load' });
@@ -661,6 +701,9 @@ async function run() {
     }
   }
 
+  }
+
+  if (part('write')) {
   // The Ctrl+Shift+K path: one rewrite of the whole field. Distinct from
   // applying a single card, and the path that scrambled a WhatsApp message.
   for (const field of ['lexical', 'rerender', 'rich']) {
@@ -1027,6 +1070,9 @@ async function run() {
     );
   }
 
+  }
+
+  if (part('toasts')) {
   // A selection is supposed to scope the action to itself -- `readTarget` says
   // so in as many words. It does, right up until the selection crosses a block
   // boundary: the browser then reports a *`<p>`* as an endpoint rather than a
@@ -1275,7 +1321,7 @@ async function run() {
     await page.waitForTimeout(400);
     const offer = await lastToast();
     check('with the site not granted, it offers to keep it on across reloads',
-      offer.includes('Allow localhost:8777') && /reloads/.test(offer), JSON.stringify(offer));
+      offer.includes(`Allow ${new URL(BASE).host}`) && /reloads/.test(offer), JSON.stringify(offer));
     const allow = page.locator('#proofkey-root .pk-toast__action');
     if (await allow.count()) await allow.click();
     await page.waitForTimeout(400);
@@ -1357,7 +1403,7 @@ async function run() {
     await page.evaluate(() => {
       window.__pkFrameNeeded = true;
       const frame = document.createElement('iframe');
-      frame.src = 'http://www-mail.icloud-sandbox.localhost:8777/tools/no-such-page';
+      frame.src = `http://www-mail.icloud-sandbox.localhost:${location.port}/tools/no-such-page`;
       document.body.append(frame);
       frame.focus();
     });
@@ -1492,6 +1538,9 @@ async function run() {
     check('and the question goes away', (await toasts()).length === 0, JSON.stringify(await toasts()));
   }
 
+  }
+
+  if (part('auto')) {
   // Automatic correction. Off by default, so every case above already proves
   // the off state leaves the text alone; these switch it on with `?auto`.
   {
@@ -1906,6 +1955,9 @@ async function run() {
     check('badge is not displayed once the field is off screen', !!after && after.hidden && after.display === 'none', JSON.stringify(after));
   }
 
+  }
+
+  if (part('page')) {
   // A read-only selection shows its result in the panel; nothing is copied until asked.
   {
     console.log('\nread-only selection — shows the result, copies nothing:');
@@ -2157,6 +2209,39 @@ async function run() {
       `${failedChecks} check(s) in 3 s with nobody typing`);
   }
 
+  // An extension update under a page the worker may not reach again (switched
+  // on for this visit only): the old script has nothing behind it. It used to
+  // keep a badge up whose retry could not work, and to keep taking the
+  // shortcut from the page. `tools/life-test.mjs` has the pages it can reach.
+  {
+    console.log('\nscript left behind by an extension update:');
+    await page.goto(`${BASE}?field=chat`, { waitUntil: 'load' });
+    await page.waitForSelector('#pk-harness-ready', { timeout: 5000 }).catch(() => {});
+    await page.evaluate(() => {
+      window.chrome.runtime.id = undefined;
+      window.chrome.runtime.sendMessage = async () => { throw new Error('Extension context invalidated.'); };
+      window.__pkKeys = [];
+      window.addEventListener('keydown', (event) => window.__pkKeys.push(event.code), true);
+      document.getElementById('chat').focus();
+    });
+    await page.keyboard.type(' Their is more.');
+    await page.waitForTimeout(1200);
+    await page.keyboard.press('Alt+KeyG');
+    await page.waitForTimeout(300);
+    const left = await page.evaluate(() => {
+      const shadow = document.getElementById('proofkey-root')?.shadowRoot;
+      const badge = shadow?.querySelector('.pk-badge');
+      return {
+        badge: badge && !badge.hidden ? badge.title : null,
+        toasts: [...(shadow?.querySelectorAll('.pk-toast__text') ?? [])].map((node) => node.textContent),
+        keys: window.__pkKeys,
+      };
+    });
+    check('it takes its badge down instead of offering a retry', left.badge === null, JSON.stringify(left.badge));
+    check('it says once what to do', left.toasts.length === 1 && /was updated\. Reload this page/.test(left.toasts[0]), JSON.stringify(left.toasts));
+    check('and the shortcut goes back to the page', left.keys.includes('KeyG'), left.keys.slice(-3).join());
+  }
+
   // Edge's spellchecker swallows `click` on words it has flagged, while
   // pointerdown and pointerup still fire. Opening on pointerup keeps
   // underlines reachable there, while ignoring drags across the word.
@@ -2252,13 +2337,13 @@ async function run() {
       check('a drag outside the underline closes an open card', reopened && !(await page.evaluate(cardProbe)), `reopened=${reopened}`);
     }
   }
-  } // end if (!only)
+  }
 
   // Sentence-start capitalisation: applied locally on top of the model's reply,
   // on by default, toggleable without reloading, and auto-fixed when automatic
   // correction is on. Reuses `#chat` ("this is a test…"), whose stub `correct()`
   // deliberately leaves "this" lowercase.
-  if (!only || only === 'capitalise') {
+  if (part('capitalise')) {
     console.log('\nsentence-start capitalisation:');
     await page.goto(`${BASE}?field=chat`, { waitUntil: 'load' });
     await page.waitForSelector('#pk-harness-ready', { timeout: 5000 }).catch(() => {});
@@ -2340,7 +2425,7 @@ async function run() {
   // editor that reconciles programmatic writes in its own code does (Lexical
   // fires none): then nothing but the pass itself can ask for the next check.
   // Without it every write reschedules a check and hides the gap.
-  if (!only || only === 'autosplit') {
+  if (part('autosplit')) {
     console.log('\nautomatic correction across moving sentence boundaries:');
     const writeCached = async (field, swallow) => {
       await page.goto(`${BASE}?field=${field}`, { waitUntil: 'load' });
@@ -2438,7 +2523,7 @@ async function run() {
   // The result of an action on text that cannot be written back (Translate or
   // Summarize on page prose) is shown in a panel next to the selection, where
   // it used to be copied silently and never seen.
-  if (!only || only === 'result') {
+  if (part('result')) {
     console.log('\nread-only selection — result panel:');
     await page.goto(`${BASE}?field=plain`, { waitUntil: 'load' });
     await page.waitForSelector('#pk-harness-ready', { timeout: 5000 }).catch(() => {});
@@ -2602,7 +2687,7 @@ async function run() {
 
   // UX & coordination checks for auto-correction, pause timings, suggestion
   // interaction, and full-text shortcut execution.
-  if (!only || only === 'ux') {
+  if (part('ux')) {
     console.log('\nux — finished sentence checks on the first pause (no settle wait):');
     {
       await page.goto(`${BASE}?field=chat`, { waitUntil: 'load' });
@@ -2859,7 +2944,7 @@ async function run() {
   // already cached. It has to earn the same text as applying them one by one,
   // send no check for its own writes, and leave an Undo that puts back the exact
   // text and its underlines — again without asking the model.
-  if (!only || only === 'apply-all') {
+  if (part('apply-all')) {
     const openCard = async (id) => {
       const state = await page.evaluate(probe, [id, MIRRORED]);
       const rect = await firstUnderline(page, state);
@@ -2989,7 +3074,7 @@ async function run() {
   // fix finished: over the very button the user was about to press. It now
   // hangs off the field being written in, and only falls back to the corner
   // when no field has focus.
-  if (!only || only === 'toast-placement') {
+  if (part('toast-placement')) {
     console.log('\ntoast placement:');
     await page.setViewportSize({ width: 700, height: 820 });
     const fmt = (r) => r ? `${Math.round(r.x)},${Math.round(r.y)} ${Math.round(r.w)}x${Math.round(r.h)}` : 'none';
@@ -3142,7 +3227,7 @@ async function run() {
         window.__pkFrameNeeded = true;
         const wrap = document.createElement('div');
         wrap.innerHTML =
-          '<iframe id="pk-place" src="http://composer.mail-frame.localhost:8777/tools/no-such-page" '
+          `<iframe id="pk-place" src="http://composer.mail-frame.localhost:${location.port}/tools/no-such-page" `
           + 'style="position:fixed;left:10px;bottom:10px;width:calc(100% - 100px);height:60px;margin:0;border:1px solid #999;box-sizing:border-box;"></iframe>'
           + '<button id="pk-send" style="position:fixed;right:10px;bottom:10px;width:70px;height:44px;">Send</button>';
         document.body.append(wrap);
@@ -3171,7 +3256,7 @@ async function run() {
         window.__pkFrameNeeded = true;
         const wrap = document.createElement('div');
         wrap.innerHTML =
-          '<iframe id="pk-place" src="http://composer.mail-frame.localhost:8777/tools/no-such-page" '
+          `<iframe id="pk-place" src="http://composer.mail-frame.localhost:${location.port}/tools/no-such-page" `
           + 'style="position:fixed;left:0;top:0;width:100%;height:100%;margin:0;border:0;"></iframe>';
         document.body.append(wrap);
         document.getElementById('pk-place').focus();
@@ -3195,7 +3280,7 @@ async function run() {
   process.exit(failures === 0 ? 0 : 1);
 }
 
-run().catch((error) => {
+(process.argv.includes('--parts') ? runParts() : run()).catch((error) => {
   console.error(error);
   process.exit(1);
 });
