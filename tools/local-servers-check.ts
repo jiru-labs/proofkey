@@ -190,6 +190,8 @@ console.log('\nwhich of its models to use');
   const lmStudio = ['text-embedding-nomic-embed-text-v1.5', 'qwen3-4b-instruct-2507'];
   check('a model that writes, not the embedding model listed first', writingModel(lmStudio, '') === 'qwen3-4b-instruct-2507', String(writingModel(lmStudio, '')));
   check('the model already chosen, while the server has it', writingModel(['a', 'gemma4:e4b'], 'gemma4:e4b') === 'gemma4:e4b');
+  check('an embedding model saved by an earlier search is replaced', writingModel(['nomic-embed-text:latest', 'gemma4:e4b'], 'nomic-embed-text:latest') === 'gemma4:e4b');
+  check('a model saved without its :latest tag is kept', writingModel(['a', 'gemma4:latest'], 'gemma4') === 'gemma4');
   const embedders = ['nomic-embed-text:latest', 'mxbai-embed-large', 'all-minilm:l6-v2', 'bge-m3:latest', 'intfloat/e5-large', 'bge-reranker-v2'];
   check('none, on a server with embedding models only', writingModel(embedders, '') === undefined, String(writingModel(embedders, '')));
   const writers = ['gemma4:e4b', 'llama3.2:3b', 'ggml-org/Qwen3-4B-GGUF:Q4_K_M', 'mistral-nemo', 'phi4-mini', 'gemma3e5b'];

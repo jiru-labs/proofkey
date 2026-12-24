@@ -70,7 +70,7 @@ function mount(): void {
  */
 const USER_EVENTS = ['focusin', 'pointerdown', 'keydown', 'input'] as const;
 
-function standDownIfOrphaned(): void {
+function standDownIfOrphaned(event?: Event): void {
   if (chrome.runtime?.id) return;
   for (const type of USER_EVENTS) window.removeEventListener(type, standDownIfOrphaned, true);
   onReplaced = null;
@@ -80,13 +80,15 @@ function standDownIfOrphaned(): void {
   shortcuts.destroy();
   frames?.destroy();
   resultPanel?.destroy();
-  // Still in the page: no new script came. `ui()` would build a second root.
-  if (!shadow?.host.isConnected) return;
+  // Being replaced, or the root already gone: the new script speaks from here
+  // on, and `ui()` would build a second root.
+  if (!event || !shadow?.host.isConnected) return;
   if (wasOn) {
     toast(shadow, {
       kind: 'info',
       sticky: true,
-      text: 'ProofKey was updated. Reload this page, or open ProofKey from the toolbar, to keep using it here.',
+      // Switching it off or removing it looks the same from here.
+      text: 'ProofKey was updated or switched off. Reload this page to use it here again.',
     });
   }
 }

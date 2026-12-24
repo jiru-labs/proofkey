@@ -399,8 +399,8 @@ async function reviveOpenTabs(): Promise<void> {
             !!(await chrome.tabs
               .sendMessage(tabId, { type: 'proofkey:ping' } satisfies WorkerRequest, { frameId })
               .catch(() => false)),
-          replace: async (frameIds) => {
-            const target = { tabId, frameIds };
+          replace: async (frameId) => {
+            const target = { tabId, frameIds: [frameId] };
             await chrome.scripting.executeScript({ target, func: removeOrphan, args: [REPLACED_EVENT] });
             await chrome.scripting.executeScript({ target, files: [CONTENT_SCRIPT] });
           },

@@ -32,6 +32,9 @@ export const REPLACED_EVENT = 'proofkey:replaced';
  * not listen for the event and would leave its underlines painted.
  */
 export function removeOrphan(replacedEvent: string): void {
+  // Same world as the new script: another injection already brought it in, and
+  // this root is its own.
+  if ((globalThis as { __proofkeyMounted?: boolean }).__proofkeyMounted) return;
   const root = document.getElementById('proofkey-root');
   root?.dispatchEvent(new Event(replacedEvent));
   root?.remove();
@@ -45,8 +48,8 @@ export interface ReviveDeps {
   marked(): Promise<number[]>;
   /** Whether a live content script answers in that frame. */
   ping(frameId: number): Promise<boolean>;
-  /** Swaps the orphans in those frames for the current script. */
-  replace(frameIds: number[]): Promise<void>;
+  /** Swaps the orphan in that frame for the current script. */
+  replace(frameId: number): Promise<void>;
 }
 
 /**
@@ -59,8 +62,9 @@ export async function reviveFrames(deps: ReviveDeps): Promise<number[]> {
   const marked = await deps.marked();
   const answers = await Promise.all(marked.map((frameId) => deps.ping(frameId)));
   const orphans = marked.filter((_, index) => !answers[index]);
-  if (orphans.length > 0) await deps.replace(orphans);
-  return orphans;
+  // One by one: a call naming several frames fails whole when one has closed.
+  const swaps = await Promise.allSettled(orphans.map((frameId) => deps.replace(frameId)));
+  return orphans.filter((_, index) => swaps[index]!.status === 'fulfilled');
 }
 
 /** Dependencies of {@link deliverInvoke}; the worker wires them to chrome.*. */

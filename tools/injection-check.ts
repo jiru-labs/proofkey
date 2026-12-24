@@ -8,7 +8,7 @@
  * marker left the tab without toolbar, menu or shortcut until a reload.
  */
 
-import { deliverInvoke, ensureInjected, reviveFrames, type InjectionDeps, type InvokeDeps } from '../src/background/injection.ts';
+import { deliverInvoke, ensureInjected, removeOrphan, reviveFrames, type InjectionDeps, type InvokeDeps } from '../src/background/injection.ts';
 import { answersInvoke } from '../src/core/messages.ts';
 
 let failures = 0;
@@ -55,15 +55,15 @@ console.log('\nopen tabs after an update');
 {
   // Frame 0 lost its worker, 4 was loaded after the update; a frame with no
   // marker is not in the list at all.
-  const replaced: number[][] = [];
+  const replaced: number[] = [];
   const revive = (marked: number[], alive: number[]) =>
     reviveFrames({
       marked: async () => marked,
       ping: async (frameId) => alive.includes(frameId),
-      replace: async (frameIds) => void replaced.push(frameIds),
+      replace: async (frameId) => void replaced.push(frameId),
     });
   const orphans = await revive([0, 4, 7], [4]);
-  check('only the frames whose script lost its worker get the new one', orphans.join() === '0,7' && JSON.stringify(replaced) === '[[0,7]]', JSON.stringify(replaced));
+  check('only the frames whose script lost its worker get the new one', orphans.join() === '0,7' && replaced.join() === '0,7', JSON.stringify(replaced));
   replaced.length = 0;
   await revive([4], [4]);
   await revive([], []);
@@ -136,6 +136,34 @@ console.log('\nwhich frame answers an invoke');
   check('and not by a child frame without focus', !answersInvoke(true, false, false));
   check('the top frame answers a broadcast with focus', answersInvoke(true, true, true));
   check('and with focus outside the page (omnibox, devtools, find bar)', answersInvoke(true, true, false));
+}
+
+console.log('\ntwo injections at once');
+{
+  // The second one is past its ping when the first one's script comes up: it
+  // must not take that script's root away, which left it drawing into nothing.
+  let removed = 0;
+  const scope = globalThis as { document?: unknown; __proofkeyMounted?: boolean };
+  scope.document = { getElementById: () => ({ dispatchEvent: () => true, remove: () => removed++ }) };
+  scope.__proofkeyMounted = true;
+  removeOrphan('x');
+  check('a script already running here keeps its root', removed === 0, `${removed} removed`);
+  delete scope.__proofkeyMounted;
+  removeOrphan('x');
+  check('an orphan\'s root goes', removed === 1, `${removed} removed`);
+  delete scope.document;
+}
+{
+  const done: number[] = [];
+  await reviveFrames({
+    marked: async () => [0, 7, 9],
+    ping: async () => false,
+    replace: async (frameId) => {
+      if (frameId === 7) throw new Error('No frame with id 7');
+      done.push(frameId);
+    },
+  }).catch(() => undefined);
+  check('a frame that closes meanwhile does not keep the others from the new script', done.join() === '0,9', done.join());
 }
 
 console.log(failures === 0 ? '\nAll injection checks passed.' : `\n${failures} injection check(s) failed.`);

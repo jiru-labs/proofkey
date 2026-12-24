@@ -85,7 +85,8 @@ export async function probeLocalServer(
  */
 const NOT_A_WRITER = /embed|minilm|rerank|whisper|(?:^|[/:_-])(?:bge|gte|e5)(?:[/:._-]|$)/i;
 export function writingModel(models: readonly string[], current: string): string | undefined {
-  if (models.includes(current)) return current;
+  // Kept unless an earlier search picked one of those; Ollama lists `gemma4` as `gemma4:latest`.
+  if (!NOT_A_WRITER.test(current) && (models.includes(current) || models.includes(`${current}:latest`))) return current;
   return models.find((id) => !NOT_A_WRITER.test(id));
 }
 
