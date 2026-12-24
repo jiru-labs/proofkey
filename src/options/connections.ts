@@ -4,6 +4,7 @@ import {
   localServerOrigins,
   LOCAL_SERVERS,
   type LocalServerProbe,
+  writingModel,
 } from '../core/localServers';
 import { getPreset, normalizeBaseUrl, PRESETS, switchPreset, thinkingNote } from '../core/presets';
 import { listModels, runCompletion, validateConnection } from '../core/providers';
@@ -976,7 +977,7 @@ function findLocalModel(): void {
 function adoptLocalServer(probes: LocalServerProbe[]): { lines: string[]; kind: 'ok' | 'error' | 'info' } {
   const seen = probes.map(describeProbe).filter((line): line is string => !!line);
   const usable = probes.find(
-    (p): p is Extract<LocalServerProbe, { status: 'found' }> => p.status === 'found' && p.models.length > 0,
+    (p): p is Extract<LocalServerProbe, { status: 'found' }> => p.status === 'found' && writingModel(p.models, '') !== undefined,
   );
   if (!usable) {
     return {
@@ -996,7 +997,7 @@ function adoptLocalServer(probes: LocalServerProbe[]): { lines: string[]; kind: 
     connection.baseUrl = server.baseUrl;
     store.settings.connections.push(connection);
   }
-  if (!models.includes(connection.model)) connection.model = models[0]!;
+  connection.model = writingModel(models, connection.model)!;
   store.settings.activeConnectionId = connection.id;
   return {
     kind: 'ok',

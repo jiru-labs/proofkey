@@ -77,6 +77,18 @@ export async function probeLocalServer(
   }
 }
 
+/**
+ * The model to use from a server's list, or undefined when none of them writes
+ * text. `/v1/models` names everything on disk without saying what it is for,
+ * and an embedding model picked because it came first refused every check. Told
+ * apart by name, which is all there is: the well-known families.
+ */
+const NOT_A_WRITER = /embed|minilm|rerank|whisper|(?:^|[/:_-])(?:bge|gte|e5)(?:[/:._-]|$)/i;
+export function writingModel(models: readonly string[], current: string): string | undefined {
+  if (models.includes(current)) return current;
+  return models.find((id) => !NOT_A_WRITER.test(id));
+}
+
 export function findLocalServers(
   fetchImpl: typeof fetch = fetch,
   servers: LocalServer[] = LOCAL_SERVERS,
@@ -90,6 +102,9 @@ export function describeProbe(probe: LocalServerProbe): string | null {
     case 'absent':
       return null;
     case 'found':
+      if (probe.models.length > 0 && writingModel(probe.models, '') === undefined) {
+        return `${probe.server.label}: running, but only with embedding models, which cannot write. Load a chat model.`;
+      }
       return probe.models.length > 0
         ? `${probe.server.label}: running, with ${probe.models.length === 1 ? '1 model' : `${probe.models.length} models`}.`
         : `${probe.server.label}: running, but no model is loaded. Load one, then use "Fetch models".`;

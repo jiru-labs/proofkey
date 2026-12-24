@@ -21,6 +21,7 @@ import {
   probeLocalServer,
   settleDelayMs,
   type LocalServer,
+  writingModel,
 } from '../src/core/localServers.ts';
 import { getPreset } from '../src/core/presets.ts';
 import type { Connection } from '../src/core/types.ts';
@@ -181,6 +182,20 @@ for (const url of ['http://192.168.1.5:11434/v1', 'https://api.openai.com/v1', '
   check('settle: built-in waits 3x', settleDelayMs(1000, conn({ transport: 'chrome_builtin', baseUrl: '' })) === 3000);
   check('settle: no connection waits 3x', settleDelayMs(1000, undefined) === 3000);
   check('settle: scales with the debounce', settleDelayMs(400, conn({})) === 0 && settleDelayMs(400, undefined) === 1200);
+}
+
+console.log('\nwhich of its models to use');
+{
+  // What LM Studio and Ollama list: everything on disk, embedding models too.
+  const lmStudio = ['text-embedding-nomic-embed-text-v1.5', 'qwen3-4b-instruct-2507'];
+  check('a model that writes, not the embedding model listed first', writingModel(lmStudio, '') === 'qwen3-4b-instruct-2507', String(writingModel(lmStudio, '')));
+  check('the model already chosen, while the server has it', writingModel(['a', 'gemma4:e4b'], 'gemma4:e4b') === 'gemma4:e4b');
+  const embedders = ['nomic-embed-text:latest', 'mxbai-embed-large', 'all-minilm:l6-v2', 'bge-m3:latest', 'intfloat/e5-large', 'bge-reranker-v2'];
+  check('none, on a server with embedding models only', writingModel(embedders, '') === undefined, String(writingModel(embedders, '')));
+  const writers = ['gemma4:e4b', 'llama3.2:3b', 'ggml-org/Qwen3-4B-GGUF:Q4_K_M', 'mistral-nemo', 'phi4-mini', 'gemma3e5b'];
+  check('and no chat model is taken for one', writers.every((id) => writingModel([id], '') === id), writers.filter((id) => writingModel([id], '') !== id).join());
+  const only = describeProbe({ server: LOCAL_SERVERS[1]!, status: 'found', models: embedders });
+  check('the settings page says why such a server is no use yet', /embedding/.test(only ?? ''), String(only));
 }
 
 if (failures > 0) {
