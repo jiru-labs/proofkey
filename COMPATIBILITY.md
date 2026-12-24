@@ -679,7 +679,7 @@ Azure — no key.
   day OpenAI turns its model off, not before: `gpt-5`, `gpt-5-mini`,
   `gpt-5-nano`, `gpt-5-pro`, `o3` and `o3-pro` on 2026-12-11; `gpt-4o`,
   `gpt-4o-mini`, `gpt-4.1` and `gpt-4.1-mini` on 2027-01-14; `gpt-5.1` and
-  `gpt-5.4-nano` on 2027-04-01 (on `main`, not in 0.1.34); `gpt-4.1-nano`,
+  `gpt-5.4-nano` on 2027-04-01 (since 0.1.35); `gpt-4.1-nano`,
   already gone, at once. OpenRouter connections are not moved: OpenRouter kept
   serving `openai/gpt-4.1-nano` from Azure after OpenAI shut it down (measured
   2026-11-04), so OpenAI's dates do not apply there. OpenAI's API reference says its
@@ -690,7 +690,7 @@ Azure — no key.
 
 **A model the provider stops serving, without a dated list** (since 0.1.21). The list above only knows the shutdowns someone copied in.
 When a request comes back 404, or 400 with the provider's own words for an
-unknown model (on `main`, not in 0.1.34: up to 0.1.34 any 400 counted, an
+unknown model (since 0.1.35: up to 0.1.34 any 400 counted, an
 over-long text included), ProofKey asks that same provider for
 its model list (`GET /models`, same endpoint and key, nothing new contacted).
 If the stored model is not on the list and the preset's default is, it sends
