@@ -678,7 +678,8 @@ Azure — no key.
   **not measured** — no key. A stored connection moves to `gpt-6-luna` on the
   day OpenAI turns its model off, not before: `gpt-5`, `gpt-5-mini`,
   `gpt-5-nano`, `gpt-5-pro`, `o3` and `o3-pro` on 2026-12-11; `gpt-4o`,
-  `gpt-4o-mini`, `gpt-4.1` and `gpt-4.1-mini` on 2027-01-14; `gpt-4.1-nano`,
+  `gpt-4o-mini`, `gpt-4.1` and `gpt-4.1-mini` on 2027-01-14; `gpt-5.1` and
+  `gpt-5.4-nano` on 2027-04-01 (on `main`, not in 0.1.34); `gpt-4.1-nano`,
   already gone, at once. OpenRouter connections are not moved: OpenRouter kept
   serving `openai/gpt-4.1-nano` from Azure after OpenAI shut it down (measured
   2026-11-04), so OpenAI's dates do not apply there. OpenAI's API reference says its

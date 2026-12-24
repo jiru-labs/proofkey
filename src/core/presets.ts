@@ -164,6 +164,8 @@ export const PRESETS: readonly Preset[] = [
       'gpt-4o-mini': { to: 'gpt-6-luna', from: '2027-01-14' },
       'gpt-4.1': { to: 'gpt-6-luna', from: '2027-01-14' },
       'gpt-4.1-mini': { to: 'gpt-6-luna', from: '2027-01-14' },
+      'gpt-5.1': { to: 'gpt-6-luna', from: '2027-04-01' },
+      'gpt-5.4-nano': { to: 'gpt-6-luna', from: '2027-04-01' },
     },
     // Only on the reasoning families, so a request to gpt-4.1-mini, measured
     // here before, stays byte for byte what it was.

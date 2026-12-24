@@ -42,6 +42,11 @@ const SHUTDOWNS: Shutdown[] = [
     source: 'developers.openai.com/api/docs/deprecations, announced 2026-10-14, re-verified from HTML table 2026-12-14',
   },
   {
+    ids: { openai: ['gpt-5.1', 'gpt-5.4-nano'] },
+    date: '2027-04-01',
+    source: 'developers.openai.com/api/docs/deprecations, announced 2026-10-01, read 2026-12-24',
+  },
+  {
     ids: { openai: ['gpt-4.1-nano'], openrouter: ['openai/gpt-4.1-nano'] },
     date: '2026-10-23',
     source: 'developers.openai.com/api/docs/deprecations, announced 2026-04-22, read 2026-10-20',
@@ -153,6 +158,8 @@ if (liveModel) {
     ['openai', 'o3', '2026-12-11'],
     ['openai', 'gpt-4.1-mini', '2027-01-14'],
     ['openai', 'gpt-4o', '2027-01-14'],
+    ['openai', 'gpt-5.1', '2027-04-01'],
+    ['openai', 'gpt-5.4-nano', '2027-04-01'],
     ['gemini', 'gemini-2.5-flash', '2026-12-01'],
   ];
   for (const [presetId, model, date] of moves) {
