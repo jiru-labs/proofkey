@@ -56,6 +56,8 @@ const MAX_AUTO_FOLLOW_UPS = 3;
 /** Short delay before a boundary-shift follow-up pass when the user is already paused. */
 const AUTO_FOLLOW_UP_MS = 250;
 
+const UNREACHED = 'Could not reach ';
+
 /** How often, at most, typing tells the worker to keep the model ready. */
 const WARM_EVERY_MS = 60_000;
 
@@ -171,6 +173,13 @@ export function createLive(shadow: ShadowRoot, initialState: ContentState): Live
   badge.type = 'button';
   badge.hidden = true;
   shadow.append(badge);
+
+  // Says what F8 opened. The focus stays in the text, so a screen reader would
+  // otherwise not know that a card came up.
+  const said = document.createElement('div');
+  said.className = 'pk-said';
+  said.setAttribute('role', 'status');
+  shadow.append(said);
 
   const card: SuggestionCard = createCard(shadow, {
     apply: (suggestion) => void applySuggestion(suggestion),
@@ -571,6 +580,10 @@ export function createLive(shadow: ShadowRoot, initialState: ContentState): Live
         return;
       }
 
+      // Before the answer can be set aside below: the notice says the model was
+      // moved, and it is that move that changes the settings.
+      if (result.ok && result.value.notice) toast(shadow, { kind: 'info', text: result.value.notice });
+
       // Another model, or other rules, than the settings ask for now: the cache
       // was emptied for them, and this answer would fill it with the old ones.
       if (state.checkSignature !== signature) {
@@ -583,8 +596,6 @@ export function createLive(shadow: ShadowRoot, initialState: ContentState): Live
         setBadge('error', result.error);
         return;
       }
-
-      if (result.value.notice) toast(shadow, { kind: 'info', text: result.value.notice });
 
       // Sentences no model read stay out of the cache, so they are neither
       // underlined nor counted clean and go out again with the next check. A
@@ -1250,7 +1261,7 @@ export function createLive(shadow: ShadowRoot, initialState: ContentState): Live
             clean: 'No issues found',
             error: 'Check failed — click to retry',
             waiting: 'Not checked yet — pause a moment, or click to check now',
-            issues: `${session.suggestions.length} suggestion${session.suggestions.length === 1 ? '' : 's'} — click to review`,
+            issues: `${session.suggestions.length} suggestion${session.suggestions.length === 1 ? '' : 's'} — click or press F8 to review`,
           }[kind];
     badge.title = label;
     badge.setAttribute('aria-label', label);
@@ -1271,8 +1282,61 @@ export function createLive(shadow: ShadowRoot, initialState: ContentState): Live
     const suggestion = session.suggestions[index];
     if (!suggestion) return;
     const rect = session.highlighter.rectFor(suggestion.id);
-    if (rect) card.show(suggestion, rect, cardNavFor(index));
+    if (rect) card.show(suggestion, scrollToRect(session.field.node, rect), cardNavFor(index));
   }
+
+  // ------------------------------------------------------------ review keys
+
+  /** Where F8 goes on from once a card has closed; null starts at the caret. */
+  let reviewedAt: number | null = null;
+
+  /**
+   * F8 and Shift+F8 open the next and the previous suggestion, as they do for
+   * problems in code editors. The only other way there without a mouse was to
+   * Tab past the whole page to the badge.
+   *
+   * Taken only while the field being typed in has something to review; at any
+   * other time the key is the page's. An action the user bound to F8 wins: the
+   * shortcut listener was registered first and stops the event.
+   */
+  const onReviewKey = (event: KeyboardEvent): void => {
+    if (!event.isTrusted || event.isComposing) return;
+    if (event.key !== 'F8' || event.ctrlKey || event.altKey || event.metaKey) {
+      if (event.key !== 'Shift') reviewedAt = null;
+      return;
+    }
+    if (!enabled || !session || session.externalRunning || session.suggestions.length === 0) return;
+    const path = event.composedPath();
+    if (!path.includes(session.field.node) && !path.includes(shadow.host)) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    if (event.repeat) return;
+
+    const { suggestions } = session;
+    const step = event.shiftKey ? -1 : 1;
+    const shown = suggestions.findIndex((suggestion) => suggestion.id === card.currentId());
+    let index: number;
+    if (shown >= 0) {
+      index = (shown + step + suggestions.length) % suggestions.length;
+    } else {
+      const from = reviewedAt ?? caretOffset(session.field) - 0.5;
+      index = step > 0
+        ? suggestions.findIndex((suggestion) => suggestion.start > from)
+        : suggestions.filter((suggestion) => suggestion.start < from).length - 1;
+      // Past the last one: round to the other end.
+      if (index < 0) index = step > 0 ? 0 : suggestions.length - 1;
+    }
+    openSuggestionAt(index);
+    const suggestion = suggestions[index]!;
+    if (card.currentId() !== suggestion.id) return;
+    reviewedAt = suggestion.start;
+    const change = !suggestion.original.trim()
+      ? `add “${suggestion.replacement.trim()}”`
+      : suggestion.replacement.trim()
+        ? `“${suggestion.original}” to “${suggestion.replacement}”`
+        : `remove “${suggestion.original}”`;
+    said.textContent = `Suggestion ${index + 1} of ${suggestions.length}: ${change}. Control Enter applies it, Escape closes.`;
+  };
 
   // Only the user's click: a check spends a request on their key, and a page
   // script can reach this button in the open shadow root and `.click()` it.
@@ -1323,6 +1387,7 @@ export function createLive(shadow: ShadowRoot, initialState: ContentState): Live
   let pointerDown: { x: number; y: number } | null = null;
 
   const onPointerDown = (event: PointerEvent) => {
+    reviewedAt = null;
     if (event.button !== 0 || !event.isPrimary) return;
     pointerDown = { x: event.clientX, y: event.clientY };
   };
@@ -1368,12 +1433,15 @@ export function createLive(shadow: ShadowRoot, initialState: ContentState): Live
     if (field) attach(field);
   }
 
-  // Back on the page. A failed check is tried once more as well: what fixes it
-  // (starting Ollama, a VPN, topping up an account) happens somewhere else, and
-  // "check failed" stayed up over a provider that answers by now.
-  const onReturn = (): void => {
-    if (document.hidden || !session || session.inFlight) return;
-    if (session.dueWhileHidden || session.badgeKind === 'error') schedule();
+  // Back on the page. A check that never reached its server is tried again as
+  // well: what fixes it (starting Ollama, a VPN) happens somewhere else, and
+  // "check failed" stayed up over a server that answers by now. Only that
+  // failure: a provider that did answer may have billed it, and coming back is
+  // not asking for another. `UNREACHED` is how `request.ts` words it.
+  const onReturn = (event: Event): void => {
+    if (!event.isTrusted || document.hidden || !session || session.inFlight) return;
+    const unreached = session.badgeKind === 'error' && session.badgeTitle.startsWith(UNREACHED);
+    if (session.dueWhileHidden || unreached) schedule();
   };
 
   document.addEventListener('visibilitychange', onReturn);
@@ -1382,6 +1450,7 @@ export function createLive(shadow: ShadowRoot, initialState: ContentState): Live
   document.addEventListener('pointerdown', onPointerDown, true);
   document.addEventListener('pointerup', onPointerUp, true);
   document.addEventListener('pointercancel', onPointerCancel, true);
+  window.addEventListener('keydown', onReviewKey, true);
   if (enabled) activateFocused();
 
   return {
@@ -1497,9 +1566,41 @@ export function createLive(shadow: ShadowRoot, initialState: ContentState): Live
       document.removeEventListener('pointerdown', onPointerDown, true);
       document.removeEventListener('pointerup', onPointerUp, true);
       document.removeEventListener('pointercancel', onPointerCancel, true);
+      window.removeEventListener('keydown', onReviewKey, true);
       detach();
       card.destroy();
+      said.remove();
       badge.remove();
     },
   };
+}
+
+/**
+ * Scrolls whatever holds `rect` just enough to show it, and returns where it
+ * ends up. The new place is worked out rather than measured: an input's
+ * underlines follow its scrolling a frame later.
+ */
+function scrollToRect(node: Element, rect: DOMRect): DOMRect {
+  let { x, y } = rect;
+  const reveal = (scroller: Element, top: number, bottom: number, left: number, right: number): void => {
+    const { scrollTop, scrollLeft } = scroller;
+    if (y < top || y + rect.height > bottom) scroller.scrollTop += y + rect.height / 2 - (top + bottom) / 2;
+    if (x < left || x + rect.width > right) scroller.scrollLeft += x + rect.width / 2 - (left + right) / 2;
+    y -= scroller.scrollTop - scrollTop;
+    x -= scroller.scrollLeft - scrollLeft;
+  };
+  const page = document.scrollingElement;
+  for (let el: Element | null = node; el && el !== page; el = el.parentElement ?? hostOf(el)) {
+    if (el.scrollHeight <= el.clientHeight && el.scrollWidth <= el.clientWidth) continue;
+    if (el !== node && !/auto|scroll/.test(getComputedStyle(el).overflow)) continue;
+    const box = el.getBoundingClientRect();
+    reveal(el, box.top, box.bottom, box.left, box.right);
+  }
+  if (page) reveal(page, 0, window.innerHeight, 0, window.innerWidth);
+  return new DOMRect(x, y, rect.width, rect.height);
+}
+
+function hostOf(node: Element): Element | null {
+  const root = node.getRootNode();
+  return root instanceof ShadowRoot ? root.host : null;
 }

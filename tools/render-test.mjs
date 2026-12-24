@@ -233,7 +233,7 @@ async function startServer() {
 
 /** The parts of this file, and which of them share a browser under `--parts`: the longest groups first. */
 const GROUPS = [
-  ['toasts'], ['fields'], ['auto'], ['ux'], ['write'], ['page'], ['capitalise', 'autosplit', 'result'], ['apply-all', 'toast-placement'],
+  ['toasts'], ['fields'], ['auto'], ['ux'], ['write'], ['page'], ['capitalise', 'autosplit', 'result'], ['apply-all', 'toast-placement', 'review-keys'],
 ];
 /** Browsers at once: enough to fill four cores without starving a test that measures time. */
 const SIDE_BY_SIDE = 5;
@@ -1824,10 +1824,16 @@ async function run() {
         JSON.stringify(afterScriptedEnter),
       );
 
-      // Pressing Ctrl+Enter while the card is open applies the suggestion. As
-      // in v0.1.27 only the default action is prevented — the event itself
-      // still reaches the page's own listeners.
-      await page.keyboard.press('Control+Enter');
+      // Pressing Ctrl+Enter while the card is open applies the suggestion, and
+      // the page never sees it: outside macOS it is Gmail's own send, so
+      // applying a fix also sent the message. Held down, its repeats arrive
+      // with the card already closed, and must not send it either.
+      await page.evaluate(() => { window.__pkLeakedEnter = false; });
+      await page.keyboard.down('Control');
+      await page.keyboard.down('Enter');
+      await page.keyboard.down('Enter');
+      await page.keyboard.up('Enter');
+      await page.keyboard.up('Control');
       await page.waitForTimeout(250);
       const afterCtrlEnter = await page.evaluate(() => ({
         leaked: !!window.__pkLeakedEnter,
@@ -1839,7 +1845,10 @@ async function run() {
         !afterCtrlEnter.cardOpen && afterCtrlEnter.value.includes('There is'),
         JSON.stringify(afterCtrlEnter),
       );
-      check('Ctrl+Enter reaches page keydown listeners too', afterCtrlEnter.leaked);
+      check('and the page never sees it: a composer that sends on Ctrl+Enter does not send', !afterCtrlEnter.leaked);
+      await page.keyboard.press('Control+Enter');
+      const secondPress = await page.evaluate(() => window.__pkLeakedEnter);
+      check('with the card closed, Ctrl+Enter is the page\'s again', secondPress);
     }
   }
 
@@ -2207,6 +2216,24 @@ async function run() {
     const failedChecks = await page.evaluate(() => window.__pkSent.filter((type) => type === 'proofkey:check').length);
     check('a failed check is not retried on every debounce', failedChecks >= 1 && failedChecks <= 2,
       `${failedChecks} check(s) in 3 s with nobody typing`);
+
+    // Coming back to the page tries a server that was not there once more
+    // (`tools/life-test.mjs`); a page script saying so must not.
+    await page.evaluate(() => {
+      const send = window.chrome.runtime.sendMessage;
+      window.chrome.runtime.sendMessage = async (message) => {
+        const answer = await send(message);
+        return message.type === 'proofkey:check' ? { ok: false, error: 'Could not reach http://localhost:11434.' } : answer;
+      };
+    });
+    await page.keyboard.type(' More of it.');
+    await page.waitForTimeout(1500);
+    const checksSent = () => page.evaluate(() => window.__pkSent.filter((type) => type === 'proofkey:check').length);
+    const beforeScript = await checksSent();
+    await page.evaluate(() => { window.dispatchEvent(new Event('focus')); });
+    await page.waitForTimeout(900);
+    const byScript = (await checksSent()) - beforeScript;
+    check('and a page script cannot ask for a failed check to be sent again', beforeScript > 0 && byScript === 0, `${byScript} sent`);
   }
 
   // An extension update under a page the worker may not reach again (switched
@@ -2238,7 +2265,7 @@ async function run() {
       };
     });
     check('it takes its badge down instead of offering a retry', left.badge === null, JSON.stringify(left.badge));
-    check('it says once what to do', left.toasts.length === 1 && /was updated\. Reload this page/.test(left.toasts[0]), JSON.stringify(left.toasts));
+    check('it says once what to do', left.toasts.length === 1 && /was updated or switched off\. Reload this page/.test(left.toasts[0]), JSON.stringify(left.toasts));
     check('and the shortcut goes back to the page', left.keys.includes('KeyG'), left.keys.slice(-3).join());
   }
 
@@ -3074,6 +3101,100 @@ async function run() {
   // fix finished: over the very button the user was about to press. It now
   // hangs off the field being written in, and only falls back to the corner
   // when no field has focus.
+  // F8 and Shift+F8 walk the suggestions without the mouse. The caret stays in
+  // the field; Ctrl+Enter applies the one shown.
+  if (part('review-keys')) {
+    const TEXT = 'The meating is on thursday. Also we should of finished the projet.';
+    const state = (id = 'chat') => page.evaluate((fieldId) => {
+      const shadow = document.getElementById('proofkey-root')?.shadowRoot;
+      const card = shadow?.querySelector('.pk-card');
+      const field = document.getElementById(fieldId);
+      return {
+        open: !!card && !card.hidden,
+        before: card?.querySelector('.pk-card__before')?.textContent ?? null,
+        pager: card?.querySelector('.pk-card__pager')?.textContent ?? null,
+        said: shadow?.querySelector('[role="status"].pk-said')?.textContent ?? '',
+        focused: document.activeElement === field,
+        value: field.value ?? field.innerText,
+        f8: window.__pkF8 ?? 0,
+        checks: window.__pkSent.filter((type) => type === 'proofkey:check').length,
+      };
+    }, id);
+    const press = async (key, id) => {
+      await page.keyboard.press(key);
+      await page.waitForTimeout(150);
+      return state(id);
+    };
+    const load = async (id, text) => {
+      await page.goto(`${BASE}?field=${id}`, { waitUntil: 'load' });
+      await page.waitForSelector('#pk-harness-ready', { timeout: 5000 }).catch(() => {});
+      await page.evaluate(paste, [id, text]);
+      await page.waitForTimeout(900);
+      await page.evaluate(() => {
+        window.__pkF8 = 0;
+        window.addEventListener('keydown', (event) => { if (event.key === 'F8') window.__pkF8++; });
+      });
+    };
+
+    console.log('\nreview keys — F8 walks the suggestions of a textarea:');
+    await load('chat', TEXT);
+    const checksBefore = (await state()).checks;
+    const first = await press('F8');
+    const total = Number(first.pager?.split('/')[1] ?? 0);
+    check('F8 opens the first suggestion', first.open && first.pager === `1 / ${total}` && total >= 3, JSON.stringify(first));
+    check('the caret stays in the field', first.focused);
+    check('the page does not get the key', first.f8 === 0, `${first.f8} seen`);
+    check('a screen reader is told what it says', first.said.includes('meating') && first.said.includes(`1 of ${total}`), first.said);
+    const second = await press('F8');
+    check('F8 again goes to the next', second.pager === `2 / ${total}` && second.before !== first.before, JSON.stringify(second.pager));
+    const back = await press('Shift+F8');
+    check('Shift+F8 goes back', back.pager === `1 / ${total}`, JSON.stringify(back.pager));
+    const round = await press('Shift+F8');
+    check('and round from the first to the last', round.pager === `${total} / ${total}`, JSON.stringify(round.pager));
+    await press('F8');
+    const applied = await press('Control+Enter');
+    check('Ctrl+Enter applies the one shown', !applied.open && applied.value.startsWith('The meeting'), JSON.stringify(applied.value));
+    const after = await press('F8');
+    check('F8 then goes on to the one after it', after.open && after.before === second.before, JSON.stringify([after.before, second.before]));
+    await press('Escape');
+    const skipped = await press('F8');
+    check('Escape skips one', skipped.open && skipped.before !== after.before, JSON.stringify([skipped.before, after.before]));
+    check('and walking sends no request', skipped.checks === checksBefore, `${skipped.checks - checksBefore} sent`);
+
+    // A page script's keypress is not the user's, as for every other key here.
+    await press('Escape');
+    await page.evaluate(() => document.getElementById('chat').dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'F8', code: 'F8', bubbles: true, cancelable: true, composed: true })));
+    await page.waitForTimeout(150);
+    check('a page script\'s F8 opens nothing', !(await state()).open);
+
+    console.log('\nreview keys — F8 is the page\'s when there is nothing to review:');
+    await load('chat', 'Everything is fine here.');
+    const clean = await press('F8');
+    check('no card, and the page gets the key', !clean.open && clean.f8 === 1, JSON.stringify(clean));
+
+    console.log('\nreview keys — a suggestion scrolled out of sight is brought into it:');
+    for (const id of ['chat', 'rich']) {
+      await load(id, `The meating is at noon. ${'Then we eat lunch together. '.repeat(120)}`);
+      await page.evaluate((fieldId) => {
+        const field = document.getElementById(fieldId);
+        field.style.cssText += ';height:120px;overflow:auto;display:block';
+        field.scrollTop = field.scrollHeight;
+      }, id);
+      await page.waitForTimeout(150);
+      const scrolled = await page.evaluate((fieldId) => document.getElementById(fieldId).scrollTop, id);
+      const shown = await press('F8', id);
+      const place = await page.evaluate((fieldId) => {
+        const field = document.getElementById(fieldId);
+        const card = document.getElementById('proofkey-root').shadowRoot.querySelector('.pk-card').getBoundingClientRect();
+        const box = field.getBoundingClientRect();
+        return { scrollTop: field.scrollTop, cardTop: card.top, cardBottom: card.bottom, top: box.top, bottom: box.bottom };
+      }, id);
+      check(`${id}: the field scrolls back to it`, scrolled > 100 && shown.before === 'meating' && place.scrollTop < 40, JSON.stringify([scrolled, shown.before, place]));
+      check(`${id}: and the card is beside it`, shown.open && place.cardTop < place.bottom + 8 && place.cardBottom > place.top - 8, JSON.stringify(place));
+    }
+  }
+
   if (part('toast-placement')) {
     console.log('\ntoast placement:');
     await page.setViewportSize({ width: 700, height: 820 });

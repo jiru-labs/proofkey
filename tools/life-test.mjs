@@ -90,6 +90,8 @@ async function startProvider() {
       if (!warm) seen.push({ text, model: body.model });
       const status = provider.status(request);
       if (!warm) await sleep(provider.holdMs);
+      // As when nothing listens there: no answer at all.
+      if (status === 0) return void request.socket.destroy();
       response.writeHead(status, { 'content-type': 'application/json' });
       response.end(JSON.stringify(status === 200
         ? { model: body.model, choices: [{ message: { content: text.replaceAll('teh', 'the') }, finish_reason: 'stop' }] }
@@ -315,8 +317,7 @@ const SITUATIONS = {
   },
   'a local server started only after the first check failed': async (b) => {
     let running = false;
-    // As a server still loading its model answers; one not started at all gives the same badge.
-    b.provider.status = () => (running ? 200 : 503);
+    b.provider.status = () => (running ? 200 : 0);
     const tab = await b.open();
     await tab.focus();
     await tab.type('I saw teh cat. ');
@@ -326,6 +327,22 @@ const SITUATIONS = {
     running = true;
     await tab.front();
     return checked(tab, 1);
+  },
+  'coming back to a check the provider refused costs nothing more': async (b) => {
+    b.provider.status = () => 500;
+    const tab = await b.open();
+    await tab.focus();
+    await tab.type('I saw teh cat. ');
+    if (!(await until(async () => (await tab.sees()).badge === 'error', 6000))) return { ok: false, detail: 'the failure was not reported' };
+    const sent = b.provider.seen.length;
+    for (let visit = 0; visit < 2; visit++) {
+      await b.settings.front();
+      await sleep(400);
+      await tab.front();
+      await sleep(1500);
+    }
+    const more = b.provider.seen.length - sent;
+    return { ok: more === 0, detail: `${more} more request(s) after coming back twice` };
   },
   'restarting the browser': async (b) => {
     await b.restart();

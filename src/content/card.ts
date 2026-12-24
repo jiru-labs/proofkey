@@ -95,7 +95,7 @@ export function createCard(shadow: ShadowRoot, handlers: CardHandlers): Suggesti
       prev.className = 'pk-card__nav-btn pk-card__nav--prev';
       prev.type = 'button';
       prev.textContent = '‹';
-      prev.title = 'Previous suggestion';
+      prev.title = 'Previous suggestion (Shift+F8)';
       prev.setAttribute('aria-label', 'Previous suggestion');
       prev.addEventListener('click', () => nav.step(-1));
 
@@ -107,7 +107,7 @@ export function createCard(shadow: ShadowRoot, handlers: CardHandlers): Suggesti
       next.className = 'pk-card__nav-btn pk-card__nav--next';
       next.type = 'button';
       next.textContent = '›';
-      next.title = 'Next suggestion';
+      next.title = 'Next suggestion (F8)';
       next.setAttribute('aria-label', 'Next suggestion');
       next.addEventListener('click', () => nav.step(1));
 
@@ -201,20 +201,36 @@ export function createCard(shadow: ShadowRoot, handlers: CardHandlers): Suggesti
     position(anchor);
   }
 
+  let appliedByKey = false;
+
   const onKeydown = (event: KeyboardEvent) => {
+    // Ctrl+Enter still held down after it applied: the card is closed by now,
+    // and the repeats would send the message from under the user's finger.
+    if (appliedByKey && event.isTrusted) {
+      if (event.repeat && event.key === 'Enter') {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        return;
+      }
+      appliedByKey = false;
+    }
     if (!open) return;
     if (event.key === 'Escape') {
       hide();
       event.preventDefault();
       event.stopImmediatePropagation();
     } else if (event.key === 'Enter' && event.ctrlKey && event.isTrusted) {
-      // Ctrl only: Cmd+Enter is Gmail/Slack's own send and must reach them.
-      // Only the default action is prevented; the event still propagates.
+      // Ctrl only: on a Mac Cmd+Enter is Gmail's own send and must reach it.
+      // Everywhere else that send is Ctrl+Enter, so the page must not see this
+      // one: applying a fix would send the message with it. With the card
+      // closed the next press is the page's again.
       // Trusted only: a page script's synthetic Ctrl+Enter must not write the
       // suggestion into the user's text.
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      appliedByKey = true;
       handlers.apply(open);
       hide();
-      event.preventDefault();
     }
   };
   window.addEventListener('keydown', onKeydown, true);
