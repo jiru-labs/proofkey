@@ -144,7 +144,11 @@ async function openBrowser(fromDir) {
     const started = spawn(process.env.PROOFKEY_BROWSER ?? chromium.executablePath(), [
       '--headless=new', '--no-sandbox', `--user-data-dir=${profile}`, '--remote-debugging-port=0', '--enable-unsafe-extension-debugging',
       `--disable-extensions-except=${ext}`, `--load-extension=${ext}`, '--no-first-run', '--no-default-browser-check', 'about:blank',
-    ], { stdio: ['ignore', 'ignore', 'pipe'] });
+    ], {
+      stdio: ['ignore', 'ignore', 'pipe'],
+      // It leaves the folder of its single-instance socket behind when told to quit: in here, it goes with the rest.
+      env: { ...process.env, TMPDIR: work },
+    });
     started.stderr.on('data', (chunk) => (complaint = (complaint + chunk).slice(-400)));
     return started;
   };
@@ -361,6 +365,8 @@ const SITUATIONS = {
   'a composer the page draws again while a check is out': async (b) => {
     b.provider.holdMs = 1500;
     const tab = await b.open();
+    // Whoever is typing has the focus. Edge started bare does not give it to the page, and then no focus event fires.
+    await tab.send('Emulation.setFocusEmulationEnabled', { enabled: true });
     await tab.focus();
     await tab.type('I saw teh cat. ');
     await until(() => b.provider.seen.length > 0, 5000);
