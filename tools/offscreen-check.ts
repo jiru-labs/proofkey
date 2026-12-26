@@ -395,6 +395,14 @@ console.log('\nnon-GPU reload errors, empty replies, and idle timer:');
       await fireIdle();
       check('a failing download arms the idle-close timer', closed === 1, `closed=${closed}`);
     }
+    {
+      const fake = await freshDocument();
+      fake.inCache = false;
+      closed = 0;
+      await ask({ op: 'warm', systemPrompt: 'check' });
+      await fireIdle();
+      check('warm when model is not downloaded still arms the idle-close timer', closed === 1, `closed=${closed}`);
+    }
   } finally {
     globalThis.setTimeout = realSetTimeout;
     globalThis.clearTimeout = realClearTimeout;

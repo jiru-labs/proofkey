@@ -542,7 +542,9 @@ async function applyToContentEditable(
 
   let userTouched = false;
   const onUserTouch = (event: Event): void => {
-    if (event.isTrusted) userTouched = true;
+    if (!event.isTrusted) return;
+    if (event instanceof KeyboardEvent && ['Shift', 'Control', 'Alt', 'Meta'].includes(event.key)) return;
+    userTouched = true;
   };
   window.addEventListener('keydown', onUserTouch, true);
   window.addEventListener('pointerdown', onUserTouch, true);

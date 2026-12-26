@@ -177,18 +177,21 @@ function primeAfter(delay: number, seq: number): void {
 
 async function warm(systemPrompt: string): Promise<void> {
   liveSystem = systemPrompt;
-  if (!engine) {
-    if (downloading || coolingDown() || (await webgpuProblem())) return;
-    const lib = await loadWebLLM();
-    if (!loading && !(await lib.hasModelInCache(IN_BROWSER_MODEL, appConfig()))) return;
-    try {
-      await startEngine();
-    } catch (error) {
-      throw lostModel(error) ? await reloadFailed(error) : error;
+  try {
+    if (!engine) {
+      if (downloading || coolingDown() || (await webgpuProblem())) return;
+      const lib = await loadWebLLM();
+      if (!loading && !(await lib.hasModelInCache(IN_BROWSER_MODEL, appConfig()))) return;
+      try {
+        await startEngine();
+      } catch (error) {
+        throw lostModel(error) ? await reloadFailed(error) : error;
+      }
     }
+    await prime();
+  } finally {
+    touch();
   }
-  touch();
-  await prime();
 }
 
 function chainFor(request: Extract<OffscreenRequest, { op: 'complete' }>): typeof chain {

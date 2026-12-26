@@ -316,10 +316,10 @@ export function mergeOnSave(
     for (const conn of edited.connections) {
       const before = loadedById.get(conn.id);
       const now = storedById.get(conn.id);
-      const untouched = before !== undefined && JSON.stringify(conn) === JSON.stringify(before);
+      const untouched = before !== undefined && sameCanonical(conn, before);
       if (before && !now && untouched) continue;
       if (before && now) {
-        if (untouched && JSON.stringify(now) !== JSON.stringify(before)) {
+        if (untouched && !sameCanonical(now, before)) {
           for (const key of Object.keys(conn) as (keyof Connection)[]) {
             if (!(key in now)) delete conn[key];
           }
@@ -343,6 +343,9 @@ export function mergeOnSave(
       loaded.fallbackConnectionIds,
       edited.fallbackConnectionIds,
     ).filter((id) => finalIds.has(id));
+    if (!finalIds.has(edited.activeConnectionId) && edited.connections.length > 0) {
+      edited.activeConnectionId = edited.connections[0]!.id;
+    }
   }
   // The toolbar popup switches the active connection; a Settings tab opened before that must not switch it back.
   if (
@@ -396,7 +399,11 @@ export function saveMergedSettings(
   lock?: SettingsLock,
 ): Promise<void> {
   return withSettingsLock(async () => {
-    mergeOnSave(edited, loaded, await loadSettings(), options);
+    const raw = await migrateSettingsToLocal();
+    // On a first install nothing is stored yet: calling `loadSettings()` would
+    // fabricate a fresh default connection with a new random UUID, which
+    // `mergeOnSave` would treat as a provider added concurrently in another tab.
+    if (raw) mergeOnSave(edited, loaded, normalizeSettings(raw, await localApiKeys()), options);
     await saveSettings(edited);
   }, lock);
 }
@@ -577,11 +584,15 @@ function canonicalValue(value: unknown): unknown {
   return value;
 }
 
+function sameCanonical(a: unknown, b: unknown): boolean {
+  return JSON.stringify(canonicalValue(a)) === JSON.stringify(canonicalValue(b));
+}
+
 /** Compares two Settings snapshots canonically, ignoring `apiKeysLocal`. */
 export function sameSettingsSnapshot(a: Settings, b: Settings): boolean {
   const { apiKeysLocal: _a, ...restA } = a;
   const { apiKeysLocal: _b, ...restB } = b;
-  return JSON.stringify(canonicalValue(restA)) === JSON.stringify(canonicalValue(restB));
+  return sameCanonical(restA, restB);
 }
 
 /** Preset rows split into the two option-page groups. */

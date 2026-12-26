@@ -1405,6 +1405,22 @@ console.log('\nthe settings page and the worker do not save over each other:');
   check('a provider saved while the worker was mid-update is kept', !!kept, JSON.stringify(after.connections.map((c) => c.id)));
   check('and so is its key', kept?.apiKey === 'sk-new-key-abcdef', JSON.stringify(local.data['proofkey:apiKeys'] ?? '(removed)'));
   check("and the worker's own change", after.liveCheck.dictionary.includes('deadline'), JSON.stringify(after.liveCheck.dictionary));
+
+  // First-ever Save on an empty profile: `loadSettings()` fabricates a fresh
+  // default connection with a new random UUID every time nothing is stored yet.
+  // Merging against that fabricated copy used to duplicate the default provider.
+  const freshLocal = slowArea();
+  globals.chrome = { storage: { local: freshLocal, sync: slowArea(), session: slowArea() } };
+  const firstLoaded = await loadSettings();
+  const firstEdited = structuredClone(firstLoaded);
+  firstEdited.connections[0]!.apiKey = 'sk-first-install-key';
+  await saveMergedSettings(firstEdited, firstLoaded, {}, lock);
+  const firstAfter = await loadSettings();
+  check(
+    'first-install saveMergedSettings keeps a single provider (no phantom default duplicate)',
+    firstAfter.connections.length === 1 && firstAfter.connections[0]!.id === firstEdited.connections[0]!.id && firstAfter.connections[0]!.apiKey === 'sk-first-install-key',
+    JSON.stringify(firstAfter.connections.map((c) => ({ id: c.id, preset: c.presetId, key: c.apiKey }))),
+  );
   globals.chrome = before;
 
   // The default lock is the browser's, by name, shared by the pages and the

@@ -2460,6 +2460,61 @@ async function run() {
       JSON.stringify(afterPost));
   }
 
+  // A bare modifier key (Shift) during post-write settle() is not user typing
+  // and must not abort a legitimate fallback rewrite after a hostile surgical edit.
+  {
+    console.log('\ncontenteditable — bare Shift during post-write settle() allows fallback:');
+    await page.goto(`${BASE}?field=settle`, { waitUntil: 'load' });
+    await page.waitForTimeout(400);
+    await page.evaluate(() => {
+      const field = document.getElementById('settle');
+      field.textContent = 'The meating is at noon.';
+      field.focus();
+      const range = document.createRange();
+      range.selectNodeContents(field);
+      range.collapse(false);
+      const selection = window.getSelection();
+      selection.removeAllRanges();
+      selection.addRange(range);
+
+      const origExec = document.execCommand.bind(document);
+      let sabotaged = false;
+      document.execCommand = (cmd, showUI, value) => {
+        if (cmd === 'insertText' && value === 'meeting' && !sabotaged) {
+          sabotaged = true;
+          field.textContent = 'The meatingmeeting is at noon.';
+          return true;
+        }
+        return origExec(cmd, showUI, value);
+      };
+      const origRaf = window.requestAnimationFrame.bind(window);
+      window.__pkShiftHold = null;
+      window.requestAnimationFrame = (cb) => {
+        if (sabotaged && !window.__pkShiftHold) {
+          window.__pkShiftHold = () => origRaf(cb);
+          return 0;
+        }
+        return origRaf(cb);
+      };
+      window.__pkInvoke('fix-grammar');
+    });
+    await page.waitForFunction(() => typeof window.__pkShiftHold === 'function', { timeout: 5000 });
+    await page.keyboard.press('Shift');
+    await page.evaluate(() => {
+      const fn = window.__pkShiftHold;
+      window.__pkShiftHold = true;
+      fn();
+    });
+    await page.waitForTimeout(400);
+    const afterShift = await page.evaluate(() => ({
+      text: document.getElementById('settle').textContent,
+      applied: window.__pkSent.includes('proofkey:applied'),
+    }));
+    check('bare Shift during post-write settle() does not block fallback recovery',
+      afterShift.text === 'The meeting is at noon.' && afterShift.applied,
+      JSON.stringify(afterShift));
+  }
+
   // A compose frame nobody ever clicked into: its editable body is the frame's
   // activeElement from the start, so attaching on startup would send the whole
   // prefilled text — the quoted reply — with no keystroke of ours in it. The
