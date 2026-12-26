@@ -39,7 +39,7 @@ function labelOf(actionId: string): string {
 /** The caution for a stored chord, if it has one. */
 export function warningFor(stored: string): string | null {
   const chord = parseChord(stored);
-  return chord ? chordWarning(chord, { mac: IS_MAC }) : null;
+  return chord ? (chordProblem(chord) ?? chordWarning(chord, { mac: IS_MAC })) : null;
 }
 
 /**

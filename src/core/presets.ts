@@ -416,7 +416,7 @@ export function switchPreset(
   // A key belongs to the endpoint it was typed for: moving to another origin
   // would send it to another company. A key pasted before any address is kept,
   // since picking the provider is the next step of that flow.
-  if (oldUrl.trim() && endpointOrigin(oldUrl) !== endpointOrigin(connection.baseUrl)) connection.apiKey = '';
+  clearKeyOnOriginChange(connection, oldUrl);
   if (!connection.model || connection.model === previous.defaultModel || server) {
     connection.model = preset.defaultModel;
   }
@@ -435,13 +435,21 @@ export function switchPreset(
 }
 
 /** Where a base URL sends requests; text that is not a URL stands for itself. */
-function endpointOrigin(baseUrl: string): string {
+export function endpointOrigin(baseUrl: string): string {
   const trimmed = baseUrl.trim();
   try {
     return new URL(trimmed).origin;
   } catch {
     return trimmed;
   }
+}
+
+/** Clears the API key when a non-empty base URL moves to a different origin. */
+export function clearKeyOnOriginChange(connection: Connection, previousBaseUrl: string): boolean {
+  if (!previousBaseUrl.trim() || !connection.apiKey) return false;
+  if (endpointOrigin(previousBaseUrl) === endpointOrigin(connection.baseUrl)) return false;
+  connection.apiKey = '';
+  return true;
 }
 
 /**

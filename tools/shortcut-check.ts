@@ -1,7 +1,7 @@
 /**
  * Checks the per-action shortcut chords, runnable without a browser:
  *
- *     node --experimental-strip-types tools/shortcut-check.ts
+ *     node --import ./tools/ts-loader.mjs --experimental-strip-types tools/shortcut-check.ts
  *
  * Three things have to hold, and all three are places a wrong answer is silent
  * rather than loud — the shortcut simply never fires, or fires on the wrong key.
@@ -18,6 +18,7 @@
  */
 
 import { normalizeOrigin, originMatchPattern } from '../src/core/browser.ts';
+import { warningFor } from '../src/options/shortcutRecorder.ts';
 import {
   chordFromEvent,
   chordProblem,
@@ -341,6 +342,9 @@ check(
   chordWarning(chordFromEvent(press('KeyL', { ctrl: true, shift: true })), { mac: true }) === null,
 );
 check('off a mac the same Option chord warns about nothing', chordWarning(altShiftL) === null);
+check('on a mac, Option+Space warns that Option composes', chordWarning(parseChord('Alt+Space')!, { mac: true }) !== null, chordWarning(parseChord('Alt+Space')!, { mac: true }) ?? '');
+check('off a mac, Alt+Space warns about nothing', chordWarning(parseChord('Alt+Space')!, { mac: false }) === null);
+check('warningFor("Ctrl+Alt+KeyV") returns the refusal message', warningFor('Ctrl+Alt+KeyV') === chordProblem(parseChord('Ctrl+Alt+KeyV')!), String(warningFor('Ctrl+Alt+KeyV')));
 
 // ---------------------------------------------------------------- matching
 
@@ -434,6 +438,16 @@ equal('bare multi-char function key', parseCommandShortcut('F9'), 'F9');
 equal('macOS glyphs with named key', parseCommandShortcut('⌘⇧Space'), 'Shift+Meta+Space');
 equal('duplicate key tokens rejected', parseCommandShortcut('Ctrl+A+B'), null);
 equal('Alt+Shift+1', parseCommandShortcut('Alt+Shift+1'), 'Alt+Shift+Digit1');
+equal('Ctrl+Shift+Comma', parseCommandShortcut('Ctrl+Shift+Comma'), 'Ctrl+Shift+Comma');
+equal('Ctrl+Shift+Period', parseCommandShortcut('Ctrl+Shift+Period'), 'Ctrl+Shift+Period');
+equal('Alt+Shift+Up', parseCommandShortcut('Alt+Shift+Up'), 'Alt+Shift+ArrowUp');
+equal('Alt+Shift+Down', parseCommandShortcut('Alt+Shift+Down'), 'Alt+Shift+ArrowDown');
+equal('Alt+Shift+Left', parseCommandShortcut('Alt+Shift+Left'), 'Alt+Shift+ArrowLeft');
+equal('Alt+Shift+Right', parseCommandShortcut('Alt+Shift+Right'), 'Alt+Shift+ArrowRight');
+equal('⌘⇧Up', parseCommandShortcut('⌘⇧Up'), 'Shift+Meta+ArrowUp');
+equal('⌘⇧↑', parseCommandShortcut('⌘⇧↑'), 'Shift+Meta+ArrowUp');
+equal('⌘⇧,', parseCommandShortcut('⌘⇧,'), 'Shift+Meta+Comma');
+equal('⌘⇧.', parseCommandShortcut('⌘⇧.'), 'Shift+Meta+Period');
 equal('an unbound command', parseCommandShortcut(''), null);
 equal('something unparseable', parseCommandShortcut('Ctrl+Shift+SomethingElse'), null);
 

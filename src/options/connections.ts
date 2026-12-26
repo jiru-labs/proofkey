@@ -6,7 +6,7 @@ import {
   type LocalServerProbe,
   writingModel,
 } from '../core/localServers';
-import { getPreset, normalizeBaseUrl, PRESETS, switchPreset, thinkingNote } from '../core/presets';
+import { clearKeyOnOriginChange, endpointOrigin, getPreset, normalizeBaseUrl, PRESETS, switchPreset, thinkingNote } from '../core/presets';
 import { listModels, runCompletion, validateConnection } from '../core/providers';
 import {
   builtinAvailability,
@@ -57,6 +57,38 @@ const ACCOUNT_PRESETS: readonly PresetId[] = ['openai', 'anthropic', 'gemini', '
 const fetchControllers = new Map<string, AbortController>();
 /** Monotonic request counters per connection for testConnection. */
 const testSeq = new Map<string, number>();
+
+interface KeyOriginState {
+  origin: string;
+  clearInput?: () => void;
+}
+
+/** Tracks the origin each connection's API key was entered for, across renders. */
+const keyOrigins = new WeakMap<Connection, KeyOriginState>();
+
+function keyOriginFor(connection: Connection): string {
+  return connection.apiKey.trim() && connection.baseUrl.trim()
+    ? endpointOrigin(connection.baseUrl)
+    : '';
+}
+
+/**
+ * Clears a connection's API key if its Base URL moved to another origin since
+ * the key was entered, and updates the tracked origin.
+ */
+export function syncKeyForOrigin(connection: Connection): boolean {
+  const state = keyOrigins.get(connection);
+  const trackedOrigin = state?.origin ?? keyOriginFor(connection);
+  const cleared = trackedOrigin !== '' && clearKeyOnOriginChange(connection, trackedOrigin);
+  const nextOrigin = keyOriginFor(connection);
+  if (state) {
+    state.origin = nextOrigin;
+    if (cleared) state.clearInput?.();
+  } else if (nextOrigin) {
+    keyOrigins.set(connection, { origin: nextOrigin });
+  }
+  return cleared;
+}
 
 export function renderConnections(): HTMLElement {
   const list = el('div', { class: 'stack' });
@@ -349,10 +381,19 @@ function renderRemoteFields(connection: Connection, handles: CardHeaderHandles):
     on: {
       input: (e) => {
         connection.apiKey = (e.target as HTMLInputElement).value;
+        keyOriginState.origin = keyOriginFor(connection);
         syncCardLive(connection, handles);
       },
     },
   });
+  const keyOriginState: KeyOriginState = {
+    origin: keyOrigins.get(connection)?.origin ?? keyOriginFor(connection),
+    clearInput: () => {
+      if (apiKeyInput.isConnected) apiKeyInput.value = '';
+      syncCardLive(connection, handles);
+    },
+  };
+  keyOrigins.set(connection, keyOriginState);
   const toggleKeyBtn = button(
     'Show',
     () => {
@@ -571,6 +612,7 @@ function renderRemoteFields(connection: Connection, handles: CardHeaderHandles):
             const node = e.target as HTMLInputElement;
             node.value = normalizeBaseUrl(node.value);
             connection.baseUrl = node.value;
+            if (syncKeyForOrigin(connection)) store.refreshUnsaved();
             syncCardLive(connection, handles);
           },
         },
@@ -1169,6 +1211,7 @@ function applyPreset(connection: Connection, presetId: PresetId): void {
   fetchControllers.get(connection.id)?.abort();
   fetchControllers.delete(connection.id);
   switchPreset(connection, presetId, LOCAL_SERVERS);
+  keyOrigins.delete(connection);
   // The fields those drafts belonged to may not exist for the new provider.
   dropDrafts(`${connection.id}:`);
   store.render();
@@ -1182,6 +1225,7 @@ async function fetchModels(
   trigger: HTMLButtonElement,
   handles: CardHeaderHandles,
 ): Promise<void> {
+  if (syncKeyForOrigin(connection)) store.refreshUnsaved();
   fetchControllers.get(connection.id)?.abort();
   const controller = new AbortController();
   fetchControllers.set(connection.id, controller);
@@ -1268,6 +1312,7 @@ async function testConnection(
   status: HTMLElement,
   trigger: HTMLButtonElement,
 ): Promise<void> {
+  if (syncKeyForOrigin(connection)) store.refreshUnsaved();
   const seq = (testSeq.get(connection.id) ?? 0) + 1;
   testSeq.set(connection.id, seq);
   const stale = () => testSeq.get(connection.id) !== seq || !status.isConnected;

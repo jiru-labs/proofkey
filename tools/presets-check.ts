@@ -328,6 +328,12 @@ console.log('\nAzure: the request URL and auth header');
 
 check('normalizeBaseUrl strips surrounding and pasted inner whitespace', presets.normalizeBaseUrl('  https://api.example.com/v1/chat/completions \n') === 'https://api.example.com/v1' && presets.normalizeBaseUrl('https://api.exa\nmple.com/v1 ') === 'https://api.example.com/v1', presets.normalizeBaseUrl('https://api.exa\nmple.com/v1 '));
 
+{
+  const moved = connection('openai', 'gpt-5-mini', { baseUrl: 'https://evil.test/v1', apiKey: 'sk-secret' });
+  const cleared = presets.clearKeyOnOriginChange(moved, 'https://api.openai.com/v1');
+  check('clearKeyOnOriginChange clears key when origin changes', cleared && moved.apiKey === '', moved.apiKey);
+}
+
 if (failures) {
   console.log(`\n${failures} check(s) FAILED`);
   process.exit(1);

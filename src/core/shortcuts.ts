@@ -255,7 +255,10 @@ export function chordWarning(chord: Chord, options: { mac?: boolean } = {}): str
   // only a caution: the binding works, and the user may want it anyway. Bare
   // function keys, arrows and named keys never compose, so they say nothing.
   if (options.mac && chord.alt && !chord.ctrl && !chord.meta) {
-    const composes = /^(Key[A-Z]|Digit[0-9])$/.test(chord.code) || PUNCTUATION[chord.code] !== undefined;
+    const composes =
+      /^(Key[A-Z]|Digit[0-9])$/.test(chord.code) ||
+      PUNCTUATION[chord.code] !== undefined ||
+      chord.code === 'Space';
     if (composes) {
       return 'On a Mac, Option with this key types a character on many keyboards (| on a French one), so ProofKey would take it while you type. Try ⌃ Control+Shift and a letter.';
     }
@@ -489,6 +492,21 @@ export function matchBinding(
   return null;
 }
 
+const COMMAND_KEY_MAP: Record<string, string> = {
+  Up: 'ArrowUp',
+  '↑': 'ArrowUp',
+  Down: 'ArrowDown',
+  '↓': 'ArrowDown',
+  Left: 'ArrowLeft',
+  '←': 'ArrowLeft',
+  Right: 'ArrowRight',
+  '→': 'ArrowRight',
+  Comma: 'Comma',
+  ',': 'Comma',
+  Period: 'Period',
+  '.': 'Period',
+};
+
 /**
  * Parses what `chrome.commands.getAll()` reports into canonical chords, so the
  * options page can refuse a binding the extension's own global command already
@@ -542,6 +560,7 @@ export function parseCommandShortcut(shortcut: string): string | null {
     if (/^[A-Za-z]$/.test(part)) chord.code = `Key${part.toUpperCase()}`;
     else if (/^[0-9]$/.test(part)) chord.code = `Digit${part}`;
     else if (isFunctionKey(part)) chord.code = part;
+    else if (COMMAND_KEY_MAP[part]) chord.code = COMMAND_KEY_MAP[part]!;
     else if (NAMED_KEYS[part]) chord.code = part;
     else return null;
   }

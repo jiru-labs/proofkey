@@ -5,8 +5,8 @@ import { describeShortcut } from '../core/shortcuts';
 import type { Connection, Settings } from '../core/types';
 import { setFieldError } from './dom';
 
-export const IS_MAC = /Mac|iPhone|iPad/i.test(navigator.userAgent);
-export const BASE_TITLE = document.title;
+export const IS_MAC = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/i.test(navigator.userAgent);
+export const BASE_TITLE = typeof document !== 'undefined' ? document.title : '';
 export const UNSAVED_NOTICE = 'Unsaved changes — click Save to keep them.';
 export const DEFAULT_ACTION_COMMAND = 'run-default-action';
 export const BUILTIN_POLL_MS = 5_000;

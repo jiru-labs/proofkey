@@ -6,11 +6,12 @@ import { parseCommandShortcut } from '../core/shortcuts';
 import {
   connectionChain,
   loadSettings,
+  sameSettingsSnapshot,
   saveMergedSettings,
   SETTINGS_STORAGE_KEY,
 } from '../core/storage';
 import type { Settings } from '../core/types';
-import { renderConnections } from './connections';
+import { renderConnections, syncKeyForOrigin } from './connections';
 import { announce, button, captureFocus, clear, el, restoreFocus } from './dom';
 import { renderActions, renderBackup, renderLiveCheck, renderProfile, renderReports } from './sections';
 import { BASE_TITLE, builtinCardProblem, draftSelector, isDirty, store, UNSAVED_NOTICE } from './state';
@@ -76,7 +77,7 @@ function syncFromStorage(): void {
     }
     // The echo of this page's own Save: nothing new to show, and a redraw
     // would wipe the "Saved." line.
-    if (JSON.stringify(fresh) === store.savedSnapshot) return;
+    if (sameSettingsSnapshot(fresh, JSON.parse(store.savedSnapshot) as Settings)) return;
     store.settings = fresh;
     store.savedSnapshot = JSON.stringify(fresh);
     if (!fresh.connections.some((c) => c.id === store.expandedConnectionId)) {
@@ -257,6 +258,7 @@ async function save(saveBtn: HTMLButtonElement): Promise<void> {
 
     for (const connection of store.settings.connections) {
       connection.baseUrl = normalizeBaseUrl(connection.baseUrl);
+      syncKeyForOrigin(connection);
     }
 
     store.settings.shortcutOrigins = [

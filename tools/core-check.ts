@@ -414,6 +414,101 @@ console.log('\nstorage & presets:');
   };
   check('shortcutConflicts detects duplicate chords', shortcutConflicts(withShortcuts).get('Alt+Shift+KeyG')?.length === 2);
   check('shortcutBindings deduplicates conflicting chords', shortcutBindings(withShortcuts).length === 1);
+
+  // Refused legacy chords (e.g. Ctrl+Alt+KeyV / Ctrl+KeyV) must be dropped by shortcutBindings.
+  const legacyShortcuts = defaultSettings();
+  legacyShortcuts.connections = [makeConn({ id: 'c1' })];
+  legacyShortcuts.activeConnectionId = 'c1';
+  legacyShortcuts.builtInOverrides = {
+    'fix-grammar': { shortcut: 'Ctrl+Alt+KeyV' },
+    'improve-writing': { shortcut: 'Ctrl+KeyV' },
+    translate: { shortcut: 'Alt+Shift+KeyR' },
+  };
+  const validLegacyBindings = shortcutBindings(legacyShortcuts);
+  check(
+    'shortcutBindings drops legacy refused chords while keeping valid chords',
+    validLegacyBindings.length === 1 && validLegacyBindings[0]?.actionId === 'translate',
+    JSON.stringify(validLegacyBindings),
+  );
+
+  // Concurrent Settings tabs saving must not lose providers, keys, edits, or deletions.
+  {
+    const cA = makeConn({ id: 'ca', label: 'A', apiKey: 'sk-a' });
+    const cB = makeConn({ id: 'cb', label: 'B', apiKey: 'sk-b' });
+    const tabLoaded = { ...defaultSettings(), connections: [structuredClone(cA), structuredClone(cB)], activeConnectionId: 'ca' };
+
+    // Case 1: Tab B adds a provider + API key and saves; Tab A changes an unrelated setting and saves.
+    const tabAEdited1 = structuredClone(tabLoaded);
+    tabAEdited1.profile.styleGuide = 'Keep it concise.';
+    const tabBStored1 = structuredClone(tabLoaded);
+    const cC = makeConn({ id: 'cc', label: 'C', apiKey: 'sk-c' });
+    tabBStored1.connections.push(structuredClone(cC));
+    mergeOnSave(tabAEdited1, tabLoaded, tabBStored1);
+    check(
+      'mergeOnSave keeps provider+key added by Tab B alongside Tab A unrelated edit',
+      tabAEdited1.profile.styleGuide === 'Keep it concise.' &&
+        tabAEdited1.connections.some((c) => c.id === 'cc' && c.apiKey === 'sk-c'),
+      JSON.stringify(tabAEdited1.connections.map((c) => [c.id, c.apiKey])),
+    );
+
+    // Case 2: Tab A deletes a provider that was in loaded -> deletion is NOT resurrected.
+    const tabAEdited2 = structuredClone(tabLoaded);
+    tabAEdited2.connections = [structuredClone(cA)];
+    mergeOnSave(tabAEdited2, tabLoaded, structuredClone(tabLoaded));
+    check(
+      'mergeOnSave keeps Tab A deletion of a loaded provider',
+      tabAEdited2.connections.length === 1 && tabAEdited2.connections[0]?.id === 'ca',
+      JSON.stringify(tabAEdited2.connections.map((c) => c.id)),
+    );
+
+    // Case 3: Tab B deletes a provider that Tab A did not touch -> deletion is kept; if Tab A edited it, Tab A edit is kept.
+    const tabAEdited3 = structuredClone(tabLoaded);
+    const tabBStored3 = structuredClone(tabLoaded);
+    tabBStored3.connections = [structuredClone(cA)];
+    mergeOnSave(tabAEdited3, tabLoaded, tabBStored3);
+    check(
+      'mergeOnSave keeps Tab B deletion when Tab A did not touch the provider',
+      tabAEdited3.connections.length === 1 && tabAEdited3.connections[0]?.id === 'ca',
+      JSON.stringify(tabAEdited3.connections.map((c) => c.id)),
+    );
+
+    const tabAEdited3b = structuredClone(tabLoaded);
+    tabAEdited3b.connections[1]!.label = 'Edited B';
+    mergeOnSave(tabAEdited3b, tabLoaded, tabBStored3);
+    check(
+      'mergeOnSave keeps Tab A edited provider even if Tab B deleted it',
+      tabAEdited3b.connections.some((c) => c.id === 'cb' && c.label === 'Edited B'),
+      JSON.stringify(tabAEdited3b.connections.map((c) => [c.id, c.label])),
+    );
+
+    // Case 4: Tab B edits a provider/key that Tab A did not touch -> Tab B edit survives; fallbackConnectionIds 3-way merged.
+    const tabAEdited4 = structuredClone(tabLoaded);
+    tabAEdited4.fallbackConnectionIds = ['cb'];
+    const tabBStored4 = structuredClone(tabLoaded);
+    tabBStored4.connections[0]!.apiKey = 'sk-a-updated';
+    tabBStored4.connections.push(structuredClone(cC));
+    tabBStored4.fallbackConnectionIds = ['cc'];
+    mergeOnSave(tabAEdited4, tabLoaded, tabBStored4);
+    check(
+      'mergeOnSave updates untouched provider with Tab B edit and 3-way merges fallbackConnectionIds',
+      tabAEdited4.connections[0]?.apiKey === 'sk-a-updated' &&
+        tabAEdited4.fallbackConnectionIds.includes('cb') &&
+        tabAEdited4.fallbackConnectionIds.includes('cc'),
+      JSON.stringify({ key: tabAEdited4.connections[0]?.apiKey, fallbacks: tabAEdited4.fallbackConnectionIds }),
+    );
+
+    // Case 5: Import (preserveFrameOrigins: true) replaces the provider list without re-adding old stored providers.
+    const imported = structuredClone(tabLoaded);
+    imported.connections = [structuredClone(cC)];
+    imported.activeConnectionId = 'cc';
+    imported.fallbackConnectionIds = [];
+    mergeOnSave(imported, tabLoaded, tabBStored1, { preserveFrameOrigins: true });
+    check(
+      'mergeOnSave with preserveFrameOrigins replaces provider list without re-adding old stored providers',
+      imported.connections.length === 1 && imported.connections[0]?.id === 'cc',
+      JSON.stringify(imported.connections.map((c) => c.id)),
+    );
+  }
 }
 
 console.log('\nproviders — URL, headers, validation, abort:');
@@ -1213,6 +1308,30 @@ console.log('\nAPI keys across the move from sync, and on every save:');
   toSave.connections[0]!.apiKey = '';
   await saveSettings(toSave);
   check('saving with every key cleared removes the key record', !(KEYS in saving.local.data), JSON.stringify(saving.local.data[KEYS]));
+
+  // migrateConnection drops out-of-range / NaN temperature while preserving valid values.
+  const tempSettings = {
+    ...defaultSettings(),
+    apiKeysLocal: true,
+    connections: [
+      makeConn({ id: 't-high', temperature: 3 }),
+      makeConn({ id: 't-low', temperature: -0.5 }),
+      makeConn({ id: 't-nan', temperature: Number.NaN }),
+      makeConn({ id: 't-zero', temperature: 0 }),
+      makeConn({ id: 't-mid', temperature: 0.7 }),
+      makeConn({ id: 't-two', temperature: 2 }),
+    ],
+    activeConnectionId: 't-zero',
+  };
+  install({}, { [SETTINGS_STORAGE_KEY]: tempSettings });
+  const tempLoaded = await loadSettings();
+  const byTempId = new Map(tempLoaded.connections.map((c) => [c.id, c]));
+  check('loadSettings drops stored temperature: 3', !('temperature' in byTempId.get('t-high')!), JSON.stringify(byTempId.get('t-high')));
+  check('loadSettings drops stored temperature: -0.5', !('temperature' in byTempId.get('t-low')!), JSON.stringify(byTempId.get('t-low')));
+  check('loadSettings drops stored temperature: NaN', !('temperature' in byTempId.get('t-nan')!), JSON.stringify(byTempId.get('t-nan')));
+  check('loadSettings preserves stored temperature: 0', byTempId.get('t-zero')?.temperature === 0, String(byTempId.get('t-zero')?.temperature));
+  check('loadSettings preserves stored temperature: 0.7', byTempId.get('t-mid')?.temperature === 0.7, String(byTempId.get('t-mid')?.temperature));
+  check('loadSettings preserves stored temperature: 2', byTempId.get('t-two')?.temperature === 2, String(byTempId.get('t-two')?.temperature));
 
   globals.chrome = before;
 }

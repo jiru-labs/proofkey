@@ -2,7 +2,7 @@ import { getPreset, liveModel, PRESETS } from './presets';
 import { ACTIONS_ON_BUILTIN_MODEL } from './providers/chromeBuiltin';
 import { ACTIONS_ON_IN_BROWSER_MODEL } from './providers/inBrowserModel';
 import { BUILT_IN_ACTIONS, DEFAULT_ACTION_ID, emptyProfile } from './prompts';
-import { parseChord, type ShortcutBinding } from './shortcuts';
+import { chordProblem, parseChord, type ShortcutBinding } from './shortcuts';
 import type { Connection, PresetId, Settings, WritingAction } from './types';
 
 export const SCHEMA_VERSION = 1;
@@ -149,8 +149,12 @@ function derivedDirectOrigins(
 function migrateConnection(stored: Connection): Connection {
   const partial = stored as Partial<Connection>;
   const preset = getPreset(stored.presetId);
+  const { temperature, ...rest } = stored;
+  const validTemperature =
+    typeof temperature === 'number' && Number.isFinite(temperature) && temperature >= 0 && temperature <= 2;
   return {
-    ...stored,
+    ...rest,
+    ...(validTemperature ? { temperature } : {}),
     label: partial.label ?? preset.label,
     apiKey: partial.apiKey ?? '',
     authStyle: partial.authStyle ?? preset.authStyle,
@@ -305,21 +309,47 @@ export function mergeOnSave(
   if (liveCheck.capitaliseSentences === loaded.liveCheck.capitaliseSentences) {
     liveCheck.capitaliseSentences = stored.liveCheck.capitaliseSentences;
   }
+  if (!options.preserveFrameOrigins) {
+    const loadedById = new Map(loaded.connections.map((c) => [c.id, c]));
+    const storedById = new Map(stored.connections.map((c) => [c.id, c]));
+    const kept: Connection[] = [];
+    for (const conn of edited.connections) {
+      const before = loadedById.get(conn.id);
+      const now = storedById.get(conn.id);
+      const untouched = before !== undefined && JSON.stringify(conn) === JSON.stringify(before);
+      if (before && !now && untouched) continue;
+      if (before && now) {
+        if (untouched && JSON.stringify(now) !== JSON.stringify(before)) {
+          for (const key of Object.keys(conn) as (keyof Connection)[]) {
+            if (!(key in now)) delete conn[key];
+          }
+          Object.assign(conn, structuredClone(now));
+        } else if (conn.model === before.model && now.model !== before.model) {
+          conn.model = now.model;
+        }
+      }
+      kept.push(conn);
+    }
+    const editedIds = new Set(kept.map((c) => c.id));
+    for (const conn of stored.connections) {
+      if (!loadedById.has(conn.id) && !editedIds.has(conn.id)) {
+        kept.push(structuredClone(conn));
+      }
+    }
+    edited.connections = kept;
+    const finalIds = new Set(edited.connections.map((c) => c.id));
+    edited.fallbackConnectionIds = merge(
+      stored.fallbackConnectionIds,
+      loaded.fallbackConnectionIds,
+      edited.fallbackConnectionIds,
+    ).filter((id) => finalIds.has(id));
+  }
   // The toolbar popup switches the active connection; a Settings tab opened before that must not switch it back.
   if (
     edited.activeConnectionId === loaded.activeConnectionId &&
     edited.connections.some((c) => c.id === stored.activeConnectionId)
   ) {
     edited.activeConnectionId = stored.activeConnectionId;
-  }
-  const loadedById = new Map(loaded.connections.map((c) => [c.id, c]));
-  const storedById = new Map(stored.connections.map((c) => [c.id, c]));
-  for (const conn of edited.connections) {
-    const before = loadedById.get(conn.id);
-    const now = storedById.get(conn.id);
-    if (before && now && conn.model === before.model && now.model !== before.model) {
-      conn.model = now.model;
-    }
   }
 }
 
@@ -468,7 +498,8 @@ export function shortcutBindings(settings: Settings): ShortcutBinding[] {
 
   for (const action of offeredActions(settings)) {
     if (!action.shortcut) continue;
-    if (!parseChord(action.shortcut)) continue;
+    const chord = parseChord(action.shortcut);
+    if (!chord || chordProblem(chord) !== null) continue;
     // First one wins, matching the order the options page lists conflicts in.
     if (claimed.has(action.shortcut)) continue;
     claimed.add(action.shortcut);
@@ -516,6 +547,41 @@ export function setActionShortcut(settings: Settings, id: string, chord: string 
   // be, and the empty objects would only clutter an exported settings file.
   if (Object.keys(override).length > 0) settings.builtInOverrides[id] = override;
   else delete settings.builtInOverrides[id];
+}
+
+/** Whether a built-in action's prompt is overridden (even when cleared to empty). */
+export function isBuiltInPromptOverridden(settings: Settings, id: string): boolean {
+  return settings.builtInOverrides[id]?.systemPrompt !== undefined;
+}
+
+/** Removes a built-in prompt override and drops the entry if nothing else is overridden. */
+export function clearBuiltInPromptOverride(settings: Settings, id: string): void {
+  const existing = settings.builtInOverrides[id];
+  if (!existing) return;
+  const override = { ...existing };
+  delete override.systemPrompt;
+  if (Object.keys(override).length > 0) settings.builtInOverrides[id] = override;
+  else delete settings.builtInOverrides[id];
+}
+
+function canonicalValue(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(canonicalValue);
+  if (value && typeof value === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const key of Object.keys(value as Record<string, unknown>).sort()) {
+      const entry = (value as Record<string, unknown>)[key];
+      if (entry !== undefined) out[key] = canonicalValue(entry);
+    }
+    return out;
+  }
+  return value;
+}
+
+/** Compares two Settings snapshots canonically, ignoring `apiKeysLocal`. */
+export function sameSettingsSnapshot(a: Settings, b: Settings): boolean {
+  const { apiKeysLocal: _a, ...restA } = a;
+  const { apiKeysLocal: _b, ...restB } = b;
+  return JSON.stringify(canonicalValue(restA)) === JSON.stringify(canonicalValue(restB));
 }
 
 /** Preset rows split into the two option-page groups. */

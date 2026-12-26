@@ -5,7 +5,9 @@ import { getPreset } from '../core/presets';
 import { BUILT_IN_ACTIONS, DEFAULT_ACTION_ID, VARIETIES } from '../core/prompts';
 import { suggestChord } from '../core/shortcuts';
 import {
+  clearBuiltInPromptOverride,
   defaultSettings,
+  isBuiltInPromptOverridden,
   newConnectionId,
   normalizeSettings,
   resolveActions,
@@ -168,7 +170,7 @@ export function renderActions(): HTMLElement {
 
   for (const action of actions) {
     const isBuiltIn = action.builtIn;
-    const overridden = isBuiltIn && !!store.settings.builtInOverrides[action.id]?.systemPrompt;
+    const overridden = isBuiltIn && isBuiltInPromptOverridden(store.settings, action.id);
     const conflicted = !!action.shortcut && conflicts.has(action.shortcut);
 
     // The box sits outside <summary>, drawn over its row (options.css): a
@@ -277,7 +279,7 @@ export function renderActions(): HTMLElement {
                   'Reset to default',
                   'Confirm reset',
                   () => {
-                    delete store.settings.builtInOverrides[action.id]?.systemPrompt;
+                    clearPromptOverride(action.id);
                     store.pendingFocusSelector = `[data-action-prompt-for="${CSS.escape(action.id)}"]`;
                     store.render();
                   },
@@ -442,11 +444,15 @@ function setActionEnabled(id: string, isBuiltIn: boolean, enabled: boolean): voi
   }
 }
 
+function clearPromptOverride(id: string): void {
+  clearBuiltInPromptOverride(store.settings, id);
+}
+
 function setActionPrompt(id: string, isBuiltIn: boolean, systemPrompt: string): void {
   if (isBuiltIn) {
     const original = BUILT_IN_ACTIONS.find((a) => a.id === id);
     if (original && original.systemPrompt === systemPrompt) {
-      delete store.settings.builtInOverrides[id]?.systemPrompt;
+      clearPromptOverride(id);
       return;
     }
     store.settings.builtInOverrides[id] = { ...store.settings.builtInOverrides[id], systemPrompt };
