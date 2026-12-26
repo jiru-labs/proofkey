@@ -313,6 +313,18 @@ const realAccentOk =
   realAccentBefore.slice(realAccentChanges[0]!.start, realAccentChanges[0]!.end) === 'Tieng' &&
   realAccentCat === 'Accent';
 console.log(`  ${realAccentOk ? 'PASS' : 'FAIL'}  a real accent change beside NFD text is still one Accent change (got ${JSON.stringify(realAccentChanges)} ${realAccentCat})`);
+const nbspChanges = diffWords('Le\u00a0chat est là.', 'Le chat est là.');
+const nbspOk = nbspChanges !== null && nbspChanges.length === 0;
+console.log(`  ${nbspOk ? 'PASS' : 'FAIL'}  NBSP "Le\\u00a0chat est là." vs plain space yields no change (got ${JSON.stringify(nbspChanges)})`);
+const nbspEditBefore = 'Le\u00a0chat est la.';
+const nbspEditChanges = diffWords(nbspEditBefore, 'Le chat est là.') ?? [];
+const nbspEditOk =
+  nbspEditChanges.length === 1 &&
+  nbspEditBefore.slice(nbspEditChanges[0]!.start, nbspEditChanges[0]!.end) === 'la.' &&
+  nbspEditChanges[0]!.start === 12 &&
+  nbspEditChanges[0]!.end === 15 &&
+  nbspEditChanges[0]!.replacement === 'là.';
+console.log(`  ${nbspEditOk ? 'PASS' : 'FAIL'}  a real edit beside NBSP keeps exact source offsets (got ${JSON.stringify(nbspEditChanges)})`);
 
 // The edges callers rely on: an empty list means nothing to apply, null means
 // replace the field wholesale, and a label for spans the diff itself never cuts.
@@ -344,6 +356,6 @@ edge('a two-letter word is never corrected automatically', !autoFixable('si', 'i
 edge('nor a word whose punctuation moves', !autoFixable('teh,', 'the.', 'Spelling'));
 edge('nor a change labelled anything but Accent, Capitalisation or Spelling', !autoFixable('go', 'goes', 'Word form'));
 
-const finalTotal = total + (longOk ? 0 : 1) + (punctOk ? 0 : 1) + capFailures + (nfdOk ? 0 : 1) + (realAccentOk ? 0 : 1) + edgeFailures;
+const finalTotal = total + (longOk ? 0 : 1) + (punctOk ? 0 : 1) + capFailures + (nfdOk ? 0 : 1) + (realAccentOk ? 0 : 1) + (nbspOk ? 0 : 1) + (nbspEditOk ? 0 : 1) + edgeFailures;
 console.log(finalTotal === 0 ? '\nDiff checks passed.' : `\n${finalTotal} FAILED`);
 process.exit(finalTotal === 0 ? 0 : 1);

@@ -160,6 +160,27 @@ function profileWith(overrides: Partial<WritingProfile>): WritingProfile {
 const translateAction = BUILT_IN_ACTIONS.find((action) => action.id === 'translate');
 if (!translateAction) throw new Error('translate is no longer a built-in action');
 
+const fixForMixture = BUILT_IN_ACTIONS.find((action) => action.id === 'fix-grammar')!;
+{
+  const partsWithEscapes = [
+    { passage: 'Ends with slash\\', language: 'English' },
+    { passage: 'Has\ttab', language: 'Spanish' },
+  ];
+  const mixturePrompt = composeSystemPrompt(fixForMixture, emptyProfile(), 'Ends with slash\\ Has\ttab', [], partsWithEscapes);
+  const slashLine = mixturePrompt.split('\n').find((line) => line.endsWith('(English)')) ?? '';
+  const tabLine = mixturePrompt.split('\n').find((line) => line.endsWith('(Spanish)')) ?? '';
+  const parsePartJson = (line: string, lang: string): string | null => {
+    const raw = line.slice(2, line.length - ` (${lang})`.length);
+    try {
+      return JSON.parse(raw) as string;
+    } catch {
+      return null;
+    }
+  };
+  equal('mixture parts list formats trailing backslash as valid JSON string', parsePartJson(slashLine, 'English'), 'Ends with slash\\');
+  equal('mixture parts list formats tab as valid JSON string', parsePartJson(tabLine, 'Spanish'), 'Has\ttab');
+}
+
 // The two sentences of SAME_LANGUAGE_RULES, as shipped. Every built-in except
 // Translate must carry both, and exactly once — a second, independently
 // worded copy of either is how SUMMARIZE and BULLET_POINTS ended up
@@ -565,6 +586,30 @@ console.log('\nNumbered Expand — clause-mixed expansion contract:');
       ['Ich schicke dir die Datei morgen früh.', 'but please do not share it with anyone yet.'],
     ),
     'Ich schicke dir die Datei morgen früh, but please do not share it with anyone yet.',
+  );
+  equal(
+    'reassembleExpandedClauses keeps ! before comma + lowercase continuation',
+    reassembleExpandedClauses(
+      '',
+      [
+        { text: 'Ya llegué', language: 'Spanish', trailing: ', ' },
+        { text: 'I am waiting downstairs', language: 'English', trailing: '.' },
+      ],
+      ['¡Ya llegué!', 'te espero abajo.'],
+    ),
+    '¡Ya llegué! te espero abajo.',
+  );
+  equal(
+    'reassembleExpandedClauses keeps ? before comma + lowercase continuation',
+    reassembleExpandedClauses(
+      '',
+      [
+        { text: 'Ya llegaste', language: 'Spanish', trailing: ', ' },
+        { text: 'I am waiting downstairs', language: 'English', trailing: '.' },
+      ],
+      ['¿Ya llegaste?', 'te espero abajo.'],
+    ),
+    '¿Ya llegaste? te espero abajo.',
   );
   equal(
     'reassembleExpandedClauses keeps period and drops comma before capitalised continuation',

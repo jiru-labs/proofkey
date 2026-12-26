@@ -163,6 +163,21 @@ export async function getJson(
   return requestJson(connection, url, { method: 'GET', headers }, signal);
 }
 
+const sentAborts = new WeakSet<object>();
+
+function markSentAbort(reason: unknown): DOMException {
+  const message =
+    reason instanceof Error ? reason.message : typeof reason === 'string' && reason ? reason : 'Request cancelled.';
+  const marked = new DOMException(message, 'AbortError');
+  sentAborts.add(marked);
+  return marked;
+}
+
+/** Whether an `AbortError` came from an in-flight POST that already left `fetch`. */
+export function abortReachedProvider(error: unknown): boolean {
+  return typeof error === 'object' && error !== null && sentAborts.has(error);
+}
+
 async function requestJson(
   connection: Connection,
   url: string,
@@ -176,7 +191,9 @@ async function requestJson(
   let response: Response;
   let payload: unknown;
   let answered = false;
+  let sent = false;
   try {
+    sent = true;
     response = await fetch(url, { ...init, signal: combined });
     answered = true;
     payload = await readBody(response);
@@ -184,7 +201,9 @@ async function requestJson(
     // Caller-initiated aborts must propagate unwrapped so `runCompletion` stops
     // instead of treating cancellation as a provider failure and hitting backups.
     if (signal?.aborted) {
-      throw signal.reason ?? (cause instanceof Error ? cause : new DOMException('Request cancelled.', 'AbortError'));
+      const reason = signal.reason ?? (cause instanceof Error ? cause : new DOMException('Request cancelled.', 'AbortError'));
+      if (sent && (init.method ?? '').toUpperCase() === 'POST') throw markSentAbort(reason);
+      throw reason;
     }
     // A timed-out request was sent and may still be running, so it counts as sent.
     const timedOut = cause instanceof DOMException && cause.name === 'TimeoutError';
@@ -224,8 +243,15 @@ export function providerWords(text: string, connection: Connection, max = 300): 
 
 function redactKey(message: string, apiKey: string | undefined): string {
   const key = apiKey?.trim();
-  if (!key || key.length < 6 || !message.includes(key)) return message;
-  return message.split(key).join('[redacted]');
+  if (!key || key.length < 6) return message;
+  const variants = new Set([key, encodeURIComponent(key), new URLSearchParams({ k: key }).toString().slice(2)]);
+  let out = message;
+  for (const variant of [...variants].sort((a, b) => b.length - a.length)) {
+    if (variant.length >= 6 && out.includes(variant)) {
+      out = out.split(variant).join('[redacted]');
+    }
+  }
+  return out;
 }
 
 async function readBody(response: Response): Promise<unknown> {

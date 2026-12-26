@@ -5,7 +5,7 @@ import * as chatCompletions from './chatCompletions';
 import * as chromeBuiltin from './chromeBuiltin';
 import * as inBrowser from './inBrowser';
 import * as responses from './responses';
-import { ProviderError, type CompletionRequest, type CompletionResult } from './request';
+import { abortReachedProvider, ProviderError, type CompletionRequest, type CompletionResult } from './request';
 
 export { ProviderError } from './request';
 export type { CompletionRequest, CompletionResult } from './request';
@@ -67,7 +67,7 @@ function isOnDevice(connection: Connection): boolean {
 /** Whether a failed request on a network transport got as far as the provider. */
 function reachedProvider(connection: Connection, error: unknown): boolean {
   if (isOnDevice(connection)) return false;
-  if (error instanceof DOMException && error.name === 'AbortError') return false;
+  if (error instanceof DOMException && error.name === 'AbortError') return abortReachedProvider(error);
   return !(error instanceof ProviderError && error.notSent);
 }
 
@@ -176,7 +176,10 @@ export async function runCompletion(
       answered(connection.id, result);
       return { ...result, connection, fallbackErrors: failures };
     } catch (error) {
-      if (error instanceof DOMException && error.name === 'AbortError') throw error;
+      if (error instanceof DOMException && error.name === 'AbortError') {
+        if (reachedProvider(connection, error)) note({ connectionId: connection.id });
+        throw error;
+      }
       if (reachedProvider(connection, error)) note({ connectionId: connection.id });
       let message = error instanceof Error ? error.message : String(error);
       if (mayBeRetiredModel(error)) {
@@ -187,7 +190,10 @@ export async function runCompletion(
             return { ...moved, fallbackErrors: failures };
           }
         } catch (retryError) {
-          if (retryError instanceof DOMException && retryError.name === 'AbortError') throw retryError;
+          if (retryError instanceof DOMException && retryError.name === 'AbortError') {
+            if (reachedProvider(connection, retryError)) note({ connectionId: connection.id });
+            throw retryError;
+          }
           // Only the replacement's own request throws here: a failed catalogue lookup is swallowed above.
           if (reachedProvider(connection, retryError)) note({ connectionId: connection.id });
           // The replacement failed too; its reason is the current one.

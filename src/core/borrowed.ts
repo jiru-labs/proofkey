@@ -50,7 +50,7 @@ function words(list: string): ReadonlySet<string> {
   return new Set(list.split(' '));
 }
 
-const WORD = /\p{L}+(?:['’]\p{L}+)?/gu;
+const WORD = /[\p{L}\p{M}]+(?:['’][\p{L}\p{M}]+)?/gu;
 
 /**
  * The language whose short common words the text uses most, or undefined when
@@ -58,7 +58,7 @@ const WORD = /\p{L}+(?:['’]\p{L}+)?/gu;
  * first, so a text the counts cannot place is never searched for English.
  */
 export function baseLanguage(text: string): string | undefined {
-  const tokens = (text.match(WORD) ?? []).map((token) => token.toLowerCase());
+  const tokens = (text.match(WORD) ?? []).map((token) => token.normalize('NFC').toLowerCase());
   let best: string | undefined;
   let bestHits = 0;
   for (const [language, list] of Object.entries(FUNCTION_WORDS)) {
@@ -98,7 +98,7 @@ const NOT_ENGLISH_LETTER = /[^\P{Script=Latin}a-z]/u;
 export function foreignWordsInEnglish(text: string): string[] {
   const found = new Map<string, string>();
   for (const token of text.match(WORD) ?? []) {
-    const word = token.toLowerCase().replace(/[‘’ʼ]/g, "'");
+    const word = token.normalize('NFC').toLowerCase().replace(/[‘’ʼ]/g, "'");
     if (!found.has(word) && (NOT_ENGLISH.has(word) || NOT_ENGLISH_LETTER.test(word))) found.set(word, token);
   }
   return [...found.values()];
@@ -137,7 +137,7 @@ const MAX_PART_LENGTH = 200;
 const SHARED_WITH_ENGLISH = words('in was so am an as on me he');
 /** Contractions, which no other of the five languages writes: a short clause has little else. */
 const ENGLISH_CONTRACTIONS = words("i'm i'll i've i'd don't doesn't didn't can't won't isn't aren't wasn't it's that's there's we're you're they're let's");
-const WHOLE_WORD = /^\p{L}+(?:['’]\p{L}+)?$/u;
+const WHOLE_WORD = /^[\p{L}\p{M}]+(?:['’][\p{L}\p{M}]+)?$/u;
 
 /**
  * The language of one clause, only when its short common words leave no doubt:
@@ -154,7 +154,13 @@ function clauseLanguage(clause: string): string | undefined {
   const tokens = new Set(
     clause
       .split(/\s+/)
-      .map((token) => token.replace(/^[\p{P}\p{S}]+|[\p{P}\p{S}]+$/gu, '').replace(/[‘’ʼ]/g, "'").toLowerCase())
+      .map((token) =>
+        token
+          .normalize('NFC')
+          .replace(/^[\p{P}\p{S}]+|[\p{P}\p{S}]+$/gu, '')
+          .replace(/[‘’ʼ]/g, "'")
+          .toLowerCase(),
+      )
       .filter((token) => WHOLE_WORD.test(token)),
   );
   const count = (list: ReadonlySet<string>) => [...tokens].filter((token) => list.has(token));
@@ -230,12 +236,14 @@ export function splitMixedClauses(text: string): { lead: string; segments: Claus
   const languages = new Set(located.map((item) => item.language));
   if (languages.size !== 2 || !languages.has('en')) return undefined;
 
-  // Merge adjacent clauses of the same language only within a single line so
-  // paragraph breaks stay intact in `trailing` and no numbered line has `\n`.
+  // Merge adjacent clauses of the same language only within a single line and
+  // with no unclassified prose between them, so paragraph breaks stay intact in
+  // `trailing` and unclassified clauses are never swallowed.
   const merged: Array<{ start: number; end: number; language: string }> = [];
   for (const item of located) {
     const prev = merged[merged.length - 1];
-    if (prev && prev.language === item.language && !text.slice(prev.end, item.start).includes('\n')) {
+    const gap = prev ? text.slice(prev.end, item.start) : '';
+    if (prev && prev.language === item.language && !gap.includes('\n') && !/\p{L}/u.test(gap)) {
       prev.end = item.end;
     } else {
       merged.push({ ...item });
@@ -281,7 +289,13 @@ export function lostMixture(text: string, rewrite: string): boolean {
   if (!code) return false;
   const tokens = rewrite
     .split(/\s+/)
-    .map((token) => token.replace(/^[\p{P}\p{S}]+|[\p{P}\p{S}]+$/gu, '').replace(/[‘’ʼ]/g, "'").toLowerCase())
+    .map((token) =>
+      token
+        .normalize('NFC')
+        .replace(/^[\p{P}\p{S}]+|[\p{P}\p{S}]+$/gu, '')
+        .replace(/[‘’ʼ]/g, "'")
+        .toLowerCase(),
+    )
     // `a`, `do`, `no`, `son`, `hat`, `bin`, `die` are English words as well as
     // function words of French, Spanish, Portuguese or German: counted, an
     // all-English rewrite read as keeping the other language.
@@ -303,7 +317,7 @@ export function borrowedWords(text: string, lexicon: Lexicon): string[] {
 
   const found = new Map<string, string>();
   for (const token of text.match(WORD) ?? []) {
-    const word = token.toLowerCase();
+    const word = token.normalize('NFC').toLowerCase();
     if (found.has(word) || !/^[a-z]{3,}$/.test(word)) continue;
     const i = indexOf(lexicon.english, word);
     if (i >= 0 && (mask[i >> 3]! >> (i & 7)) & 1) found.set(word, token);

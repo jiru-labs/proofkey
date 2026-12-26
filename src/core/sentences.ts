@@ -79,8 +79,8 @@ function endsSentence(value: string, dot: number): boolean {
   let begin = dot;
   while (begin > 0 && !/\s/u.test(value[begin - 1]!)) begin--;
   const word = value.slice(begin, dot);
-  if (word.includes('.')) return false;
-  const core = word.replace(/^[^\p{L}\p{N}]+/u, '');
+  const core = word.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '');
+  if (word.includes('.') && /^\p{L}{1,2}(?:\.\p{L}{1,2})+$/u.test(core)) return false;
   if ([...core.replace(/[^\p{L}\p{N}]/gu, '')].length < 2) return false;
   if (begin === 0 && /^\d+$/.test(core)) return false;
   return !ABBREVIATIONS.has(core.toLowerCase());

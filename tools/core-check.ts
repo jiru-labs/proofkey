@@ -106,6 +106,9 @@ console.log('\nsentences: boundary after a period does not depend on the next ca
     JSON.stringify(texts('went well.  we stay')),
   );
   check('a trailing period at the very end adds no piece', segment('went well.').length === 1);
+  check('domain at end of sentence splits before lowercase next sentence', segment('Visit example.com. we left.').length === 2, texts('Visit example.com. we left.').join(' | '));
+  check('decimal at end of sentence splits before lowercase next sentence', segment('I paid $3.50. we left.').length === 2, texts('I paid $3.50. we left.').join(' | '));
+  check('URL at end of sentence splits before lowercase next sentence', segment('See https://example.com. it works.').length === 2, texts('See https://example.com. it works.').join(' | '));
   check('text with no punctuation is one piece', segment('no punctuation at all').length === 1);
   {
     const cjk = '这是第一句。这是第二句。 and more. 日本語です。次の文。';
@@ -127,6 +130,8 @@ console.log('\nsentences: complete sentence detection:');
     '这是第一句。',
     '¿Qué tal?',
     'Finished (finally)!',
+    'Visit example.com.',
+    'I paid $3.50.',
   ]) {
     check(`complete: ${JSON.stringify(done)}`, isSentenceComplete(done));
   }
@@ -134,6 +139,11 @@ console.log('\nsentences: complete sentence detection:');
     'I went to the store',
     'Ask Dr.',
     'See e.g.',
+    'See i.e.',
+    'At 3 p.m.',
+    'At 9 a.m.',
+    'In the U.S.',
+    'In the U.S.A.',
     'By J.',
     'Wait...',
     'Wait…',
@@ -870,6 +880,53 @@ console.log('\nproviders — every request sent is counted, failed or not:');
   cancelled.abort();
   const early = await counted([makeConn({ id: 'early' })], cancelled.signal);
   check('a request cancelled before it was sent counts nothing', early.ids === '' && sent === 0 && /AbortError/.test(early.outcome), JSON.stringify({ ...early, sent }));
+
+  // An in-flight POST aborted via AbortController counts 1 attempt on that
+  // connection and throws AbortError without falling back; pre-send with the
+  // same controller still counts 0; on-device abort still counts 0.
+  const inFlightController = new AbortController();
+  let inFlightCalls = 0;
+  globalThis.fetch = (async (_url: string | URL | Request, init?: RequestInit) => {
+    inFlightCalls++;
+    return await new Promise<Response>((_resolve, reject) => {
+      init?.signal?.addEventListener('abort', () => reject(init.signal!.reason ?? new DOMException('Aborted', 'AbortError')));
+      inFlightController.abort();
+    });
+  }) as typeof fetch;
+  const inFlight = await counted([makeConn({ id: 'inflight' }), makeConn({ id: 'backup' })], inFlightController.signal);
+  check(
+    'an in-flight POST aborted via AbortController counts 1 attempt on that connection and does not fall back',
+    inFlight.ids === 'inflight' && inFlightCalls === 1 && /AbortError/.test(inFlight.outcome),
+    JSON.stringify({ ...inFlight, inFlightCalls }),
+  );
+  // Reusing the already-aborted controller for a pre-send call must still count 0.
+  const reusedAborted = await counted([makeConn({ id: 'reused' })], inFlightController.signal);
+  check(
+    'reusing that aborted AbortController pre-send still counts 0',
+    reusedAborted.ids === '' && /AbortError/.test(reusedAborted.outcome),
+    JSON.stringify(reusedAborted),
+  );
+  // On-device abort counts 0 even if LanguageModel rejects with AbortError.
+  const nanoController = new AbortController();
+  const globalsBefore = (globalThis as { LanguageModel?: unknown }).LanguageModel;
+  (globalThis as { LanguageModel?: unknown }).LanguageModel = {
+    availability: async () => 'available',
+    create: async () => ({
+      prompt: async () => {
+        nanoController.abort();
+        throw new DOMException('Cancelled', 'AbortError');
+      },
+      destroy: () => {},
+    }),
+  };
+  const onDeviceAbort = await counted([{ ...connectionFromPreset('chrome-builtin'), id: 'nano-abort' }], nanoController.signal);
+  (globalThis as { LanguageModel?: unknown }).LanguageModel = globalsBefore;
+  check(
+    'an on-device AbortError counts 0 attempts',
+    onDeviceAbort.ids === '' && /AbortError/.test(onDeviceAbort.outcome),
+    JSON.stringify(onDeviceAbort),
+  );
+  globalThis.fetch = (async () => reply(ok)) as typeof fetch;
   const invalid = await counted([makeConn({ id: 'nokey', apiKey: '' }), makeConn({ id: 'good' })]);
   check('a connection refused locally (no key) counts nothing; its backup counts once', invalid.ids === 'good', JSON.stringify(invalid));
   globalThis.fetch = (async (url: string | URL | Request) => {

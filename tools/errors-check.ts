@@ -131,6 +131,28 @@ try {
   check('redacts apiKey from error message', !msg.includes('sk-super-secret-123456') && msg.includes('[redacted]'), msg);
 }
 
+{
+  const queryKey = 'sk-proj-ABC+DEF/GHI=';
+  const queryConn = { label: 'QuerySecret', apiKey: queryKey, authStyle: 'query', authQueryParam: 'key' } as Connection;
+  const encoded = encodeURIComponent(queryKey);
+  globalThis.fetch = (async () =>
+    new Response(
+      JSON.stringify({ error: { message: `Request to https://example.test/v1?key=${encoded} failed` } }),
+      { status: 400 },
+    )) as typeof fetch;
+  try {
+    await postJson(queryConn, 'https://example.test/v1/chat/completions', {}, {});
+    check('redacts percent-encoded query-auth apiKey from error message', false, 'no error thrown');
+  } catch (error) {
+    const msg = (error as ProviderError).message;
+    check(
+      'redacts percent-encoded query-auth apiKey from error message',
+      !msg.includes(encoded) && !msg.includes('ABC') && msg.includes('[redacted]'),
+      msg,
+    );
+  }
+}
+
 // The message is cut to 500 characters for the toast. A key the cut runs
 // through is no longer whole, so it has to be redacted before the cut.
 {

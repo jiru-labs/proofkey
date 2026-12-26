@@ -47,7 +47,12 @@ function tokenize(text: string): Token[] {
   const pattern = /\s+|\S+/g;
   let match: RegExpExecArray | null;
   while ((match = pattern.exec(text)) !== null) {
-    tokens.push({ text: match[0], key: match[0].normalize('NFC'), start: match.index, end: match.index + match[0].length });
+    tokens.push({
+      text: match[0],
+      key: match[0].replace(/\u00a0/g, ' ').normalize('NFC'),
+      start: match.index,
+      end: match.index + match[0].length,
+    });
   }
   return tokens;
 }

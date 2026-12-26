@@ -216,6 +216,58 @@ console.log('\nsplitMixedClauses — exact partitioning for numbered Expand:');
   check('borrowed words only returns undefined', splitMixedClauses('El deadline es mañana pero todavia no tengo el draft.') === undefined);
   check('fenced code block returns undefined', splitMixedClauses('Ya terminé el informe:\n```ts\nconst x = 1;\n```\nI just need to send it.') === undefined);
   check('markdown bullet list returns undefined', splitMixedClauses('- Ya terminé el informe\n- I just need to send it to Laura before lunch.') === undefined);
+  check(
+    'unclassified clause between two same-language clauses is not swallowed and returns undefined',
+    splitMixedClauses('Ya terminé el informe, I think so, pero no se si está bien, I just need to send it to Laura.') === undefined,
+  );
+}
+
+console.log('\nNFD decomposed text:');
+{
+  const rejoin = (split: NonNullable<ReturnType<typeof splitMixedClauses>>) =>
+    split.lead + split.segments.map((s) => s.text + s.trailing).join('');
+
+  const nfdForeign = 'I told her mañana works better, pero she wants to meet today'.normalize('NFD');
+  equal(
+    'foreignWordsInEnglish finds NFD mañana and pero',
+    foreignWordsInEnglish(nfdForeign),
+    ['mañana'.normalize('NFD'), 'pero'],
+  );
+
+  const nfdBorrowed = 'El menú del restaurante está bien.'.normalize('NFD');
+  equal(
+    'borrowedWords on NFD Spanish text does not falsely match accented word menú',
+    borrowedWords(nfdBorrowed, lexicon),
+    [],
+  );
+  const nfdBorrowedWithEn = 'El deadline es mañana, pero está todo listo.'.normalize('NFD');
+  equal(
+    'borrowedWords finds English word in NFD Spanish text',
+    borrowedWords(nfdBorrowedWithEn, lexicon),
+    ['deadline'],
+  );
+
+  const nfdMixed = 'Ya terminé el informe, I just need to send it to Laura before lunch.'.normalize('NFD');
+  const nfdParts = mixedClauses(nfdMixed);
+  equal(
+    'mixedClauses detects NFD Spanish + English parts',
+    nfdParts.map((p) => p.language),
+    ['Spanish', 'English'],
+  );
+  const nfdSplit = splitMixedClauses(nfdMixed);
+  check(
+    'splitMixedClauses preserves exact NFD partition invariant',
+    nfdSplit !== undefined &&
+      nfdSplit.segments.length === 2 &&
+      rejoin(nfdSplit) === nfdMixed &&
+      nfdSplit.segments[0]!.language === 'Spanish',
+    nfdSplit ? `segments=${nfdSplit.segments.length}, rejoinMatch=${rejoin(nfdSplit) === nfdMixed}` : 'undefined',
+  );
+  check(
+    'lostMixture catches lost Spanish on NFD input and NFD rewrite',
+    lostMixture(nfdMixed, 'I finished the report, I just need to send it to Laura.'.normalize('NFD')) &&
+      !lostMixture(nfdMixed, 'Ya terminé el informe; I just need to send it to Laura.'.normalize('NFD')),
+  );
 }
 
 console.log(failures === 0 ? '\nBorrowed-word checks passed.' : `\n${failures} check(s) FAILED`);
