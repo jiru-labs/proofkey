@@ -101,7 +101,6 @@ export function originMatchPattern(origin: string): string | null {
     const url = new URL(trimmed);
     if (url.protocol !== 'http:' && url.protocol !== 'https:') return null;
     if (url.pathname !== '/' || url.search !== '' || url.hash !== '' || url.username !== '' || url.password !== '') return null;
-    if (trimmed.endsWith('/')) return null;
     return `${url.origin}/*`;
   } catch {
     return null;

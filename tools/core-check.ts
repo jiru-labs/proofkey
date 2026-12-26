@@ -172,6 +172,7 @@ console.log('\nbrowser:');
   check('originMatchPattern rejects a URL with a query', originMatchPattern('https://github.com/?tab=1') === null, String(originMatchPattern('https://github.com/?tab=1')));
   check('originMatchPattern rejects a URL with a hash', originMatchPattern('https://github.com/#top') === null, String(originMatchPattern('https://github.com/#top')));
   check('originMatchPattern accepts a bare origin', originMatchPattern('https://github.com') === 'https://github.com/*', String(originMatchPattern('https://github.com')));
+  check('originMatchPattern accepts a bare origin with a trailing slash', originMatchPattern('https://github.com/') === 'https://github.com/*', String(originMatchPattern('https://github.com/')));
   check('httpOrigin rejects about:srcdoc', httpOrigin('about:srcdoc') === null);
   check('httpOrigin rejects "null"', httpOrigin('null') === null);
   check(
