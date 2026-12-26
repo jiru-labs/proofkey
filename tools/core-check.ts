@@ -66,6 +66,10 @@ console.log('\nsentences:');
   );
   check('sentenceAt end of text selects the last sentence', sentenceAt(s, s[1]!.end) === 1);
   check('sentenceKey ignores trailing whitespace', sentenceKey('Hello.  ') === sentenceKey('Hello.'));
+  check(
+    'sentenceKey distinguishes internal whitespace changes',
+    sentenceKey('I saw teh cat.') !== sentenceKey('I saw  teh cat.'),
+  );
 }
 
 console.log('\nsentences: boundary after a period does not depend on the next capital:');

@@ -201,24 +201,26 @@ export function createCard(shadow: ShadowRoot, handlers: CardHandlers): Suggesti
     position(anchor);
   }
 
-  let appliedByKey = false;
+  let swallowRepeatKey: 'Enter' | 'Escape' | null = null;
 
   const onKeydown = (event: KeyboardEvent) => {
-    // Ctrl+Enter still held down after it applied: the card is closed by now,
-    // and the repeats would send the message from under the user's finger.
-    if (appliedByKey && event.isTrusted) {
-      if (event.repeat && event.key === 'Enter') {
+    if (event.isComposing || event.keyCode === 229) return;
+    // Enter or Escape still held down after closing the card: the repeats
+    // would send the message or dismiss the page's own modal behind it.
+    if (swallowRepeatKey && event.isTrusted) {
+      if (event.repeat && event.key === swallowRepeatKey) {
         event.preventDefault();
         event.stopImmediatePropagation();
         return;
       }
-      appliedByKey = false;
+      swallowRepeatKey = null;
     }
     if (!open) return;
     if (event.key === 'Escape') {
       hide();
       event.preventDefault();
       event.stopImmediatePropagation();
+      if (event.isTrusted) swallowRepeatKey = 'Escape';
     } else if (event.key === 'Enter' && event.ctrlKey && event.isTrusted) {
       // Ctrl only: on a Mac Cmd+Enter is Gmail's own send and must reach it.
       // Everywhere else that send is Ctrl+Enter, so the page must not see this
@@ -228,7 +230,7 @@ export function createCard(shadow: ShadowRoot, handlers: CardHandlers): Suggesti
       // suggestion into the user's text.
       event.preventDefault();
       event.stopImmediatePropagation();
-      appliedByKey = true;
+      swallowRepeatKey = 'Enter';
       handlers.apply(open);
       hide();
     }

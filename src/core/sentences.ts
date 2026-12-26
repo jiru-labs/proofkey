@@ -126,7 +126,7 @@ export function sentenceAt(sentences: Sentence[], caret: number): number {
  * space after a finished sentence does not re-send it.
  */
 export function sentenceKey(text: string): string {
-  const normalised = text.trim().replace(/\s+/g, ' ');
+  const normalised = text.trim();
   let hash = 5381;
   for (let i = 0; i < normalised.length; i++) {
     hash = ((hash << 5) + hash + normalised.charCodeAt(i)) | 0;

@@ -33,6 +33,23 @@ export interface FrameWatcher {
   destroy(): void;
 }
 
+/** Origin of the document a frame was pointed at, when it is one worth asking about. */
+function frameOrigin(frame: HTMLIFrameElement): string | null {
+  const src = frame.getAttribute('src');
+  if (!src) return null;
+  try {
+    // Against the document the frame is in, which for a nested one is not this.
+    const url = new URL(src, frame.baseURI);
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') return null;
+    // A same-origin frame is reached by the registration already, and if it
+    // is not, the missing piece is not a grant.
+    if (url.origin === location.origin) return null;
+    return url.origin;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * The frame focus is in, followed down through frames on this page's own
  * origin to the first one this script cannot read into. A webmail can frame
@@ -48,6 +65,9 @@ export function innermostFocusedFrame(): HTMLIFrameElement | null {
     // Null for a frame on another origin.
     const inner = frame.contentDocument;
     if (!inner) return frame;
+    // A newly inserted cross-origin iframe still exposes initial about:blank
+    // synchronously before navigation commits.
+    if (inner.URL === 'about:blank' && frameOrigin(frame)) return frame;
     element = inner.activeElement;
     while (element?.shadowRoot?.activeElement) element = element.shadowRoot.activeElement;
   }
@@ -59,25 +79,8 @@ export function createFrameWatcher(shadow: ShadowRoot): FrameWatcher {
   let active = false;
   const offered = new Set<string>();
 
-  /** Origin of the document a frame was pointed at, when it is one worth asking about. */
-  function originOf(frame: HTMLIFrameElement): string | null {
-    const src = frame.getAttribute('src');
-    if (!src) return null;
-    try {
-      // Against the document the frame is in, which for a nested one is not this.
-      const url = new URL(src, frame.baseURI);
-      if (url.protocol !== 'http:' && url.protocol !== 'https:') return null;
-      // A same-origin frame is reached by the registration already, and if it
-      // is not, the missing piece is not a grant.
-      if (url.origin === location.origin) return null;
-      return url.origin;
-    } catch {
-      return null;
-    }
-  }
-
   async function offer(frame: HTMLIFrameElement, force = false): Promise<void> {
-    const origin = originOf(frame);
+    const origin = frameOrigin(frame);
     if (!origin || (!force && offered.has(origin))) return;
 
     const answer = await askWorker<FrameOffer>({ type: 'proofkey:frame-offer', origin });
@@ -133,8 +136,8 @@ export function createFrameWatcher(shadow: ShadowRoot): FrameWatcher {
     if (!active) return;
     setTimeout(() => {
       if (!active) return;
-      const element = deepActiveElement();
-      if (element instanceof HTMLIFrameElement) void offer(element);
+      const frame = innermostFocusedFrame();
+      if (frame) void offer(frame);
     }, 0);
   };
 

@@ -27,9 +27,9 @@ import { diffWords, type Change } from '../core/diff';
 type TextInput = HTMLInputElement | HTMLTextAreaElement;
 
 export type EditTarget =
-  | { kind: 'input'; node: TextInput; start: number; end: number; text: string }
+  | { kind: 'input'; node: TextInput; start: number; end: number; text: string; context?: { before: string; after: string } }
   /** Offsets index the flattened text of the editable host, not the DOM. */
-  | { kind: 'contenteditable'; node: HTMLElement; start: number; end: number; text: string }
+  | { kind: 'contenteditable'; node: HTMLElement; start: number; end: number; text: string; context?: { before: string; after: string } }
   /**
    * Selected page text we can read but not write back to. `range` is a copy of
    * the selection, so a result can be shown beside the text it is about even
@@ -42,7 +42,7 @@ const TEXTUAL_INPUT_TYPES = new Set(['text', 'search', 'url', 'tel', 'email', ''
 
 /** Fields whose contents should never be sent anywhere. */
 const SENSITIVE =
-  /password|passwd|passcode|passphrase|otp|one-time-code|credit-card|cc-number|cc-csc|cc-exp|cvv|cvc|new-password|current-password|secret|api[-_]?key/i;
+  /password|passwd|passcode|passphrase|otp|one[-_\s]?time[-_\s]?code|credit[-_\s]?card|card[-_\s]?num(?:ber)?|cc[-_\s]?(?:num(?:ber)?|csc|exp|code)|cvv|cvc|new-password|current-password|secret|api[-_\s]?key/i;
 
 const BLOCK_TAGS = new Set([
   'ADDRESS', 'ARTICLE', 'ASIDE', 'BLOCKQUOTE', 'DD', 'DIV', 'DL', 'DT', 'FIELDSET',
@@ -88,6 +88,8 @@ export function flatten(root: HTMLElement): FlatText {
   // outermost one.
   let island: Element | null = null;
   let islandStart = 0;
+  const blockStack: Element[] = [];
+  let needBreak = false;
 
   const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, {
     acceptNode(node) {
@@ -111,9 +113,20 @@ export function flatten(root: HTMLElement): FlatText {
       islands.push({ start: islandStart, end: text.length });
       island = null;
     }
+    while (blockStack.length > 0 && !blockStack[blockStack.length - 1]!.contains(node)) {
+      blockStack.pop();
+      if (text.length > 0 && !text.endsWith('\n')) needBreak = true;
+    }
     if (node.nodeType === Node.TEXT_NODE) {
       const value = (node as Text).data;
       if (!value) continue;
+      if (needBreak) {
+        if (value.startsWith('\n')) needBreak = false;
+        else if (value.trim() !== '') {
+          text += '\n';
+          needBreak = false;
+        }
+      }
       if (!island) chunks.push({ node: node as Text, start: text.length, end: text.length + value.length });
       text += value;
       continue;
@@ -135,11 +148,17 @@ export function flatten(root: HTMLElement): FlatText {
       const block = element.parentElement;
       const trailing =
         element.classList.contains('ProseMirror-trailingBreak') ||
-        (element.nextSibling === null && block !== null && BLOCK_TAGS.has(block.tagName));
-      if (trailing && (block?.textContent ?? '').trim() !== '') continue;
+        (!needBreak && element.nextSibling === null && block !== null && BLOCK_TAGS.has(block.tagName));
+      if (trailing && (block?.textContent ?? '').trim() !== '') {
+        needBreak = false;
+        continue;
+      }
+      needBreak = false;
       text += '\n';
-    } else if (BLOCK_TAGS.has(element.tagName) && text.length > 0 && !text.endsWith('\n')) {
-      text += '\n';
+    } else if (BLOCK_TAGS.has(element.tagName)) {
+      if (text.length > 0 && !text.endsWith('\n')) text += '\n';
+      needBreak = false;
+      blockStack.push(element);
     }
   }
   if (island) islands.push({ start: islandStart, end: text.length });
@@ -178,6 +197,13 @@ export function rangeFor(flat: FlatText, start: number, end: number): Range | nu
   return range;
 }
 
+function nearestChunkOffset(flat: FlatText, node: Node, affinity: 'start' | 'end'): number | null {
+  const after = flat.chunks.find((c) => node.compareDocumentPosition(c.node) & Node.DOCUMENT_POSITION_FOLLOWING);
+  const before = flat.chunks.filter((c) => node.compareDocumentPosition(c.node) & Node.DOCUMENT_POSITION_PRECEDING).at(-1);
+  if (affinity === 'start') return after ? after.start : before ? before.end : null;
+  return before ? before.end : after ? after.start : null;
+}
+
 export function offsetOfPoint(
   flat: FlatText,
   node: Node,
@@ -194,10 +220,7 @@ export function offsetOfPoint(
     // target to the whole field. Resolve it to the nearest counted text on the
     // side the endpoint faces: a start to the first text after it, an end to
     // the last text before it.
-    const after = flat.chunks.find((c) => node.compareDocumentPosition(c.node) & Node.DOCUMENT_POSITION_FOLLOWING);
-    const before = flat.chunks.filter((c) => node.compareDocumentPosition(c.node) & Node.DOCUMENT_POSITION_PRECEDING).at(-1);
-    if (affinity === 'start') return after ? after.start : before ? before.end : null;
-    return before ? before.end : after ? after.start : null;
+    return nearestChunkOffset(flat, node, affinity);
   }
 
   // An element point means "before child N of this element", and it is what a
@@ -216,7 +239,11 @@ export function offsetOfPoint(
 
   // Nothing textual after it, so the point is at the end of this element's text.
   const last = flat.chunks.filter((c) => node.contains(c.node)).at(-1);
-  return last ? last.end : null;
+  if (last) return last.end;
+  if (node instanceof Element && node.closest('[contenteditable="false"]')) {
+    return nearestChunkOffset(flat, node, affinity);
+  }
+  return null;
 }
 
 // ------------------------------------------------------------------ read
@@ -237,11 +264,16 @@ export function isTextInput(node: Element | null): node is TextInput {
 
 export function isSensitive(node: Element): boolean {
   if (node instanceof HTMLInputElement && node.type.toLowerCase() === 'password') return true;
+  const labelText =
+    node instanceof HTMLInputElement || node instanceof HTMLTextAreaElement
+      ? [...(node.labels ?? [])].map((label) => label.textContent ?? '')
+      : [];
   const signals = [
     node.getAttribute('autocomplete'),
     node.getAttribute('name'),
     node.id,
     node.getAttribute('aria-label'),
+    ...labelText,
   ]
     .filter(Boolean)
     .join(' ');
@@ -288,11 +320,16 @@ export function readTarget(): EditTarget | null {
       const start = offsetOfPoint(flat, range.startContainer, range.startOffset);
       const end = offsetOfPoint(flat, range.endContainer, range.endOffset, 'end');
 
-      // A selection whose endpoints are not plain text (across elements, say)
-      // cannot be mapped reliably — treat it as the whole field instead.
-      return start !== null && end !== null && start < end
-        ? { kind: 'contenteditable', node: host, start, end, text: flat.text.slice(start, end) }
-        : { kind: 'contenteditable', node: host, start: 0, end: flat.text.length, text: flat.text };
+      // A selection wholly inside a non-editable island (start >= end) is
+      // readable, not writable; endpoints that cannot be mapped fall back to
+      // the whole field.
+      if (start !== null && end !== null) {
+        if (start < end) {
+          return { kind: 'contenteditable', node: host, start, end, text: flat.text.slice(start, end) };
+        }
+        return { kind: 'readonly', text: selection.toString(), range: range.cloneRange() };
+      }
+      return { kind: 'contenteditable', node: host, start: 0, end: flat.text.length, text: flat.text };
     }
 
     // A selection outside any editor: readable, but there is nothing to write to.
@@ -340,7 +377,14 @@ function closestEditableHost(node: Node): HTMLElement | null {
 export function targetIsCurrent(target: EditTarget): boolean {
   if (target.kind === 'readonly') return false;
   const current = target.kind === 'input' ? target.node.value : flatten(target.node).text;
-  return current.slice(target.start, target.end) === target.text;
+  if (target.start > current.length || target.end > current.length) return false;
+  if (current.slice(target.start, target.end) !== target.text) return false;
+  if (target.context) {
+    const before = current.slice(Math.max(0, target.start - target.context.before.length), target.start);
+    const after = current.slice(target.end, target.end + target.context.after.length);
+    if (before !== target.context.before || after !== target.context.after) return false;
+  }
+  return true;
 }
 
 /** Returns false when the text could not be written, so the caller can fall back. */
@@ -372,20 +416,29 @@ function settle(): Promise<void> {
  * selection is no longer the one set here: an insert would then land where
  * they moved the caret, a second copy of the word in the wrong place.
  */
-async function settleSelected(selection: Selection): Promise<boolean> {
+async function settleSelected(selection: Selection, restoreOnKey?: () => void): Promise<boolean> {
   const { anchorNode, anchorOffset, focusNode, focusOffset } = selection;
-  let touched = false;
-  const onTouch = (event: Event): void => {
-    if (event.isTrusted) touched = true;
+  let typed = false;
+  let clicked = false;
+  const onKeydown = (event: KeyboardEvent): void => {
+    if (!event.isTrusted) return;
+    if (!['Shift', 'Control', 'Alt', 'Meta'].includes(event.key)) {
+      restoreOnKey?.();
+      typed = true;
+    }
   };
-  window.addEventListener('keydown', onTouch, true);
-  window.addEventListener('pointerdown', onTouch, true);
+  const onPointerdown = (event: PointerEvent): void => {
+    if (event.isTrusted) clicked = true;
+  };
+  window.addEventListener('keydown', onKeydown, true);
+  window.addEventListener('pointerdown', onPointerdown, true);
   await settle();
-  window.removeEventListener('keydown', onTouch, true);
-  window.removeEventListener('pointerdown', onTouch, true);
-  // Only with a key or a click: editors redraw the selection on their own, to
+  window.removeEventListener('keydown', onKeydown, true);
+  window.removeEventListener('pointerdown', onPointerdown, true);
+  if (typed) return false;
+  // Only with a click: editors redraw the selection on their own, to
   // the same place under other nodes.
-  return !touched || (
+  return !clicked || (
     selection.anchorNode === anchorNode && selection.anchorOffset === anchorOffset &&
     selection.focusNode === focusNode && selection.focusOffset === focusOffset
   );
@@ -465,49 +518,84 @@ async function applyToContentEditable(
   replacement: string,
 ): Promise<boolean> {
   const { node, start, end } = target;
-  node.focus();
-
   const selection = window.getSelection();
   if (!selection) return false;
 
-  const before = flatten(node).text;
-  const original = before.slice(start, end);
-  if (sameText(original, replacement)) return true;
-
-  const changes = diffWords(original, replacement);
-  // What the whole field must read afterwards. The surgical paths are judged
-  // against all of it, not only the span they touched: an editor can put text
-  // somewhere nobody asked it to, and a check that only reads the span misses it.
-  const expected = before.slice(0, start) + replacement + before.slice(end);
-
-  if (changes && changes.length > 0) {
-    const span = changedSpan(changes, original);
-    const flat = flatten(node);
-
-    if (span && spanIsFlat(flat, start + span.start, start + span.end)) {
-      const outcome = await applyOneEdit(node, selection, start, original, span, expected);
-      if (outcome !== 'fallback') return outcome === 'applied';
-    } else if (changes.length <= MAX_SURGICAL_EDITS) {
-      // Each surgical edit is a chance for an editor to place text somewhere we
-      // did not ask for. A handful is worth the formatting it preserves; fifteen
-      // is not, and a rewrite that large has usually restructured the text anyway.
-      const outcome = await applyChanges(node, selection, start, original, changes, expected);
-      if (outcome !== 'fallback') return outcome === 'applied';
+  const saved = Array.from({ length: selection.rangeCount }, (_, i) => selection.getRangeAt(i).cloneRange())
+    .filter((range) => node.contains(range.startContainer) && node.contains(range.endContainer));
+  let restored = false;
+  const restoreOnce = (): void => {
+    if (restored) return;
+    restored = true;
+    try {
+      const live = saved.filter((range) => range.startContainer.isConnected && range.endContainer.isConnected);
+      if (live.length > 0) {
+        selection.removeAllRanges();
+        for (const range of live) selection.addRange(range);
+      } else if (selection.rangeCount > 0 && !selection.isCollapsed) {
+        selection.collapseToEnd();
+      }
+    } catch {
+      /* ignore */
     }
-  }
+  };
 
-  // A selection inside the field is not the field. `selectAll` and one flat
-  // insert rewrote every paragraph to put back the ones nobody selected, minus
-  // their bold and their links; the atomic write stays inside the target when
-  // it can, and the whole-field write is left for when it cannot.
-  if (start > 0 || end < before.length) {
-    const outcome = await replaceTargetOnly(node, selection, before, start, end, replacement, expected);
-    if (outcome !== 'fallback') return outcome === 'applied';
-  }
+  let userTouched = false;
+  const onUserTouch = (event: Event): void => {
+    if (event.isTrusted) userTouched = true;
+  };
+  window.addEventListener('keydown', onUserTouch, true);
+  window.addEventListener('pointerdown', onUserTouch, true);
 
-  // Recomputed from the original text, so it is correct no matter how far the
-  // surgical attempt got before it was abandoned.
-  return replaceEverything(node, selection, expected);
+  try {
+    node.focus();
+
+    const before = flatten(node).text;
+    const original = before.slice(start, end);
+    if (sameText(original, replacement)) return true;
+
+    const changes = diffWords(original, replacement);
+    // What the whole field must read afterwards. The surgical paths are judged
+    // against all of it, not only the span they touched: an editor can put text
+    // somewhere nobody asked it to, and a check that only reads the span misses it.
+    const expected = before.slice(0, start) + replacement + before.slice(end);
+
+    if (changes && changes.length > 0) {
+      const span = changedSpan(changes, original);
+      const flat = flatten(node);
+
+      if (span && spanIsFlat(flat, start + span.start, start + span.end)) {
+        const outcome = await applyOneEdit(node, selection, start, original, span, expected, restoreOnce);
+        if (outcome !== 'fallback') return outcome === 'applied';
+        if (userTouched) return false;
+      } else if (changes.length <= MAX_SURGICAL_EDITS) {
+        // Each surgical edit is a chance for an editor to place text somewhere we
+        // did not ask for. A handful is worth the formatting it preserves; fifteen
+        // is not, and a rewrite that large has usually restructured the text anyway.
+        const outcome = await applyChanges(node, selection, start, original, changes, expected, restoreOnce);
+        if (outcome !== 'fallback') return outcome === 'applied';
+        if (userTouched) return false;
+      }
+    }
+
+    // A selection inside the field is not the field. `selectAll` and one flat
+    // insert rewrote every paragraph to put back the ones nobody selected, minus
+    // their bold and their links; the atomic write stays inside the target when
+    // it can, and the whole-field write is left for when it cannot.
+    if (start > 0 || end < before.length) {
+      const outcome = await replaceTargetOnly(node, selection, before, start, end, replacement, expected, restoreOnce);
+      if (outcome !== 'fallback') return outcome === 'applied';
+      if (userTouched) return false;
+    }
+
+    if (userTouched) return false;
+    // Recomputed from the original text, so it is correct no matter how far the
+    // surgical attempt got before it was abandoned.
+    return replaceEverything(node, selection, expected, restoreOnce);
+  } finally {
+    window.removeEventListener('keydown', onUserTouch, true);
+    window.removeEventListener('pointerdown', onUserTouch, true);
+  }
 }
 
 /**
@@ -532,6 +620,7 @@ async function replaceTargetOnly(
   end: number,
   replacement: string,
   expected: string,
+  restoreOnKey?: () => void,
 ): Promise<SurgicalOutcome> {
   node.focus();
   const head = before.slice(0, start);
@@ -555,7 +644,7 @@ async function replaceTargetOnly(
   selection.addRange(range);
   // The same wait as the other paths: an editor that keeps its own selection
   // has to hear about this one before the insert, and the user may type in it.
-  if (!(await settleSelected(selection))) return 'abort';
+  if (!(await settleSelected(selection, restoreOnKey))) return 'abort';
   const settled = located();
   if (!settled || settled.flat.text !== current.flat.text) return 'abort';
 
@@ -705,6 +794,7 @@ async function applyOneEdit(
   original: string,
   span: EditSpan,
   expected: string,
+  restoreOnKey?: () => void,
 ): Promise<SurgicalOutcome> {
   const flat = flatten(node);
   const from = start + span.start;
@@ -724,7 +814,7 @@ async function applyOneEdit(
   // selection hears about this one through an asynchronously dispatched
   // `selectionchange`, and inserting before it arrives writes at the caret the
   // editor still believes in.
-  if (!(await settleSelected(selection))) return 'abort';
+  if (!(await settleSelected(selection, restoreOnKey))) return 'abort';
   // Re-verify after waiting: user typing during the two-frame settle must not
   // be overwritten.
   if (!sameText(flatten(node).text.slice(from, to), original.slice(span.start, span.end))) return 'abort';
@@ -748,6 +838,7 @@ async function applyChanges(
   original: string,
   changes: Change[],
   expected: string,
+  restoreOnKey?: () => void,
 ): Promise<SurgicalOutcome> {
   // Checked up front, before any edit goes in: a change reaching into an
   // island would flatten the chip, and applying the changes before it would
@@ -792,7 +883,7 @@ async function applyChanges(
     selection.removeAllRanges();
     selection.addRange(range);
     // Let framework editors sync their internal selection before execCommand.
-    if (!(await settleSelected(selection))) return 'abort';
+    if (!(await settleSelected(selection, restoreOnKey))) return 'abort';
     if (!sameText(flatten(node).text.slice(from, to), original.slice(change.start, change.end))) return 'abort';
 
     const applied = change.replacement
@@ -823,6 +914,7 @@ async function replaceEverything(
   node: HTMLElement,
   selection: Selection,
   text: string,
+  restoreOnKey?: () => void,
 ): Promise<boolean> {
   node.focus();
   const flat = flatten(node);
@@ -844,7 +936,7 @@ async function replaceEverything(
   // `selectionchange` event, which is dispatched asynchronously. Inserting
   // immediately means it still believes the caret is where it last left it,
   // and the replacement lands there instead of over the selection.
-  if (!(await settleSelected(selection))) return false;
+  if (!(await settleSelected(selection, restoreOnKey))) return false;
 
   // `insertText` drops line breaks in Lexical (`offerReplacement`); an editor
   // that ignores the offer leaves it unhandled, and the paths below still run.

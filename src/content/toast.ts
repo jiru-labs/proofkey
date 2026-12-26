@@ -49,7 +49,7 @@ function focusedField(): HTMLElement | null {
   const active = deepActiveElement();
   if (isTextInput(active)) return active;
   if (active instanceof HTMLElement && active.isContentEditable) return outermostEditableHost(active);
-  if (active instanceof HTMLIFrameElement) return active;
+  if (active?.localName === 'iframe') return active as HTMLElement;
   return null;
 }
 
@@ -95,7 +95,7 @@ function place(node: HTMLElement, field: HTMLElement): void {
   let top: number;
   if (anchor.top >= height + 2 * GAP) top = anchor.top - GAP - height;
   else if (anchor.bottom + GAP + height + GAP <= viewHeight) top = anchor.bottom + GAP;
-  else if (field instanceof HTMLIFrameElement) return;
+  else if (field.localName === 'iframe') return;
   else top = GAP;
 
   style.setProperty('left', `${left}px`);

@@ -158,6 +158,9 @@ function capSet<T>(set: Set<T>, max: number): void {
   }
 }
 
+const suggestionContext = new WeakMap<Suggestion, { before: string; after: string }>();
+const undoContext = new WeakMap<Suggestion, { before: string; after: string }>();
+
 export function createLive(shadow: ShadowRoot, initialState: ContentState): LiveController {
   let state = { ...initialState };
   let enabled = state.liveEnabled;
@@ -685,7 +688,14 @@ export function createLive(shadow: ShadowRoot, initialState: ContentState): Live
         // sentence keeps its id when an earlier sentence changes length.
         const id = occ === 0 ? dismissId : `${dismissId}@${occ}`;
         const { category, severity } = classifyChange(change, source);
-        suggestions.push({ id, start, end, original, replacement: change.replacement, category, severity });
+        const suggestion: Suggestion = { id, start, end, original, replacement: change.replacement, category, severity };
+        if (original === '') {
+          suggestionContext.set(suggestion, {
+            before: text.slice(Math.max(0, start - 12), start),
+            after: text.slice(end, end + 12),
+          });
+        }
+        suggestions.push(suggestion);
       });
     }
 
@@ -748,6 +758,7 @@ export function createLive(shadow: ShadowRoot, initialState: ContentState): Live
   async function applySuggestion(suggestion: Suggestion, automatic = false, paint = true): Promise<boolean> {
     if (!session) return false;
     const active = session;
+    const context = suggestion.original === '' ? suggestionContext.get(suggestion) : undefined;
 
     const applied = await applyToTarget(
       active.field.kind === 'input'
@@ -757,6 +768,7 @@ export function createLive(shadow: ShadowRoot, initialState: ContentState): Live
             start: suggestion.start,
             end: suggestion.end,
             text: suggestion.original,
+            ...(context ? { context } : {}),
           }
         : {
             kind: 'contenteditable',
@@ -764,6 +776,7 @@ export function createLive(shadow: ShadowRoot, initialState: ContentState): Live
             start: suggestion.start,
             end: suggestion.end,
             text: suggestion.original,
+            ...(context ? { context } : {}),
           },
       suggestion.replacement,
     );
@@ -806,6 +819,12 @@ export function createLive(shadow: ShadowRoot, initialState: ContentState): Live
 
     const afterSnapshot = readField(active.field);
     active.lastText = afterSnapshot.text;
+    if (suggestion.replacement === '') {
+      undoContext.set(suggestion, {
+        before: afterSnapshot.text.slice(Math.max(0, suggestion.start - 12), suggestion.start),
+        after: afterSnapshot.text.slice(suggestion.start, suggestion.start + 12),
+      });
+    }
     const sentences = segment(afterSnapshot.text);
     // Strict `< sentence.end` prevents a suggestion on the first word of
     // sentence `i + 1` (where `suggestion.start === sentences[i].end`) from
@@ -1199,10 +1218,25 @@ export function createLive(shadow: ShadowRoot, initialState: ContentState): Live
     try {
       for (const fix of [...fixes].reverse()) {
         const end = fix.start + fix.replacement.length;
+        const context = fix.replacement === '' ? undoContext.get(fix) : undefined;
         const undone = await applyToTarget(
           active.field.kind === 'input'
-            ? { kind: 'input', node: active.field.node, start: fix.start, end, text: fix.replacement }
-            : { kind: 'contenteditable', node: active.field.node, start: fix.start, end, text: fix.replacement },
+            ? {
+                kind: 'input',
+                node: active.field.node,
+                start: fix.start,
+                end,
+                text: fix.replacement,
+                ...(context ? { context } : {}),
+              }
+            : {
+                kind: 'contenteditable',
+                node: active.field.node,
+                start: fix.start,
+                end,
+                text: fix.replacement,
+                ...(context ? { context } : {}),
+              },
           fix.original,
         );
         if (!undone) {

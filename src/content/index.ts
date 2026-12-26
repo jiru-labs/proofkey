@@ -308,7 +308,7 @@ async function invoke(actionId: string, targetLanguage?: string, broadcast = fal
     // page's own origin too: only this frame was sent the click, and the one
     // out of reach can sit inside one of them.
     const active = deepActiveElement();
-    const focused = viaFrame ? innermostFocusedFrame() : active instanceof HTMLIFrameElement ? active : null;
+    const focused = viaFrame ? innermostFocusedFrame() : active?.localName === 'iframe' ? (active as HTMLIFrameElement) : null;
     if (focused) {
       if (!frames) frames = createFrameWatcher(ui());
       await frames.offerFor(focused);

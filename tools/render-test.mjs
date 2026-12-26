@@ -699,6 +699,87 @@ async function run() {
           ? `card top ${Math.round(card.rect.y)}, word bottom ${Math.round(moved.rect.y + moved.rect.h)}`
           : 'word or card missing');
     }
+
+    // Adding an internal space before a misspelled word must re-check under a
+    // distinct cache key rather than reusing stale offsets.
+    {
+      console.log('\nchat — internal whitespace change re-checks and keeps Apply aligned:');
+      await page.goto(`${BASE}?field=chat`, { waitUntil: 'load' });
+      await page.waitForSelector('#pk-harness-ready', { timeout: 5000 }).catch(() => {});
+      await page.evaluate(paste, ['chat', 'I saw teh cat.']);
+      await page.waitForTimeout(900);
+      const first = await page.evaluate(probe, ['chat', MIRRORED]);
+      check('initial misspelling is underlined', first.marks.length === 1 && first.marks[0].text === 'teh', JSON.stringify(first.marks));
+
+      await page.evaluate(() => {
+        window.__pkSent.length = 0;
+        const field = document.getElementById('chat');
+        field.focus();
+        field.value = 'I saw  teh cat.';
+        field.setSelectionRange(field.value.length, field.value.length);
+        field.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText' }));
+      });
+      await page.waitForTimeout(900);
+
+      const rechecked = await page.evaluate(() => ({
+        checks: window.__pkSent.filter((t) => t === 'proofkey:check').length,
+      }));
+      const second = await page.evaluate(probe, ['chat', MIRRORED]);
+      check('adding a second space sends a re-check', rechecked.checks >= 1, JSON.stringify(rechecked));
+      check('and underlines teh at its new offset', second.marks.length === 1 && second.marks[0].text === 'teh', JSON.stringify(second.marks));
+
+      if (second.marks.length === 1) {
+        const r = second.marks[0].rect;
+        await page.mouse.click(r.x + r.w / 2, r.y + r.h / 2);
+        await page.waitForTimeout(200);
+        await page.locator('#proofkey-root .pk-btn--primary').click();
+        await page.waitForTimeout(300);
+        const applied = await page.evaluate(probe, ['chat', MIRRORED]);
+        check('Apply produces "I saw  the cat." without corruption', applied.fieldText === 'I saw  the cat.', JSON.stringify(applied.fieldText));
+      }
+    }
+
+    // Zero-width insertion suggestion must refuse to apply if text shifted before Apply runs.
+    {
+      console.log('\nchat — zero-width insertion refuses when surrounding text shifts:');
+      await page.goto(`${BASE}?field=chat`, { waitUntil: 'load' });
+      await page.waitForSelector('#pk-harness-ready', { timeout: 5000 }).catch(() => {});
+      await page.evaluate(() => {
+        const origSend = window.chrome.runtime.sendMessage;
+        window.chrome.runtime.sendMessage = async (message) => {
+          if (message.type === 'proofkey:check') {
+            window.__pkSent.push(message.type);
+            return {
+              ok: true,
+              value: { corrections: message.sentences.map((s) => s.replace('I talked to about', 'I talked to Ana about')) },
+            };
+          }
+          return origSend(message);
+        };
+      });
+      await page.evaluate(paste, ['chat', 'I talked to about the plan.']);
+      await page.waitForTimeout(900);
+      const state = await page.evaluate(probe, ['chat', MIRRORED]);
+      const rect = state.marks[0]?.rect;
+      check('insertion suggestion is underlined', !!rect, JSON.stringify(state.marks));
+      if (rect) {
+        await page.mouse.click(rect.x + rect.w / 2, rect.y + rect.h / 2);
+        await page.waitForTimeout(200);
+        await page.evaluate(() => {
+          const field = document.getElementById('chat');
+          field.focus();
+          field.value = 'Today I talked to about the plan.';
+          field.setSelectionRange(field.value.length, field.value.length);
+          field.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertFromPaste' }));
+          document.getElementById('proofkey-root').shadowRoot.querySelector('.pk-btn--primary').click();
+        });
+        await page.waitForTimeout(500);
+        const after = await page.evaluate(probe, ['chat', MIRRORED]);
+        check('shifted insertion refuses to apply and leaves text uncorrupted',
+          after.fieldText === 'Today I talked to about the plan.',
+          JSON.stringify(after.fieldText));
+      }
+    }
   }
 
   }
@@ -1986,6 +2067,35 @@ async function run() {
       check(`${name}, whole, is not sent`, (await runsAfter({ id })) === 0);
       check(`${name}, a selection in it, is not sent`, (await runsAfter({ id, select: true })) === 0);
     }
+
+    await page.evaluate(() => {
+      const text = 'Their is alot of things to do.';
+      const ccAria = Object.assign(document.createElement('input'), { id: 'pk-s-cc-aria', type: 'text', value: text });
+      ccAria.setAttribute('aria-label', 'Credit card number');
+      const ccName = Object.assign(document.createElement('input'), { id: 'pk-s-cc-name', type: 'text', name: 'card_number', value: text });
+      const ccLabel = document.createElement('label');
+      ccLabel.setAttribute('for', 'card-id');
+      ccLabel.textContent = 'Credit card number';
+      const ccByLabel = Object.assign(document.createElement('input'), { id: 'card-id', type: 'text', value: text });
+      const trello = Object.assign(document.createElement('input'), { id: 'pk-s-trello', type: 'text', value: text });
+      trello.setAttribute('aria-label', 'Trello card description');
+      document.body.append(ccAria, ccName, ccLabel, ccByLabel, trello);
+    });
+    check('aria-label="Credit card number" is not sent', (await runsAfter({ id: 'pk-s-cc-aria' })) === 0);
+    check('name="card_number" is not sent', (await runsAfter({ id: 'pk-s-cc-name' })) === 0);
+    check('input with <label> "Credit card number" is not sent', (await runsAfter({ id: 'card-id' })) === 0);
+    check('aria-label="Trello card description" IS sent (not treated as sensitive)', (await runsAfter({ id: 'pk-s-trello' })) === 1);
+
+    const liveChecksOnCc = await page.evaluate(async () => {
+      window.__pkSent.length = 0;
+      const node = document.getElementById('pk-s-cc-aria');
+      node.focus();
+      node.dispatchEvent(new Event('focusin', { bubbles: true }));
+      node.dispatchEvent(new Event('input', { bubbles: true }));
+      await new Promise((resolve) => setTimeout(resolve, 700));
+      return window.__pkSent.filter((t) => t === 'proofkey:check').length;
+    });
+    check('aria-label="Credit card number" is skipped by live checking', liveChecksOnCc === 0, `${liveChecksOnCc} check(s)`);
   }
 
   // The badge's own display rule once beat the [hidden] attribute, so it stayed on screen after its field left the view.
@@ -2111,6 +2221,30 @@ async function run() {
     const whole = await chipState('chips');
     check('the whole-field rewrite refuses on a field with a chip',
       whole.present && whole.text === '@Ana' && whole.field.includes('alot'), JSON.stringify(whole));
+
+    console.log('contenteditable — selection wholly inside a mention chip:');
+    await page.goto(`${BASE}?field=chip`, { waitUntil: 'load' });
+    await page.waitForTimeout(400);
+    await page.evaluate(() => {
+      const field = document.getElementById('chip');
+      const island = field.querySelector('[contenteditable="false"]');
+      field.focus();
+      const range = document.createRange();
+      range.selectNodeContents(island);
+      const selection = window.getSelection();
+      selection.removeAllRanges();
+      selection.addRange(range);
+      window.__pkInvoke('fix-grammar');
+    });
+    await page.waitForTimeout(700);
+    const chipOnly = await page.evaluate(() => ({
+      sent: window.__pkTexts.at(-1),
+      field: document.getElementById('chip').textContent,
+      panel: document.getElementById('proofkey-root')?.shadowRoot?.querySelector('.pk-result__body')?.textContent ?? null,
+    }));
+    check('selecting @Ana sends only @Ana as readonly and leaves the field untouched',
+      chipOnly.sent === '@Ana' && chipOnly.field.includes('projet') && chipOnly.panel === '@Ana',
+      JSON.stringify(chipOnly));
   }
 
   // An insertion is a zero-width change: it touches no text node of its own,
@@ -2170,6 +2304,27 @@ async function run() {
     check('an empty ProseMirror paragraph reads as a blank line', pmBlank === 'a\n\nb', JSON.stringify(pmBlank));
     const trailing = await flattenViaInvoke('trailingbr');
     check('a trailing <br> after text adds no phantom newline', trailing === 'text', JSON.stringify(trailing));
+
+    const flattenHtml = async (html) => {
+      await page.goto(`${BASE}?field=plain`, { waitUntil: 'load' });
+      await page.waitForTimeout(300);
+      await page.evaluate((markup) => {
+        const el = document.createElement('div');
+        el.contentEditable = 'true';
+        el.innerHTML = markup;
+        document.body.append(el);
+        el.focus();
+        const sel = window.getSelection();
+        sel.removeAllRanges();
+        window.__pkInvoke('fix-grammar');
+      }, html);
+      await page.waitForTimeout(500);
+      return page.evaluate(() => window.__pkTexts.at(-1));
+    };
+    check('<p>Hello</p>world flattens to "Hello\\nworld"', (await flattenHtml('<p>Hello</p>world')) === 'Hello\nworld', JSON.stringify(await flattenHtml('<p>Hello</p>world')));
+    check('<p>Hello</p><b>world</b> flattens to "Hello\\nworld"', (await flattenHtml('<p>Hello</p><b>world</b>')) === 'Hello\nworld', JSON.stringify(await flattenHtml('<p>Hello</p><b>world</b>')));
+    check('<p>Hello</p><br> flattens to "Hello\\n"', (await flattenHtml('<p>Hello</p><br>')) === 'Hello\n', JSON.stringify(await flattenHtml('<p>Hello</p><br>')));
+    check('<p>Hello</p><span></span> flattens to "Hello"', (await flattenHtml('<p>Hello</p><span></span>')) === 'Hello', JSON.stringify(await flattenHtml('<p>Hello</p><span></span>')));
   }
 
   // Typing during the apply's settle window: the re-check after the frames
@@ -2207,6 +2362,102 @@ async function run() {
     check('no rewrite computed before the wait lands over it',
       !after.text.includes('There is'), JSON.stringify(after.text));
     check('the apply is not reported as done', !after.applied);
+  }
+
+  // Trusted keydown during settleSelected restores user caret before key lands.
+  {
+    console.log('\ncontenteditable — trusted keydown during settleSelected:');
+    await page.goto(`${BASE}?field=settle`, { waitUntil: 'load' });
+    await page.waitForTimeout(400);
+    await page.evaluate(() => {
+      const field = document.getElementById('settle');
+      field.textContent = 'The meating is at noon.';
+      field.focus();
+      const range = document.createRange();
+      range.selectNodeContents(field);
+      range.collapse(false);
+      const selection = window.getSelection();
+      selection.removeAllRanges();
+      selection.addRange(range);
+
+      const origRaf = window.requestAnimationFrame.bind(window);
+      window.__pkSettleHold = null;
+      window.requestAnimationFrame = (cb) => {
+        const sel = window.getSelection();
+        if (sel && sel.toString() === 'meating' && !window.__pkSettleHold) {
+          window.__pkSettleHold = () => origRaf(cb);
+          return 0;
+        }
+        return origRaf(cb);
+      };
+      window.__pkInvoke('fix-grammar');
+    });
+    await page.waitForFunction(() => typeof window.__pkSettleHold === 'function', { timeout: 5000 });
+    await page.keyboard.type('X');
+    await page.evaluate(() => {
+      const fn = window.__pkSettleHold;
+      window.__pkSettleHold = true;
+      fn();
+    });
+    await page.waitForTimeout(400);
+    const afterKey = await page.evaluate(() => ({
+      text: document.getElementById('settle').textContent,
+      applied: window.__pkSent.includes('proofkey:applied'),
+    }));
+    check('trusted keydown during settleSelected preserves "meating" and types at user caret',
+      afterKey.text === 'The meating is at noon.X' && !afterKey.applied,
+      JSON.stringify(afterKey));
+  }
+
+  // Trusted keydown during post-write settle() prevents stale fallback rewrite.
+  {
+    console.log('\ncontenteditable — trusted keydown during post-write settle():');
+    await page.goto(`${BASE}?field=settle`, { waitUntil: 'load' });
+    await page.waitForTimeout(400);
+    await page.evaluate(() => {
+      const field = document.getElementById('settle');
+      field.textContent = 'The meating is at noon.';
+      field.focus();
+      const range = document.createRange();
+      range.selectNodeContents(field);
+      range.collapse(false);
+      const selection = window.getSelection();
+      selection.removeAllRanges();
+      selection.addRange(range);
+
+      const origExec = document.execCommand.bind(document);
+      let wroteEdit = false;
+      document.execCommand = (cmd, showUI, value) => {
+        const res = origExec(cmd, showUI, value);
+        if (cmd === 'insertText' && value === 'meeting') wroteEdit = true;
+        return res;
+      };
+      const origRaf = window.requestAnimationFrame.bind(window);
+      window.__pkPostHold = null;
+      window.requestAnimationFrame = (cb) => {
+        if (wroteEdit && !window.__pkPostHold) {
+          window.__pkPostHold = () => origRaf(cb);
+          return 0;
+        }
+        return origRaf(cb);
+      };
+      window.__pkInvoke('fix-grammar');
+    });
+    await page.waitForFunction(() => typeof window.__pkPostHold === 'function', { timeout: 5000 });
+    await page.keyboard.type('Z');
+    await page.evaluate(() => {
+      const fn = window.__pkPostHold;
+      window.__pkPostHold = true;
+      fn();
+    });
+    await page.waitForTimeout(400);
+    const afterPost = await page.evaluate(() => ({
+      text: document.getElementById('settle').textContent,
+      applied: window.__pkSent.includes('proofkey:applied'),
+    }));
+    check('trusted keydown during post-write settle() is not overwritten by fallback rewrite',
+      afterPost.text.includes('Z') && !afterPost.applied,
+      JSON.stringify(afterPost));
   }
 
   // A compose frame nobody ever clicked into: its editable body is the frame's
@@ -3111,6 +3362,67 @@ async function run() {
       }
     }
 
+    console.log('\napply all — Undo of a deletion checks surrounding context:');
+    {
+      const TEXT = 'This is is fine. The meating is here.';
+      const installDeletionStub = () => page.evaluate(() => {
+        const origSend = window.chrome.runtime.sendMessage;
+        window.chrome.runtime.sendMessage = async (message) => {
+          if (message.type === 'proofkey:check') {
+            window.__pkSent.push(message.type);
+            return {
+              ok: true,
+              value: {
+                corrections: message.sentences.map((s) =>
+                  s.replace(/\bis is\b/g, 'is').replace(/\bmeating\b/g, 'meeting')),
+              },
+            };
+          }
+          return origSend(message);
+        };
+      });
+
+      await page.goto(`${BASE}?field=chat`, { waitUntil: 'load' });
+      await page.waitForSelector('#pk-harness-ready', { timeout: 5000 }).catch(() => {});
+      await installDeletionStub();
+      await page.evaluate(paste, ['chat', TEXT]);
+      await page.waitForTimeout(900);
+      await openCard('chat');
+      const card1 = await cardState();
+      check('Apply all (2) offered with deletion + spelling fix', card1.text === 'Apply all (2)', JSON.stringify(card1.text));
+      if (card1.at) {
+        await page.mouse.click(card1.at.x, card1.at.y);
+        await page.waitForTimeout(600);
+        check('both fixes applied', (await afterState('chat')).value === 'This is fine. The meeting is here.');
+        await page.locator('#proofkey-root .pk-toast__action', { hasText: 'Undo' }).click();
+        await page.waitForTimeout(600);
+        check('Undo without editing restores both fixes cleanly', (await afterState('chat')).value === TEXT, JSON.stringify((await afterState('chat')).value));
+      }
+
+      await page.goto(`${BASE}?field=chat`, { waitUntil: 'load' });
+      await page.waitForSelector('#pk-harness-ready', { timeout: 5000 }).catch(() => {});
+      await installDeletionStub();
+      await page.evaluate(paste, ['chat', TEXT]);
+      await page.waitForTimeout(900);
+      await openCard('chat');
+      const card2 = await cardState();
+      if (card2.at) {
+        await page.mouse.click(card2.at.x, card2.at.y);
+        await page.waitForTimeout(600);
+        await page.evaluate(paste, ['chat', 'Today This is fine. The meeting is here.']);
+        await page.waitForTimeout(100);
+        await page.locator('#proofkey-root .pk-toast__action', { hasText: 'Undo' }).click();
+        await page.waitForTimeout(600);
+        const refused = await afterState('chat');
+        check('Undo after prepending text refuses to corrupt the deletion offset',
+          refused.value === 'Today This is fine. The meeting is here.',
+          JSON.stringify(refused.value));
+        check('and tells the user to use Ctrl+Z',
+          refused.toast === 'The text has changed since — use Ctrl+Z to undo.',
+          JSON.stringify(refused.toast));
+      }
+    }
+
     console.log('\napply all — rich text keeps its formatting:');
     {
       await page.goto(`${BASE}?field=rich`, { waitUntil: 'load' });
@@ -3217,6 +3529,54 @@ async function run() {
       new KeyboardEvent('keydown', { key: 'F8', code: 'F8', bubbles: true, cancelable: true, composed: true })));
     await page.waitForTimeout(150);
     check('a page script\'s F8 opens nothing', !(await state()).open);
+
+    console.log('\nreview keys — IME composition and held Escape guard:');
+    {
+      await load('chat', TEXT);
+      await page.evaluate(() => {
+        window.__pkEscapes = 0;
+        window.addEventListener('keydown', (event) => {
+          if (event.key === 'Escape') window.__pkEscapes++;
+        });
+      });
+      await press('F8');
+      check('card opens for Escape guard tests', (await state()).open);
+
+      // Escape during IME composition leaves card open and reaches the page.
+      await page.evaluate(() => {
+        window.__pkEscapes = 0;
+        document.getElementById('chat').dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 229, isComposing: true, bubbles: true, cancelable: true, composed: true }),
+        );
+      });
+      await page.waitForTimeout(150);
+      const duringIme = await page.evaluate(() => ({
+        open: !document.getElementById('proofkey-root')?.shadowRoot?.querySelector('.pk-card')?.hidden,
+        escapes: window.__pkEscapes,
+      }));
+      check('Escape during IME composition leaves card open and reaches the page',
+        duringIme.open && duringIme.escapes === 1,
+        JSON.stringify(duringIme));
+
+      // Trusted Escape closes card; held repeat Escape is swallowed; fresh non-repeat Escape reaches the page.
+      await page.evaluate(() => { window.__pkEscapes = 0; });
+      await page.keyboard.down('Escape');
+      await page.keyboard.down('Escape');
+      await page.keyboard.up('Escape');
+      await page.waitForTimeout(100);
+      const afterRepeat = await page.evaluate(() => ({
+        open: !document.getElementById('proofkey-root')?.shadowRoot?.querySelector('.pk-card')?.hidden,
+        escapes: window.__pkEscapes,
+      }));
+      check('held Escape repeat after closing card is swallowed',
+        !afterRepeat.open && afterRepeat.escapes === 0,
+        JSON.stringify(afterRepeat));
+
+      await page.keyboard.press('Escape');
+      await page.waitForTimeout(100);
+      const afterFresh = await page.evaluate(() => window.__pkEscapes);
+      check('fresh non-repeat Escape reaches the page', afterFresh === 1, `${afterFresh}`);
+    }
 
     console.log('\nreview keys — F8 is the page\'s when there is nothing to review:');
     await load('chat', 'Everything is fine here.');
@@ -3439,6 +3799,41 @@ async function run() {
         check('in the bottom-right corner, 20 px in', near(m.toast.right, m.vw - 20) && near(m.toast.bottom, m.vh - 20),
           `toast ${fmt(m.toast)}, viewport ${m.vw}x${m.vh}`);
       }
+      await page.evaluate(() => { window.__pkFrameNeeded = false; });
+    }
+
+    // (8) Cross-origin iframe nested inside a same-origin iframe: focus inside
+    // the inner frame must trigger proofkey:frame-offer for the inner origin.
+    {
+      await page.goto(`${BASE}?field=plain`, { waitUntil: 'load' });
+      await page.waitForSelector('#pk-harness-ready', { timeout: 5000 }).catch(() => {});
+      await page.waitForTimeout(300);
+      await page.evaluate(() => {
+        window.__pkFrameNeeded = true;
+        window.__pkOfferedOrigins = [];
+        const origSend = window.chrome.runtime.sendMessage;
+        window.chrome.runtime.sendMessage = async (message) => {
+          if (message.type === 'proofkey:frame-offer') window.__pkOfferedOrigins.push(message.origin);
+          return origSend(message);
+        };
+        const outer = document.createElement('iframe');
+        outer.id = 'pk-outer-frame';
+        outer.style.cssText = 'position:fixed;left:10px;bottom:10px;width:480px;height:120px;';
+        document.body.append(outer);
+        const doc = outer.contentDocument;
+        doc.open();
+        doc.write(`<iframe id="pk-inner-frame" src="http://composer.mail-frame.localhost:${location.port}/tools/no-such-page" style="width:100%;height:100%;border:0;"></iframe>`);
+        doc.close();
+        doc.getElementById('pk-inner-frame').focus();
+      });
+      await page.waitForTimeout(500);
+      const nested = await page.evaluate(() => ({
+        origins: window.__pkOfferedOrigins,
+        text: document.getElementById('proofkey-root')?.shadowRoot?.querySelector('.pk-toast__text')?.textContent ?? '',
+      }));
+      check('nested cross-origin iframe inside same-origin iframe triggers frame-offer for inner origin',
+        nested.origins.some((o) => o.includes('composer.mail-frame.localhost')) && nested.text.includes('composer.mail-frame.localhost'),
+        JSON.stringify(nested));
       await page.evaluate(() => { window.__pkFrameNeeded = false; });
     }
   }
