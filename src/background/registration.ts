@@ -30,6 +30,20 @@ export async function writeContentScript<T extends { matchOriginAsFallback?: boo
   }
 }
 
+function descendants(frameOrigins: Readonly<Record<string, readonly string[]>>, root: string): Set<string> {
+  const result = new Set<string>();
+  const queue = [...(frameOrigins[root] ?? [])];
+  while (queue.length > 0) {
+    const current = queue.shift()!;
+    if (current === root || result.has(current)) continue;
+    result.add(current);
+    for (const child of frameOrigins[current] ?? []) {
+      if (child !== root && !result.has(child)) queue.push(child);
+    }
+  }
+  return result;
+}
+
 /**
  * `enabledOrigins` after live checking is switched on or off for the page on
  * `origin`, carrying the frame origins allowed from that page (`frameOrigins`)
@@ -48,17 +62,28 @@ export function liveOriginsAfterSwitch(
   directOrigins: readonly string[] = [],
 ): string[] {
   const next = new Set(enabledOrigins);
-  const frames = frameOrigins[origin] ?? [];
   if (enabled) {
-    for (const each of [origin, ...frames]) next.add(each);
+    next.add(origin);
+    for (const each of descendants(frameOrigins, origin)) next.add(each);
     return [...next];
   }
   next.delete(origin);
-  for (const frame of frames) {
-    const keptBy = Object.entries(frameOrigins).some(
-      ([parent, list]) => parent !== origin && next.has(parent) && list.includes(frame),
-    );
-    if (!keptBy && !directOrigins.includes(frame)) next.delete(frame);
+  const candidates = new Set([...descendants(frameOrigins, origin)].filter((f) => next.has(f)));
+  for (const candidate of candidates) next.delete(candidate);
+
+  const visited = new Set<string>();
+  const queue: string[] = [...next];
+  for (const candidate of candidates) {
+    if (directOrigins.includes(candidate)) queue.push(candidate);
+  }
+  while (queue.length > 0) {
+    const node = queue.shift()!;
+    if (visited.has(node)) continue;
+    visited.add(node);
+    if (candidates.has(node)) next.add(node);
+    for (const child of frameOrigins[node] ?? []) {
+      if (child !== origin && !visited.has(child)) queue.push(child);
+    }
   }
   return [...next];
 }

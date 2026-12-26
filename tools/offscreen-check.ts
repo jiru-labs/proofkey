@@ -9,7 +9,7 @@
  */
 
 import { pathToFileURL } from 'node:url';
-import type { InBrowserState } from '../src/core/providers/inBrowserModel.ts';
+import { IN_BROWSER_IDLE_MS, type InBrowserState } from '../src/core/providers/inBrowserModel.ts';
 
 let failures = 0;
 function check(name: string, ok: boolean, detail = ''): void {
@@ -28,6 +28,7 @@ interface Fake {
   chunkMs: number;
   createErrors: string[];
   generateErrors: [string, string][];
+  contents: string[];
   inCache: boolean;
   lose(): void;
 }
@@ -75,6 +76,7 @@ async function freshDocument(): Promise<Fake> {
     chunkMs: 0,
     createErrors: [],
     generateErrors: [],
+    contents: [],
     inCache: true,
     lose: () => {},
   });
@@ -300,6 +302,104 @@ console.log('\nkeeping the downloaded model:');
   await ask({ op: 'download' });
   for (let i = 0; i < 50 && (await status()).kind === 'downloading'; i++) await sleep(10);
   check('a failed download asks nothing', persisted === 0, String(persisted));
+}
+
+console.log('\nnon-GPU reload errors, empty replies, and idle timer:');
+{
+  // Fix A: non-GPU error during reload after ModelNotLoadedError does not set GPU_RESET cooldown.
+  const fake = await freshDocument();
+  await live('one');
+  fake.lose();
+  fake.createErrors = ['IntegrityError'];
+  const failed = await live('two');
+  check('a non-GPU reload error does not say GPU was reset', !failed.ok && !GPU_RESET.test(failed.error ?? ''), JSON.stringify(failed));
+  const loads = fake.loads;
+  const next = await live('three');
+  check('and the next live check tries to load instead of hitting GPU cooldown', next.ok && fake.loads === loads + 1, JSON.stringify({ next, loads: fake.loads, before: loads }));
+}
+{
+  // Fix B: empty / thinking-only stop reply throws "empty reply" and does not push into chain.
+  const fake = await freshDocument();
+  fake.contents = ['<think>reasoning</think>   '];
+  const empty = await live('one');
+  check('an empty/thinking-only reply fails with empty reply', !empty.ok && /empty reply/i.test(empty.error ?? ''), JSON.stringify(empty));
+  const next = await live('two');
+  check('and does not push the empty turn into the conversation chain', next.ok && fake.lengths.at(-1) === 2, JSON.stringify({ lengths: fake.lengths, next }));
+}
+{
+  // Fix C: status, delete, failing complete, and failing download all arm the idle-close timer.
+  const realSetTimeout = globalThis.setTimeout;
+  const realClearTimeout = globalThis.clearTimeout;
+  const realClose = (globalThis as any).window.close;
+  let closed = 0;
+  let nextId = 1;
+  const idleTimers = new Map<number, () => void>();
+  (globalThis as any).window.close = () => {
+    closed++;
+  };
+  globalThis.setTimeout = ((fn: (...args: unknown[]) => void, delay?: number, ...args: unknown[]) => {
+    if (delay === IN_BROWSER_IDLE_MS) {
+      const id = nextId++;
+      idleTimers.set(id, () => fn(...args));
+      return id as unknown as ReturnType<typeof setTimeout>;
+    }
+    return realSetTimeout(fn, delay, ...args);
+  }) as typeof setTimeout;
+  globalThis.clearTimeout = ((id?: ReturnType<typeof setTimeout>) => {
+    if (typeof id === 'number' && idleTimers.has(id)) {
+      idleTimers.delete(id);
+      return;
+    }
+    realClearTimeout(id);
+  }) as typeof clearTimeout;
+
+  const fireIdle = async () => {
+    const callbacks = [...idleTimers.values()];
+    idleTimers.clear();
+    for (const cb of callbacks) cb();
+    await sleep(20);
+  };
+
+  try {
+    {
+      const fake = await freshDocument();
+      fake.inCache = false;
+      closed = 0;
+      await ask({ op: 'status' });
+      await fireIdle();
+      check('status arms the idle-close timer', closed === 1, `closed=${closed}`);
+    }
+    {
+      await freshDocument();
+      await complete('one');
+      closed = 0;
+      await ask({ op: 'delete' });
+      await fireIdle();
+      check('delete arms the idle-close timer after finishing', closed === 1, `closed=${closed}`);
+    }
+    {
+      const fake = await freshDocument();
+      fake.inCache = false;
+      closed = 0;
+      const failed = await complete('one');
+      await fireIdle();
+      check('a failing complete (not-downloaded) arms the idle-close timer', !failed.ok && closed === 1, JSON.stringify({ failed, closed }));
+    }
+    {
+      const fake = await freshDocument();
+      fake.inCache = false;
+      fake.createErrors = ['IntegrityError'];
+      closed = 0;
+      await ask({ op: 'download' });
+      for (let i = 0; i < 50 && (await status()).kind === 'downloading'; i++) await sleep(10);
+      await fireIdle();
+      check('a failing download arms the idle-close timer', closed === 1, `closed=${closed}`);
+    }
+  } finally {
+    globalThis.setTimeout = realSetTimeout;
+    globalThis.clearTimeout = realClearTimeout;
+    (globalThis as any).window.close = realClose;
+  }
 }
 
 console.log(failures === 0 ? '\nOffscreen checks passed.' : `\n${failures} offscreen check(s) FAILED.`);

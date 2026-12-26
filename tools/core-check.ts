@@ -37,7 +37,7 @@ import {
   withSettingsLock,
   type SettingsLock,
 } from '../src/core/storage.ts';
-import { collectSentenceChecks, mapWithConcurrency, readBatchCheck, readSingleCheck } from '../src/core/concurrency.ts';
+import { collectSentenceChecks, mapWithConcurrency, readBatchCheck, readSingleCheck, stripNumbering } from '../src/core/concurrency.ts';
 import type { Connection, PresetId } from '../src/core/types.ts';
 
 let failures = 0;
@@ -164,6 +164,10 @@ console.log('\nbrowser:');
   check('isInjectableUrl rejects chrome://', !isInjectableUrl('chrome://settings'));
   check('isInjectableUrl allows https://', isInjectableUrl('https://mail.google.com'));
   check('originMatchPattern rejects file://', originMatchPattern('file:///tmp/a.html') === null);
+  check('originMatchPattern rejects a URL with a path', originMatchPattern('https://github.com/jiru-labs/proofkey') === null, String(originMatchPattern('https://github.com/jiru-labs/proofkey')));
+  check('originMatchPattern rejects a URL with a query', originMatchPattern('https://github.com/?tab=1') === null, String(originMatchPattern('https://github.com/?tab=1')));
+  check('originMatchPattern rejects a URL with a hash', originMatchPattern('https://github.com/#top') === null, String(originMatchPattern('https://github.com/#top')));
+  check('originMatchPattern accepts a bare origin', originMatchPattern('https://github.com') === 'https://github.com/*', String(originMatchPattern('https://github.com')));
   check('httpOrigin rejects about:srcdoc', httpOrigin('about:srcdoc') === null);
   check('httpOrigin rejects "null"', httpOrigin('null') === null);
   check(
@@ -181,6 +185,16 @@ console.log('\nbrowser:');
   check(
     'senderOrigin rejects sandboxed about:srcdoc with opaque origin instead of leaking tab url',
     senderOrigin({ url: 'about:srcdoc', origin: 'null', tab: { url: 'https://host.test/post' } }) === null,
+  );
+  check(
+    'senderOrigin rejects sandboxed opaque iframe even when sender.url is populated',
+    senderOrigin({ url: 'https://embed.test/widget', origin: 'null', tab: { url: 'https://host.test/' } }) === null,
+    String(senderOrigin({ url: 'https://embed.test/widget', origin: 'null', tab: { url: 'https://host.test/' } })),
+  );
+  check(
+    'senderOrigin rejects sandboxed opaque iframe when sender.url is omitted',
+    senderOrigin({ origin: 'null', tab: { url: 'https://host.test/' } }) === null,
+    String(senderOrigin({ origin: 'null', tab: { url: 'https://host.test/' } })),
   );
   check(
     'senderOrigin falls back to tab.url only when sender.url is absent',
@@ -1370,6 +1384,16 @@ console.log('\nthe per-sentence fallback:');
     readBatchCheck('1. I have a cat. She goes home.\n2.', 2) === null, JSON.stringify(readBatchCheck('1. I have a cat. She goes home.\n2.', 2)));
   check('a full numbered batch reads as before',
     readBatchCheck('1. I have a cat.\n2. She goes home.', 2)?.join('|') === 'I have a cat.|She goes home.', JSON.stringify(readBatchCheck('1. I have a cat.\n2. She goes home.', 2)));
+  check('readBatchCheck keeps a decimal starting with 3.5 intact',
+    readBatchCheck('3.5 kg is too much.', 1)?.[0] === '3.5 kg is too much.', JSON.stringify(readBatchCheck('3.5 kg is too much.', 1)));
+  check('readBatchCheck keeps a decimal starting with 1.5 intact',
+    readBatchCheck('1.5 hours is enough.', 1)?.[0] === '1.5 hours is enough.', JSON.stringify(readBatchCheck('1.5 hours is enough.', 1)));
+  check('readBatchCheck keeps a year starting with 2024. intact',
+    readBatchCheck('2024. It was a good year.', 1)?.[0] === '2024. It was a good year.', JSON.stringify(readBatchCheck('2024. It was a good year.', 1)));
+  check('stripNumbering keeps a decimal intact',
+    stripNumbering('3.5 kg is too much.') === '3.5 kg is too much.', JSON.stringify(stripNumbering('3.5 kg is too much.')));
+  check('stripNumbering still strips a leading "1. "',
+    stripNumbering('1. Fixed.') === 'Fixed.', JSON.stringify(stripNumbering('1. Fixed.')));
 
   const aborted = await mapWithConcurrency(['a', 'b'], 2, async () => {
     throw new DOMException('Request cancelled.', 'AbortError');

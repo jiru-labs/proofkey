@@ -8,7 +8,7 @@
  * marker left the tab without toolbar, menu or shortcut until a reload.
  */
 
-import { deliverInvoke, ensureInjected, removeOrphan, reviveFrames, type InjectionDeps, type InvokeDeps } from '../src/background/injection.ts';
+import { deliverInvoke, ensureInjected, injectBareFrames, removeOrphan, reviveFrames, type InjectionDeps, type InvokeDeps } from '../src/background/injection.ts';
 import { answersInvoke } from '../src/core/messages.ts';
 
 let failures = 0;
@@ -164,6 +164,30 @@ console.log('\ntwo injections at once');
     },
   }).catch(() => undefined);
   check('a frame that closes meanwhile does not keep the others from the new script', done.join() === '0,9', done.join());
+}
+
+console.log('\ninjecting bare frames one by one:');
+{
+  const injected: number[] = [];
+  const warned: number[] = [];
+  const ok = await injectBareFrames(
+    [0, 5, 8],
+    async (frameId) => {
+      if (frameId === 5) throw new Error('No frame with id 5');
+      injected.push(frameId);
+    },
+    (frameId) => warned.push(frameId),
+  );
+  check('a closed bare frame does not stop the remaining frames from succeeding', ok === true && injected.join() === '0,8', JSON.stringify({ ok, injected }));
+  check('and logs the failing frame', warned.join() === '5', JSON.stringify(warned));
+  const none = await injectBareFrames(
+    [5],
+    async () => {
+      throw new Error('No frame with id 5');
+    },
+    () => {},
+  );
+  check('returns false when every bare frame fails', none === false, String(none));
 }
 
 console.log(failures === 0 ? '\nAll injection checks passed.' : `\n${failures} injection check(s) failed.`);

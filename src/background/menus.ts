@@ -86,6 +86,30 @@ export function pushRecentLanguage(recents: readonly string[], language: string)
   return [language, ...recents.filter((entry) => !same(entry, language))].slice(0, MAX_RECENT_LANGUAGES);
 }
 
+/**
+ * Serialises read-modify-write updates to the recent-languages list so two
+ * concurrent runs do not read the same list and overwrite one pick.
+ */
+export function createRecentLanguageRecorder(
+  load: () => Promise<string[]>,
+  save: (recents: string[]) => Promise<void>,
+  onError: (error: unknown) => void = (error) => console.warn('[ProofKey] could not remember the language', error),
+): (language: string, settingsLanguage: string) => Promise<void> {
+  let queue: Promise<void> = Promise.resolve();
+  return (language, settingsLanguage) => {
+    if (language.toLowerCase() === settingsLanguage.toLowerCase()) return Promise.resolve();
+    const run = queue.then(async () => {
+      try {
+        await save(pushRecentLanguage(await load(), language));
+      } catch (error) {
+        onError(error);
+      }
+    });
+    queue = run;
+    return run;
+  };
+}
+
 /** Whatever storage holds, as a list of clean names; anything else is dropped. */
 export function readRecentLanguages(stored: unknown): string[] {
   if (!Array.isArray(stored)) return [];

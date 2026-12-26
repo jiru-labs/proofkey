@@ -67,6 +67,30 @@ export async function reviveFrames(deps: ReviveDeps): Promise<number[]> {
   return orphans.filter((_, index) => swaps[index]!.status === 'fulfilled');
 }
 
+/**
+ * Injects the content script into each `bare` frame one by one: Chrome fails a
+ * multi-frame `executeScript` call whole if any frame closed between the probe
+ * and the injection. Returns true when at least one frame succeeded.
+ */
+export async function injectBareFrames(
+  bare: readonly number[],
+  inject: (frameId: number) => Promise<void>,
+  onFailure: (frameId: number, error: unknown) => void = (frameId, error) =>
+    console.warn(`[ProofKey] could not inject into frame ${frameId}`, error),
+): Promise<boolean> {
+  if (bare.length === 0) return false;
+  const results = await Promise.allSettled(bare.map((frameId) => inject(frameId)));
+  let anySucceeded = false;
+  results.forEach((result, index) => {
+    if (result.status === 'fulfilled') {
+      anySucceeded = true;
+    } else {
+      onFailure(bare[index]!, result.reason);
+    }
+  });
+  return anySucceeded;
+}
+
 /** Dependencies of {@link deliverInvoke}; the worker wires them to chrome.*. */
 export interface InvokeDeps {
   /** Gets a live content script into that frame; false when it cannot. */

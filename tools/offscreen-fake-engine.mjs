@@ -20,6 +20,8 @@ const fake = (globalThis.__fake = {
   createErrors: [],
   /** Errors the next generations on a loaded engine throw, one per generation: [name, message]. */
   generateErrors: [],
+  /** Custom reply contents to yield on the next generations, one per generation. */
+  contents: [],
   inCache: true,
   /** Loses the device of every engine created so far, as WebLLM's `device.lost` handler does (`this.unload()`). */
   lose: () => {},
@@ -59,6 +61,7 @@ export async function CreateMLCEngine(_model, config) {
           fake.lengths.push(request.messages.length);
           interrupt = false; // as WebLLM's asyncGenerate does at its start
           const chunks = fake.chunks;
+          const customContent = fake.contents.shift();
           return (async function* () {
             for (let i = 0; i < chunks; i++) {
               if (fake.chunkMs) await new Promise((resolve) => setTimeout(resolve, fake.chunkMs));
@@ -67,7 +70,8 @@ export async function CreateMLCEngine(_model, config) {
                 return;
               }
               const last = i === chunks - 1;
-              yield { choices: [{ delta: { content: last ? `ok from engine ${id}` : '' }, finish_reason: last ? 'stop' : null }] };
+              const text = customContent !== undefined ? customContent : `ok from engine ${id}`;
+              yield { choices: [{ delta: { content: last ? text : '' }, finish_reason: last ? 'stop' : null }] };
             }
           })();
         },

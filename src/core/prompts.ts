@@ -964,7 +964,7 @@ export function parseCheckReply(reply: string, count: number): string[] | null {
   //     the model left alone reads as a change and underlines correct text.
   //     Models pad lines this way when they treat the reply as Markdown.
   for (const raw of reply.split(/\r?\n/)) {
-    const match = /^(\d+)\s*[.)]\s?(.*)$/.exec(raw.trim());
+    const match = /^(\d+)\s*[.)](?:\s+(.*)|\s*)$/.exec(raw.trim());
     if (!match) continue;
     const index = Number(match[1]);
     if (index < 1 || index > count || found.has(index)) continue;

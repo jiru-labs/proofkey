@@ -116,6 +116,7 @@ equal('an empty correction is a legitimate answer', parseCheckReply('1. \n2. sec
   '',
   'second',
 ]);
+equal('a decimal starting with 1. is not treated as a numbered item', parseCheckReply('1.5 hours is enough.', 1), null);
 
 console.log('\nparseCheckReply — whitespace the model added:');
 

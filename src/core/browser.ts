@@ -96,9 +96,12 @@ export function normalizeOrigin(raw: string): string | null {
  * that is not an http(s) origin, including a URL with a path on it.
  */
 export function originMatchPattern(origin: string): string | null {
+  const trimmed = origin.trim();
   try {
-    const url = new URL(origin.trim());
+    const url = new URL(trimmed);
     if (url.protocol !== 'http:' && url.protocol !== 'https:') return null;
+    if (url.pathname !== '/' || url.search !== '' || url.hash !== '' || url.username !== '' || url.password !== '') return null;
+    if (trimmed.endsWith('/')) return null;
     return `${url.origin}/*`;
   } catch {
     return null;
@@ -136,6 +139,7 @@ export function senderOrigin(sender: {
   origin?: string;
   tab?: { url?: string };
 }): string | null {
+  if (sender.origin === 'null') return null;
   return httpOrigin(sender.url) ?? httpOrigin(sender.origin) ?? (!sender.url ? httpOrigin(sender.tab?.url) : null);
 }
 

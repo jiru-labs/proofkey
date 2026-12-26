@@ -169,6 +169,26 @@ console.log('\nswitching live checking off on a page:');
   const offDirect = liveOriginsAfterSwitch([P, F, G], { [P]: [F, G] }, P, false, [P, F]);
   check('a frame the user also switched on directly stays on', offDirect.includes(F), JSON.stringify(offDirect));
   check('while a frame only that page listed still goes off', !offDirect.includes(G) && !offDirect.includes(P), JSON.stringify(offDirect));
+
+  // Nested frame origins: A -> B -> C (with D -> B and cycle A -> B -> A).
+  const A = 'https://a.test';
+  const B = 'https://b.test';
+  const C = 'https://c.test';
+  const D = 'https://d.test';
+  const nestedOn = liveOriginsAfterSwitch([], { [A]: [B], [B]: [C] }, A, true);
+  check('switching on brings nested descendants with it', [A, B, C].every((o) => nestedOn.includes(o)), JSON.stringify(nestedOn));
+
+  const nestedOff = liveOriginsAfterSwitch([A, B, C], { [A]: [B], [B]: [C] }, A, false);
+  check('switching off removes nested descendants too', nestedOff.length === 0, JSON.stringify(nestedOff));
+
+  const nestedKeptByOther = liveOriginsAfterSwitch([A, B, C, D], { [A]: [B], [B]: [C], [D]: [B] }, A, false);
+  check('when another enabled page lists B, switching A off keeps B and C', !nestedKeptByOther.includes(A) && [D, B, C].every((o) => nestedKeptByOther.includes(o)), JSON.stringify(nestedKeptByOther));
+
+  const nestedKeptByDirect = liveOriginsAfterSwitch([A, B, C], { [A]: [B], [B]: [C] }, A, false, [B]);
+  check('when B is in directOrigins, switching A off keeps B and C', !nestedKeptByDirect.includes(A) && [B, C].every((o) => nestedKeptByDirect.includes(o)), JSON.stringify(nestedKeptByDirect));
+
+  const cycleOff = liveOriginsAfterSwitch([A, B], { [A]: [B], [B]: [A] }, A, false);
+  check('a cycle in frameOrigins terminates cleanly on switch off', cycleOff.length === 0, JSON.stringify(cycleOff));
 }
 
 console.log('\nsites the user switched on directly:');

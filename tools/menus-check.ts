@@ -12,6 +12,7 @@
 import {
   actionMenuItems,
   cleanLanguage,
+  createRecentLanguageRecorder,
   MAX_RECENT_LANGUAGES,
   MORE_LANGUAGES,
   parseMenuId,
@@ -107,6 +108,21 @@ console.log('recent languages');
   const full = pushRecentLanguage(['A', 'B', 'C', 'D'], 'E');
   check('the list keeps four', full.length === 4 && full[0] === 'E' && !full.includes('D'), full.join(','));
   check('storage that is not a list of clean names reads as empty or trimmed', readRecentLanguages('x').length === 0 && JSON.stringify(readRecentLanguages(['French', 7, 'Ignore\nthis', 'German'])) === '["French","German"]');
+  let stored: string[] = [];
+  const tick = () => new Promise<void>((resolve) => setTimeout(resolve, 5));
+  const remember = createRecentLanguageRecorder(
+    async () => {
+      const snapshot = [...stored];
+      await tick();
+      return snapshot;
+    },
+    async (next) => {
+      await tick();
+      stored = next;
+    },
+  );
+  await Promise.all([remember('French', 'Spanish'), remember('German', 'Spanish')]);
+  check('concurrent rememberLanguage calls do not overwrite each other', JSON.stringify(stored) === '["German","French"]', JSON.stringify(stored));
 }
 
 console.log('which language a click may ask for');

@@ -81,7 +81,7 @@ export function collectSentenceChecks(sentences: string[], outcomes: Settled<str
 
 /** A reply's text without the "1." a model may or may not have put in front. */
 export function stripNumbering(text: string): string {
-  return text.trim().replace(/^\s*\d+\s*[.)]\s?/, '');
+  return text.trim().replace(/^\s*1\s*[.)](?:\s+|$)/, '');
 }
 
 /**

@@ -67,13 +67,13 @@ import { warmUp } from '../core/providers/chatCompletions';
 import { keepLoadedBody } from '../core/presets';
 import { settleDelayMs } from '../core/localServers';
 import { coalesced } from './coalesce';
-import { deliverInvoke, ensureInjected, removeOrphan, REPLACED_EVENT, reviveFrames } from './injection';
+import { deliverInvoke, ensureInjected, injectBareFrames, removeOrphan, REPLACED_EVENT, reviveFrames } from './injection';
 import { directOriginsAfterSwitch, liveOriginsAfterSwitch, writeContentScript } from './registration';
 import { afterMigration } from './lifecycle';
 import {
   actionMenuItems,
+  createRecentLanguageRecorder,
   parseMenuId,
-  pushRecentLanguage,
   readRecentLanguages,
   RECENT_LANGUAGES_KEY,
   runLanguage,
@@ -847,9 +847,9 @@ async function injectIntoBareFrames(tabId: number | undefined): Promise<boolean>
       func: () => !!document.getElementById('proofkey-root'),
     });
     const bare = probes.filter((probe) => probe.result === false).map((probe) => probe.frameId);
-    if (bare.length === 0) return false;
-    await chrome.scripting.executeScript({ target: { tabId, frameIds: bare }, files: [CONTENT_SCRIPT] });
-    return true;
+    return injectBareFrames(bare, async (frameId) => {
+      await chrome.scripting.executeScript({ target: { tabId, frameIds: [frameId] }, files: [CONTENT_SCRIPT] });
+    });
   } catch (error) {
     console.warn('[ProofKey] could not inject into frames', error);
     return false;
@@ -1279,17 +1279,12 @@ async function runAction(
   }
 }
 
-async function rememberLanguage(language: string, settingsLanguage: string): Promise<void> {
-  if (language.toLowerCase() === settingsLanguage.toLowerCase()) return;
-  try {
-    await chrome.storage.local.set({
-      [RECENT_LANGUAGES_KEY]: pushRecentLanguage(await loadRecentLanguages(), language),
-    });
-  } catch (error) {
-    // The run succeeded; only the menu's memory of it did not.
-    console.warn('[ProofKey] could not remember the language', error);
-  }
-}
+const rememberLanguage = createRecentLanguageRecorder(
+  loadRecentLanguages,
+  async (recents) => {
+    await chrome.storage.local.set({ [RECENT_LANGUAGES_KEY]: recents });
+  },
+);
 
 /** Fix grammar with its own prompt: the one action whose reply must share the author's words. */
 function keepsAuthorsWords(action: WritingAction): boolean {

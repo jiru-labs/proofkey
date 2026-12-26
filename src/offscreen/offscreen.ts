@@ -279,8 +279,8 @@ function coolingDown(): boolean {
 
 /** A load after a GPU reset failed: what the next live checks and the card say. */
 async function reloadFailed(error: unknown): Promise<Error> {
-  reloadFailedAt = Date.now();
   if (!lostModel(error)) return error instanceof Error ? error : new Error(String(error));
+  reloadFailedAt = Date.now();
   await dropEngine();
   lastError = GPU_RESET;
   return new Error(GPU_RESET);
@@ -407,77 +407,80 @@ function cancelledError(): Error {
 }
 
 async function complete(request: Extract<OffscreenRequest, { op: 'complete' }>): Promise<string> {
-  let current: Engine;
   try {
-    // Superseded while it waited: it never reaches the GPU.
-    if (request.id && cancelled.has(request.id)) throw cancelledError();
-    if (request.liveCheck && !engine && !loading && coolingDown()) throw new Error(GPU_RESET);
-    // Still `queued` while the model loads, so a cancel that comes meanwhile is kept.
+    let current: Engine;
     try {
-      current = await loadEngine();
-    } catch (error) {
-      throw lostModel(error) ? await reloadFailed(error) : error;
-    }
-    touch();
-    if (request.id && cancelled.has(request.id)) throw cancelledError();
-  } finally {
-    if (request.id) {
-      queued.delete(request.id);
-      cancelled.delete(request.id);
-    }
-  }
-  let conversation = chainFor(request);
-  // Whatever happens below, the engine's conversation is no longer the chain's
-  // until this request completes as a live check.
-  chain = null;
-  let reply: { content: string; finish: string | null };
-  try {
-    try {
-      generating = request.id ? { id: request.id, engine: current, stop: false, chained: conversation !== null } : null;
-      reply = await generate(current, request, conversation);
-    } catch (error) {
-      if (!lostModel(error)) throw error;
-      // Once: load the model again from the browser's cache and repeat the request.
-      await dropEngine();
+      // Superseded while it waited: it never reaches the GPU.
+      if (request.id && cancelled.has(request.id)) throw cancelledError();
+      if (request.liveCheck && !engine && !loading && coolingDown()) throw new Error(GPU_RESET);
+      // Still `queued` while the model loads, so a cancel that comes meanwhile is kept.
       try {
         current = await loadEngine();
-      } catch (again) {
-        if (again instanceof Error && (again.message === IN_BROWSER_NOT_DOWNLOADED || again.message === IN_BROWSER_STILL_DOWNLOADING)) {
-          throw again;
-        }
-        throw await reloadFailed(again);
+      } catch (error) {
+        throw lostModel(error) ? await reloadFailed(error) : error;
       }
-      // A new engine has computed nothing: a live check starts the conversation again.
-      conversation = conversation && { system: conversation.system, turns: [] };
-      generating = request.id
-        ? { id: request.id, engine: current, stop: generating?.stop ?? false, chained: conversation !== null }
-        : null;
-      try {
-        reply = await generate(current, request, conversation);
-      } catch (again) {
-        // Anything else is this request's own failure, in its own words.
-        if (!lostModel(again)) throw again;
-        throw await reloadFailed(again);
+      touch();
+      if (request.id && cancelled.has(request.id)) throw cancelledError();
+    } finally {
+      if (request.id) {
+        queued.delete(request.id);
+        cancelled.delete(request.id);
       }
     }
+    let conversation = chainFor(request);
+    // Whatever happens below, the engine's conversation is no longer the chain's
+    // until this request completes as a live check.
+    chain = null;
+    let reply: { content: string; finish: string | null };
+    try {
+      try {
+        generating = request.id ? { id: request.id, engine: current, stop: false, chained: conversation !== null } : null;
+        reply = await generate(current, request, conversation);
+      } catch (error) {
+        if (!lostModel(error)) throw error;
+        // Once: load the model again from the browser's cache and repeat the request.
+        await dropEngine();
+        try {
+          current = await loadEngine();
+        } catch (again) {
+          if (again instanceof Error && (again.message === IN_BROWSER_NOT_DOWNLOADED || again.message === IN_BROWSER_STILL_DOWNLOADING)) {
+            throw again;
+          }
+          throw await reloadFailed(again);
+        }
+        // A new engine has computed nothing: a live check starts the conversation again.
+        conversation = conversation && { system: conversation.system, turns: [] };
+        generating = request.id
+          ? { id: request.id, engine: current, stop: generating?.stop ?? false, chained: conversation !== null }
+          : null;
+        try {
+          reply = await generate(current, request, conversation);
+        } catch (again) {
+          // Anything else is this request's own failure, in its own words.
+          if (!lostModel(again)) throw again;
+          throw await reloadFailed(again);
+        }
+      }
+    } finally {
+      generating = null;
+    }
+    const { content, finish } = reply;
+    if (finish === 'abort') throw cancelledError();
+    // A cut reply is the first part of the text: applied, it would drop the rest.
+    // Its card has no "Max output tokens" field, so the way out is less text.
+    if (finish === 'length') {
+      throw new Error('The in-browser model hit its output token limit before it finished. Try a shorter text.');
+    }
+    const text = stripThinking(content);
+    if (!text.trim()) throw new Error('The in-browser model returned an empty reply.');
+    if (conversation && finish === 'stop' && current === engine) {
+      conversation.turns.push({ role: 'user', content: request.userText }, { role: 'assistant', content });
+      chain = conversation;
+    }
+    return text;
   } finally {
-    generating = null;
     touch();
   }
-  const { content, finish } = reply;
-  if (finish === 'abort') throw cancelledError();
-  if (conversation && finish === 'stop' && current === engine) {
-    conversation.turns.push({ role: 'user', content: request.userText }, { role: 'assistant', content });
-    chain = conversation;
-  }
-  // A cut reply is the first part of the text: applied, it would drop the rest.
-  // Its card has no "Max output tokens" field, so the way out is less text.
-  if (finish === 'length') {
-    throw new Error('The in-browser model hit its output token limit before it finished. Try a shorter text.');
-  }
-  const text = stripThinking(content);
-  if (!text.trim()) throw new Error('The in-browser model returned an empty reply.');
-  return text;
 }
 
 /**
@@ -504,19 +507,28 @@ function cancel(id: string): void {
 async function handle(request: OffscreenRequest): Promise<unknown> {
   switch (request.op) {
     case 'status':
-      return status();
+      try {
+        return await status();
+      } finally {
+        touch();
+      }
     case 'download': {
       const problem = await webgpuProblem();
-      if (problem) throw new Error(problem);
+      if (problem) {
+        touch();
+        throw new Error(problem);
+      }
       // Not awaited: the page asking polls `status` for progress.
       if (!engine && !loading) {
         downloading = true;
         startEngine()
           .then(() => {
-            touch();
             askToPersist();
           }, () => undefined)
-          .finally(() => (downloading = false));
+          .finally(() => {
+            downloading = false;
+            touch();
+          });
       }
       return status();
     }
@@ -530,9 +542,13 @@ async function handle(request: OffscreenRequest): Promise<unknown> {
         chain = null;
         await held?.unload();
         lastError = null;
-        const lib = await loadWebLLM();
-        await lib.deleteModelAllInfoInCache(IN_BROWSER_MODEL, appConfig());
-        return status();
+        try {
+          const lib = await loadWebLLM();
+          await lib.deleteModelAllInfoInCache(IN_BROWSER_MODEL, appConfig());
+          return await status();
+        } finally {
+          touch();
+        }
       });
     case 'complete': {
       if (request.id) queued.add(request.id);
