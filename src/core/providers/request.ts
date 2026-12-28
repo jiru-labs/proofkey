@@ -262,14 +262,17 @@ export function errorInBody(holder: unknown, connection: Connection): string | u
  * The `data` of a `GET /models` answer. A 200 that is a page or an error is not
  * an empty catalogue: read as one, a base URL missing its `/v1` on a server
  * that answers every path with its web app looked like a provider without models.
+ * Together AI answers with the bare list, no `data` around it.
  */
 export function modelEntries(payload: unknown, connection: Connection): unknown[] {
-  if (typeof payload === 'string') {
+  if (Array.isArray(payload)) return payload;
+  // An empty body and `null` too: neither holds a list, not even an empty one.
+  if (!payload || typeof payload !== 'object') {
     throw new ProviderError('The endpoint did not return JSON. Check the base URL.', connection.label);
   }
   const failed = errorInBody(payload, connection);
   if (failed) throw new ProviderError(failed, connection.label);
-  const data = (payload as Record<string, unknown> | undefined)?.['data'];
+  const data = (payload as Record<string, unknown>)['data'];
   return Array.isArray(data) ? data : [];
 }
 

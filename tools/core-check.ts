@@ -932,6 +932,19 @@ console.log('\nproviders — what the adapters send and accept:');
     serving(JSON.stringify({ object: 'list', data: [] }));
     const none = await rejection(() => list(makeConn()));
     check(`${name}: an empty model list is still an empty list`, none === 'resolved []', none);
+    // An empty list, as Go servers write it.
+    serving(JSON.stringify({ object: 'list', data: null }));
+    const nil = await rejection(() => list(makeConn()));
+    check(`${name}: and so is a null one`, nil === 'resolved []', nil);
+    for (const body of ['', 'null']) {
+      serving(body);
+      const nothing = await rejection(() => list(makeConn()));
+      check(`${name}: a 200 holding ${body || 'nothing'} is no model list either`, /did not return JSON.*base URL/.test(nothing), nothing);
+    }
+    // Together AI answers `GET /v1/models` with the bare list.
+    serving(JSON.stringify([{ id: 'meta-llama/Llama-3.3-70B' }]));
+    const bare = await rejection(() => list(makeConn()));
+    check(`${name}: a list with no envelope is read`, bare === 'resolved ["meta-llama/Llama-3.3-70B"]', bare);
   }
   answering({ choices: [] });
   check('chatCompletions with no choices fails, saying so', (await rejection(() => chatComplete(makeConn(), req))) === 'The endpoint returned no choices.');
