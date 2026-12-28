@@ -928,7 +928,7 @@ async function run() {
   {
     console.log('\nslate-like — an editor that does not take the offer keeps its text:');
     const TEXT = 'The meating is at noon. Their is alot.';
-    for (const how of ['invoke', 'card']) {
+    for (const how of ['invoke', 'card', 'all']) {
       await page.goto(`${BASE}?field=slate`, { waitUntil: 'load' });
       await page.evaluate((text) => { window.__pkSlateDeaf = true; window.__pkSlateSet([text]); }, TEXT);
       await page.click('#slate');
@@ -938,6 +938,10 @@ async function run() {
         await page.keyboard.press('F8');
         await page.waitForTimeout(300);
         await page.keyboard.press('Control+Enter');
+      } else if (how === 'all') {
+        await page.keyboard.press('F8');
+        await page.waitForTimeout(300);
+        await page.getByRole('button', { name: /^Apply all/ }).click();
       } else await page.evaluate(() => window.__pkInvoke('fix-grammar'));
       await page.waitForTimeout(700);
       const now = await page.evaluate(() => ({
@@ -949,7 +953,31 @@ async function run() {
       check(`${how}: the text is left as it was`, now.shown === TEXT && JSON.stringify(now.model) === JSON.stringify([TEXT]), JSON.stringify(now));
       check(`${how}: nothing stays selected for the next key to wipe`, now.selected === '', JSON.stringify(now.selected));
       check(`${how}: and nothing says it was applied`, !/Applied/.test(now.toast), JSON.stringify(now.toast));
+      // The card has closed by then: without a word, nothing at all seemed to happen.
+      check(`${how}: the user is told it was not written`,
+        (how === 'invoke' ? /would not accept/ : /could not be written.*left as it was/).test(now.toast), JSON.stringify(now.toast));
     }
+
+    console.log('\na card in an editor that writes something else — the user is told to look:');
+    await page.goto(`${BASE}?field=settle`, { waitUntil: 'load' });
+    await page.click('#settle');
+    await page.keyboard.press('Control+End');
+    await page.keyboard.type(' ');
+    await page.waitForTimeout(900);
+    await page.evaluate(() => {
+      const own = document.execCommand.bind(document);
+      document.execCommand = (command, ui, value) => {
+        if (command !== 'insertText') return own(command, ui, value);
+        document.getElementById('settle').append('stray ');
+        return true;
+      };
+    });
+    await page.keyboard.press('F8');
+    await page.waitForTimeout(300);
+    await page.keyboard.press('Control+Enter');
+    await page.waitForTimeout(700);
+    const odd = await page.evaluate(() => [...(document.getElementById('proofkey-root')?.shadowRoot?.querySelectorAll('.pk-toast') ?? [])].map((t) => t.textContent).join(' | '));
+    check('a card write that went wrong says to look the text over', /[Ll]ook it over/.test(odd), JSON.stringify(odd));
 
     console.log('\nslate-like — a caption inside a void block is a field of its own:');
     await page.goto(`${BASE}?field=slate`, { waitUntil: 'load' });

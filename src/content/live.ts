@@ -755,10 +755,26 @@ export function createLive(shadow: ShadowRoot, initialState: ContentState): Live
 
   // ---------------------------------------------------------------- applying
 
+  /**
+   * The card closes on Apply whatever comes of it, so a correction that did not
+   * go in has to be said: in silence it reads as done, or as a dead button.
+   */
+  function sayNotWritten(active: Session, before: string): void {
+    if (session !== active) return;
+    toast(shadow, {
+      kind: 'error',
+      text:
+        fieldText(active.field) === before
+          ? 'That could not be written here. Your text was left as it was.'
+          : 'This editor changed the text in a way ProofKey could not check. Look it over before you send it.',
+    });
+  }
+
   async function applySuggestion(suggestion: Suggestion, automatic = false, paint = true): Promise<boolean> {
     if (!session) return false;
     const active = session;
     const context = suggestion.original === '' ? suggestionContext.get(suggestion) : undefined;
+    const before = automatic ? '' : fieldText(active.field);
 
     const applied = await applyToTarget(
       active.field.kind === 'input'
@@ -785,6 +801,7 @@ export function createLive(shadow: ShadowRoot, initialState: ContentState): Live
       // refused for us. Either way what is on screen no longer matches what was
       // offered, so re-derive from the field and let that close the card.
       if (paint) rebuild();
+      if (!automatic) sayNotWritten(active, before);
       return false;
     }
     // A fix nobody clicked is not something the user did, so it does not count
@@ -896,6 +913,7 @@ export function createLive(shadow: ShadowRoot, initialState: ContentState): Live
     if (!session || session.autoRunning || session.externalRunning || session.suggestions.length === 0) return;
     const active = session;
     const maxSteps = active.suggestions.length;
+    const before = fieldText(active.field);
     let caret = caretOffset(active.field);
     const done: Suggestion[] = [];
     const flashSpans: TextSpan[] = [];
@@ -945,7 +963,10 @@ export function createLive(shadow: ShadowRoot, initialState: ContentState): Live
     const finalSnapshot = readField(active.field);
     const finalSentences = computeSuggestions(active, finalSnapshot.text);
     paintSession(active, finalSnapshot.flat, finalSentences);
-    if (done.length === 0) return;
+    if (done.length === 0) {
+      sayNotWritten(active, before);
+      return;
+    }
 
     // Counted once, as one click, and never allowed to ask for a review over
     // the Undo it would otherwise replace.
