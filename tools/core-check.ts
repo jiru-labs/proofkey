@@ -301,6 +301,21 @@ console.log('\nstorage & presets:');
   actGone.connections = [actGone.connections[0]!];
   mergeOnSave(actGone, actLoaded, actStored);
   check('mergeOnSave ignores a stored activeConnectionId the edit deleted', actGone.activeConnectionId === 'c1', actGone.activeConnectionId);
+  // Another tab deleted the connection this one had active, and put a third in use.
+  const actThree = structuredClone(actBase);
+  actThree.connections.push(makeConn({ id: 'c3' }));
+  const actMoved = structuredClone(actThree);
+  actMoved.connections.shift();
+  actMoved.activeConnectionId = 'c3';
+  const actStale = structuredClone(actThree);
+  actStale.profile.styleGuide = 'Keep it short.';
+  mergeOnSave(actStale, actThree, actMoved);
+  check('mergeOnSave follows the connection put in use when the old one was deleted elsewhere', actStale.activeConnectionId === 'c3', actStale.activeConnectionId);
+  // Nothing stored to follow: the edit deleted the one the other tab put in use.
+  const actNone = structuredClone(actThree);
+  actNone.connections.pop();
+  mergeOnSave(actNone, actThree, actMoved);
+  check('mergeOnSave always leaves a connection in use that exists', actNone.activeConnectionId === 'c2', actNone.activeConnectionId);
 
   const exportedOff = structuredClone(defaultSettings());
   exportedOff.liveCheck.capitaliseSentences = false;
@@ -1473,6 +1488,36 @@ console.log('\nthe settings page and the worker do not save over each other:');
     firstAfter.connections.length === 1 && firstAfter.connections[0]!.id === firstEdited.connections[0]!.id && firstAfter.connections[0]!.apiKey === 'sk-first-install-key',
     JSON.stringify(firstAfter.connections.map((c) => ({ id: c.id, preset: c.presetId, key: c.apiKey }))),
   );
+
+  // Nothing saved yet, the settings page open, and the worker writes first (live
+  // checking switched on from the toolbar): it stores a default provider of its
+  // own, with another id. That one is not a provider added in another tab.
+  globals.chrome = { storage: { local: slowArea(), sync: slowArea(), session: slowArea() } };
+  const openLoaded = await loadSettings();
+  const openEdited = structuredClone(openLoaded);
+  await updateStoredSettings((settings) => { settings.liveCheck.enabledOrigins = ['https://a.test']; }, undefined, lock);
+  const mine = openEdited.connections[0]!;
+  Object.assign(mine, { ...connectionFromPreset('openai'), id: mine.id, apiKey: 'sk-first-choice-key' });
+  await saveMergedSettings(openEdited, openLoaded, {}, lock);
+  const openAfter = await loadSettings();
+  check(
+    'a first Save after the worker wrote keeps the provider set up here, alone and in use',
+    openAfter.connections.length === 1 && openAfter.connections[0]!.presetId === 'openai' &&
+      openAfter.connections[0]!.apiKey === 'sk-first-choice-key' && openAfter.activeConnectionId === mine.id,
+    JSON.stringify({ active: openAfter.activeConnectionId, connections: openAfter.connections.map((c) => [c.id, c.presetId]) }),
+  );
+  check('and the site switched on meanwhile', openAfter.liveCheck.enabledOrigins.includes('https://a.test'), JSON.stringify(openAfter.liveCheck.enabledOrigins));
+
+  // Two settings pages open before the first Save, each setting up its own: both stay.
+  globals.chrome = { storage: { local: slowArea(), sync: slowArea(), session: slowArea() } };
+  const pages = [await loadSettings(), await loadSettings()];
+  for (const [index, key] of ['sk-page-one-key', 'sk-page-two-key'].entries()) {
+    const page = structuredClone(pages[index]!);
+    Object.assign(page.connections[0]!, { ...connectionFromPreset('openai'), id: page.connections[0]!.id, apiKey: key });
+    await saveMergedSettings(page, pages[index]!, {}, lock);
+  }
+  const pageKeys = (await loadSettings()).connections.map((c) => c.apiKey).sort();
+  check('providers set up in two pages before any Save are both kept', JSON.stringify(pageKeys) === '["sk-page-one-key","sk-page-two-key"]', JSON.stringify(pageKeys.length));
   globals.chrome = before;
 
   // The default lock is the browser's, by name, shared by the pages and the

@@ -309,6 +309,14 @@ export function mergeOnSave(
   if (liveCheck.capitaliseSentences === loaded.liveCheck.capitaliseSentences) {
     liveCheck.capitaliseSentences = stored.liveCheck.capitaliseSentences;
   }
+  // Until a first Save, every page and the worker make up their own default
+  // provider, each with a new id. When the worker stored its own meanwhile (live
+  // checking switched on from the toolbar), it is this page's default under
+  // another id, not a provider added in another tab.
+  if (onlyFreshDefault(loaded) && onlyFreshDefault(stored)) {
+    const { id } = loaded.connections[0]!;
+    stored = { ...stored, connections: [{ ...stored.connections[0]!, id }], activeConnectionId: id };
+  }
   if (!options.preserveFrameOrigins) {
     const loadedById = new Map(loaded.connections.map((c) => [c.id, c]));
     const storedById = new Map(stored.connections.map((c) => [c.id, c]));
@@ -343,9 +351,6 @@ export function mergeOnSave(
       loaded.fallbackConnectionIds,
       edited.fallbackConnectionIds,
     ).filter((id) => finalIds.has(id));
-    if (!finalIds.has(edited.activeConnectionId) && edited.connections.length > 0) {
-      edited.activeConnectionId = edited.connections[0]!.id;
-    }
   }
   // The toolbar popup switches the active connection; a Settings tab opened before that must not switch it back.
   if (
@@ -354,6 +359,19 @@ export function mergeOnSave(
   ) {
     edited.activeConnectionId = stored.activeConnectionId;
   }
+  // Last, once the choice stored elsewhere has had its say.
+  if (
+    !options.preserveFrameOrigins && edited.connections.length > 0 &&
+    !edited.connections.some((c) => c.id === edited.activeConnectionId)
+  ) {
+    edited.activeConnectionId = edited.connections[0]!.id;
+  }
+}
+
+/** Whether these are still the providers of a fresh install, with nothing set up in them. */
+function onlyFreshDefault(settings: Settings): boolean {
+  const [only, ...rest] = settings.connections;
+  return !!only && rest.length === 0 && sameCanonical({ ...only, id: '' }, { ...connectionFromPreset('chrome-builtin'), id: '' });
 }
 
 /** Runs `run` while holding the settings lock; resolves to what it returns. */
