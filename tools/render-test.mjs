@@ -887,6 +887,8 @@ async function run() {
         ['The meeting is at noon, then lunch.'], 'card'],
       ['a word taken out', ['Send it to the the team before noon.'],
         ['Send it to the team before noon.'], 'reply'],
+      ['a line break added to the last paragraph', ['Kept as it is.', 'One thing. Another thing.'],
+        ['Kept as it is.', 'One thing.', 'Another thing.'], 'reply'],
       ['a line broken inside one paragraph', ['One is teh first.\nTwo is teh second.'],
         ['One is the first.\nTwo is the second.'], 'invoke'],
     ];
@@ -910,6 +912,11 @@ async function run() {
       const model = await page.evaluate(() => window.__pkSlateLines());
       const trimmed = model.map((line) => line.trimEnd());
       check(`${name} is in the model`, JSON.stringify(trimmed) === JSON.stringify(want), JSON.stringify(model));
+      if (lines[0] === want[0]) {
+        // Written whole, the untouched paragraph would lose its bold.
+        const touched = await page.evaluate(() => window.__pkSlateTouched);
+        check(`${name} leaves the paragraph before it alone`, touched > 0, `first line written: ${touched}`);
+      }
       await page.keyboard.press('Control+End');
       await page.keyboard.type('ZZ');
       const typed = await page.evaluate(() => [...document.querySelectorAll('#slate p')].map((p) => p.textContent.replace(/\u00a0/g, ' ')));

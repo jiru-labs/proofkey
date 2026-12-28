@@ -486,6 +486,7 @@ The plan for the next quarter is in the shared folder, with the budget and the p
           const [toLine, to] = point(range.endContainer, range.endOffset);
           const text = event.dataTransfer?.getData('text/plain') ?? event.data ?? '';
           event.preventDefault();
+          window.__pkSlateTouched = Math.min(window.__pkSlateTouched ?? Infinity, fromLine);
           const head = lines[fromLine].slice(0, from);
           const tail = lines[toLine].slice(to);
           const inserted = text.split('\n');

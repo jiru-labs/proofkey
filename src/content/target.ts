@@ -568,8 +568,10 @@ async function applyToContentEditable(
       const flat = flatten(node);
 
       // Slate makes a paragraph of every line break it is handed, so a span over
-      // one that was already there is written change by change, around it.
-      const splits = span.text.includes('\n') && hearsOnlyBeforeInput(node);
+      // one that was already there is written change by change, around it, when
+      // `applyChanges` can: it takes a few changes, none adding a line break.
+      const splits = span.text.includes('\n') && hearsOnlyBeforeInput(node) &&
+        changes.length <= MAX_SURGICAL_EDITS && !changes.some((change) => change.replacement.includes('\n'));
       if (!splits && spanIsFlat(flat, start + span.start, start + span.end)) {
         const outcome = await applyOneEdit(node, selection, start, original, span, expected, restoreOnce);
         if (outcome !== 'fallback') return outcome === 'applied';
