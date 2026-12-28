@@ -37,7 +37,8 @@ else is either covered by automated tests or by nothing at all, and
 | Gmail · Telegram Web · Outlook / Hotmail · Tuta · X / Twitter · Reddit | **Verified** — 2026-08-02 to 2026-09-02 |
 | Infomaniak Mail · iCloud Mail | **Verified** — 2026-09-14, published build; the editor sits inside a cross-origin frame, so ProofKey offers that one extra origin when the cursor lands there: Allow in its toast, then the browser's own prompt |
 | WhatsApp Web | **Verified** — 2026-09-10, published build, live checking and quick actions; the 2026-09-04 "Broken" reading was taken with the site switched off |
-| Slack · Notion · Discord · LinkedIn · GitHub | *Untested* — same code path as a verified one, but nobody has run it |
+| Slack · Notion · LinkedIn · GitHub | *Untested* — same code path as a verified one, but nobody has run it |
+| Discord | *Untested itself; expect it not to work up to 0.1.35* — on Slate, its editor engine, a correction showed on the page and the editor kept the old text (2026-12-28). Fixed for the next release and measured on Slate's own demo |
 | Google Docs | **Not supported** — text is painted to a canvas, so there is nothing to underline |
 
 **Providers**

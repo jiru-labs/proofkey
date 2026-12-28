@@ -87,7 +87,9 @@ slatejs.org/examples/richtext in Chromium 159, reading the model as well as the
 page, for one card and for a whole-field Fix grammar: old text in the model on the
 0.1.35 code, corrected text and still there after typing with the fix. The
 2026-09-16 run below read only the page, twice, which is why it passed. Discord
-wraps Slate in its own code and has not been run.
+wraps Slate in its own code and has not been run. On the same demo pages the fix also held over
+two paragraphs (one `Ctrl+Z` took it all back), beside bold, in a text holding
+mention chips, and for automatic correction while typing went on.
 
 **The public-page sweep, 2026-12-28.** The built extension against a stub model,
 Playwright's Chromium 159: type two sentences with six errors, wait for underlines,
@@ -139,7 +141,7 @@ here, that alone is worth a report.
 | iCloud Mail | `contenteditable` inside a **cross-origin iframe, two levels down** | `Verified` — **one extra origin, offered in the page** | **2026-09-14, published 0.1.7 build:** with `www-mail.icloud-sandbox.com` revoked and unlisted, clicking into the compose body showed the toast *Allow www-mail.icloud-sandbox.com*; Allow in the toast, then the browser's own prompt, granted it, recorded under `www.icloud.com`, and without a reload the `mail2-rte` frame carried `#proofkey-root` and 7 underlines (4 spelling, 3 style), `sentance`→`sentence` applied, field re-read exact, count fell to 6. Before that, 2026-09-04, published 0.1.4 build. The compose editor is not in the same-origin `mail2` frame; it is one level deeper, cross-origin at `www-mail.icloud-sandbox.com/…/mail2-rte/`. With `https://www.icloud.com` alone: six seeded errors, no underlines, no badge. After adding **`https://www-mail.icloud-sandbox.com/`** to the origins list: 6 underlines, `sentance`→`sentence` applied, field re-read exact, count fell to 5. See *Editors in iframes* below |
 | Slack | Quill | `Untested` | — |
 | Notion | ProseMirror-like | `Untested` | — |
-| Discord | Slate | `Untested` | — |
+| Discord | Slate | `Untested` | Expect corrections not to stick up to 0.1.35: see Slate above |
 | LinkedIn | Quill | `Untested` | — |
 | X / Twitter | Draft.js / custom | `Verified` | `Ctrl+Shift+K` run by the maintainer 2026-08-02. Live checking did nothing on that same visit — two universal bugs, not X ones — and was confirmed working by the maintainer after f56f4ec, same day. Live check and apply **re-confirmed on the published 0.1.3 build 2026-09-02**: 8 underlines, apply exact, count fell to 7 |
 | Reddit | Lexical | `Verified` | 2026-09-02, published build: 9 underlines in the Lexical comment box, apply exact, count fell to 7. The write goes through `execCommand`, so Lexical's model stays in sync |
