@@ -729,6 +729,32 @@ console.log('\nproviders — URL, headers, validation, abort:');
     ['anthropic stop_reason=refusal', () => anthropicComplete(makeConn({ transport: 'anthropic_messages' }), { systemPrompt: 's', userText: 'u' }),
       { content: [{ type: 'text', text: cut }], stop_reason: 'refusal' }, /declined/],
   ];
+  // The provider broke down part way and says so in an HTTP 200. OpenRouter
+  // documents both shapes: the partial text with `finish_reason: "error"`, and
+  // a body holding only `error` when no provider answered at all. DeepSeek and
+  // Mistral document their own names for a reply that stopped early.
+  const chat = () => chatComplete(makeConn({ apiKey: 'sk-secret-123456' }), { systemPrompt: 's', userText: 'u' });
+  const broken = (finish_reason: string, extra: object = {}) => ({ choices: [{ message: { content: cut }, finish_reason, ...extra }] });
+  stopped.push(
+    ['chatCompletions finish_reason=error, OpenRouter', chat,
+      broken('error', { error: { code: 502, message: 'Provider disconnected mid-stream, key sk-secret-123456' } }), /^Provider disconnected mid-stream, key \[redacted\]$/],
+    ['chatCompletions finish_reason=error, no reason given', chat, broken('error'), /stopped before the reply was finished/],
+    ['chatCompletions error beside finish_reason=stop', chat,
+      broken('stop', { error: { code: 502, message: 'Provider disconnected' } }), /^Provider disconnected$/],
+    ['chatCompletions finish_reason=insufficient_system_resource, DeepSeek', chat, broken('insufficient_system_resource'), /stopped before the reply was finished/],
+    ['chatCompletions finish_reason=aborted, DeepSeek', chat, broken('aborted'), /stopped before the reply was finished/],
+    ['chatCompletions finish_reason=model_length, Mistral', chat, broken('model_length'), /too long for the model's context window/],
+    ['chatCompletions 200 holding only an error', chat,
+      { id: 'gen-1', error: { code: 429, message: 'Rate limit exceeded' } }, /^Rate limit exceeded$/],
+    ['chatCompletions 200 with an error and empty choices', chat,
+      { error: { code: 429, message: 'Rate limit exceeded' }, choices: [{ message: { content: '' }, finish_reason: 'error' }] }, /^Rate limit exceeded$/],
+    ['anthropic 200 holding only an error', () => anthropicComplete(makeConn({ transport: 'anthropic_messages' }), { systemPrompt: 's', userText: 'u' }),
+      { type: 'error', error: { type: 'overloaded_error', message: 'Overloaded' } }, /^Overloaded$/],
+    ['responses 200 holding only an error', () => responsesComplete(makeConn({ transport: 'openai_responses' }), { systemPrompt: 's', userText: 'u' }),
+      { error: { code: 'server_error', message: 'Upstream failed' } }, /^Upstream failed$/],
+    ['responses status=cancelled', () => responsesComplete(makeConn({ transport: 'openai_responses' }), { systemPrompt: 's', userText: 'u' }),
+      { status: 'cancelled', error: null, output: [{ type: 'message', content: [{ type: 'output_text', text: cut }] }] }, /stopped before the reply was finished/],
+  );
   for (const [name, call, reply, words] of stopped) {
     globalThis.fetch = (async () => new Response(JSON.stringify(reply), { status: 200 })) as typeof fetch;
     const outcome = await call().then(
@@ -736,6 +762,15 @@ console.log('\nproviders — URL, headers, validation, abort:');
       (err: unknown) => (err instanceof ProviderError && words.test(err.message) ? 'rejected' : `wrong error ${String(err)}`),
     );
     check(`${name} with partial text rejects, saying why`, outcome === 'rejected', outcome);
+  }
+
+  // Finished replies stay replies, whatever word the server uses for it
+  // (Together says `eos`, many local servers nothing), `error: null` included.
+  for (const finish_reason of ['stop', 'eos', 'end_turn', null, undefined]) {
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify({ error: null, choices: [{ message: { content: cut }, error: null, finish_reason }] }), { status: 200 })) as typeof fetch;
+    const whole = await chatComplete(makeConn(), { systemPrompt: 's', userText: 'u' }).then((r) => r.text, String);
+    check(`chatCompletions finish_reason=${finish_reason} is a whole reply`, whole === cut, whole);
   }
 
   // Inline reasoning some endpoints put in `content` (DeepSeek-R1 on Together)

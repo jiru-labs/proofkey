@@ -8,7 +8,10 @@ import {
   postJson,
   ProviderError,
   CONTENT_FILTER_STOPPED,
+  CONTEXT_WINDOW_EXCEEDED,
+  errorInBody,
   providerWords,
+  REPLY_BROKEN_OFF,
   type CompletionRequest,
   type CompletionResult,
 } from './request';
@@ -77,6 +80,15 @@ export async function warmUp(connection: Connection, signal?: AbortSignal): Prom
   );
 }
 
+/**
+ * Reasons that mean the server gave up part way, so the text is only the first
+ * part of a reply: OpenRouter and Mistral say `error`, DeepSeek
+ * `insufficient_system_resource` and `aborted`, vLLM `abort` (each one's API
+ * reference, read 2026-12-28). A list of failures rather than of successes:
+ * servers name a normal end in many ways (`stop`, `eos`, null, nothing).
+ */
+const BROKEN_OFF = new Set(['error', 'insufficient_system_resource', 'aborted', 'abort']);
+
 function parseCompletion(connection: Connection, payload: unknown): CompletionResult {
   if (typeof payload === 'string') {
     throw new ProviderError('The endpoint did not return JSON.', connection.label);
@@ -86,15 +98,22 @@ function parseCompletion(connection: Connection, payload: unknown): CompletionRe
   }
 
   const record = payload as Record<string, unknown>;
+  const failed = errorInBody(record, connection);
+  if (failed) throw new ProviderError(failed, connection.label);
   const choices = record['choices'];
   if (!Array.isArray(choices) || choices.length === 0) {
     throw new ProviderError('The endpoint returned no choices.', connection.label);
   }
 
   const choice = choices[0] as Record<string, unknown>;
+  const broken = errorInBody(choice, connection);
+  if (broken) throw new ProviderError(broken, connection.label);
   const message = choice['message'] as Record<string, unknown> | undefined;
   const text = stripThinking(readContent(message?.['content']));
   const reason = choice['finish_reason'];
+  if (typeof reason === 'string' && BROKEN_OFF.has(reason)) throw new ProviderError(REPLY_BROKEN_OFF, connection.label);
+  // Mistral's name for a full context window.
+  if (reason === 'model_length') throw new ProviderError(CONTEXT_WINDOW_EXCEEDED, connection.label);
 
   if (!text.trim()) {
     const refusal = message?.['refusal'];

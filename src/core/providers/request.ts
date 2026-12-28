@@ -53,6 +53,9 @@ export const CONTENT_FILTER_STOPPED = "The provider's content filter stopped the
 export const CONTEXT_WINDOW_EXCEEDED =
   "The text was too long for the model's context window; ProofKey left your text as it was. Select less text, or pick a model with a larger window.";
 
+/** A reply the provider itself broke off, with no reason given: what came is not the whole text. */
+export const REPLY_BROKEN_OFF = 'The provider stopped before the reply was finished; ProofKey left your text as it was. Try again.';
+
 export interface CompletionRequest {
   systemPrompt: string;
   userText: string;
@@ -239,6 +242,20 @@ function capMessage(message: string): string {
  */
 export function providerWords(text: string, connection: Connection, max = 300): string {
   return redactKey(text.trim(), connection.apiKey).slice(0, max);
+}
+
+/**
+ * What went wrong according to the body of an HTTP 200. A provider that has
+ * already sent its status can only report a later failure inside the reply:
+ * OpenRouter documents a 200 holding nothing but `error` when every provider
+ * failed, and an `error` beside the partial text when one broke down half way.
+ * Undefined when `error` is absent, null or empty, as on every normal reply.
+ */
+export function errorInBody(holder: unknown, connection: Connection): string | undefined {
+  if (!holder || typeof holder !== 'object') return undefined;
+  const error = (holder as Record<string, unknown>)['error'];
+  const message = error && typeof error === 'object' ? (error as Record<string, unknown>)['message'] : error;
+  return typeof message === 'string' && message.trim() ? providerWords(message, connection) : undefined;
 }
 
 function redactKey(message: string, apiKey: string | undefined): string {

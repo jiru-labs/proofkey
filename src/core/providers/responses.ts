@@ -6,7 +6,9 @@ import {
   postJson,
   ProviderError,
   CONTENT_FILTER_STOPPED,
+  errorInBody,
   providerWords,
+  REPLY_BROKEN_OFF,
   type CompletionRequest,
   type CompletionResult,
 } from './request';
@@ -52,12 +54,11 @@ function parseResponse(connection: Connection, payload: unknown): CompletionResu
   }
   const record = payload as Record<string, unknown>;
   if (record['status'] === 'failed') {
-    const err = record['error'] as Record<string, unknown> | undefined;
-    const message = typeof err?.['message'] === 'string' && err['message'].trim()
-      ? providerWords(err['message'], connection)
-      : 'The provider reported a failed response.';
-    throw new ProviderError(message, connection.label);
+    throw new ProviderError(errorInBody(record, connection) ?? 'The provider reported a failed response.', connection.label);
   }
+  const failed = errorInBody(record, connection);
+  if (failed) throw new ProviderError(failed, connection.label);
+  if (record['status'] === 'cancelled') throw new ProviderError(REPLY_BROKEN_OFF, connection.label);
   const output = Array.isArray(record['output']) ? record['output'] : [];
 
   // Reasoning items come first on models that think; only `message` items are the reply.

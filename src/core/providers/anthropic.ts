@@ -4,6 +4,7 @@ import {
   buildHeaders,
   buildUrl,
   CONTEXT_WINDOW_EXCEEDED,
+  errorInBody,
   getJson,
   postJson,
   ProviderError,
@@ -69,6 +70,8 @@ function parseMessage(connection: Connection, payload: unknown): CompletionResul
   }
 
   const record = payload as Record<string, unknown>;
+  const failed = errorInBody(record, connection);
+  if (failed) throw new ProviderError(failed, connection.label);
 
   // A declined request is a successful HTTP 200, so it has to be checked
   // before reading the content array.
