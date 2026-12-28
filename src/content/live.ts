@@ -30,9 +30,12 @@ import { applyToTarget, deepActiveElement, flatten, isSensitive, offsetOfPoint, 
  * never re-sends paragraphs one through three.
  */
 
-// `<input type="email">` rejects `setSelectionRange` per HTML spec and should
-// not be live-proofread anyway.
-const TEXTUAL_INPUT_TYPES = new Set(['text', 'search', 'url', 'tel', '']);
+// Live proofreading targets prose fields only: `<input type="email">` also
+// rejects `setSelectionRange`, and URL/phone/numeric/username inputs are not
+// prose. Explicit shortcut invocation (`target.ts`) still works on them.
+const TEXTUAL_INPUT_TYPES = new Set(['text', 'search', '']);
+const NON_PROSE_INPUT_MODES = new Set(['email', 'url', 'tel', 'numeric', 'decimal']);
+const NON_PROSE_AUTOCOMPLETE = /\b(?:email|url|tel|username)\b/i;
 const MIN_SENTENCE_LENGTH = 4;
 const MAX_CACHE_ENTRIES = 500;
 
@@ -158,6 +161,24 @@ function capSet<T>(set: Set<T>, max: number): void {
   }
 }
 
+/**
+ * Whether `[start, end)` holds any visible editable text. `flatten()` keeps
+ * `contenteditable="false"` islands (mention chips, inline placeholders) in
+ * `flat.text` without chunks; a field or sentence with no editable chunks
+ * cannot be corrected and should not burn a live-check request.
+ */
+function hasEditableText(flat: FlatText | undefined, start: number, end: number): boolean {
+  if (!flat) return true;
+  for (const chunk of flat.chunks) {
+    if (chunk.end <= start) continue;
+    if (chunk.start >= end) break;
+    const from = Math.max(chunk.start, start) - chunk.start;
+    const to = Math.min(chunk.end, end) - chunk.start;
+    if (chunk.node.data.slice(from, to).replace(/[\s\u200b-\u200d\ufeff]+/g, '').length > 0) return true;
+  }
+  return false;
+}
+
 const suggestionContext = new WeakMap<Suggestion, { before: string; after: string }>();
 const undoContext = new WeakMap<Suggestion, { before: string; after: string }>();
 
@@ -214,7 +235,8 @@ export function createLive(shadow: ShadowRoot, initialState: ContentState): Live
       !node.readOnly &&
       !node.disabled &&
       TEXTUAL_INPUT_TYPES.has(node.type.toLowerCase()) &&
-      node.type.toLowerCase() !== 'password'
+      !NON_PROSE_INPUT_MODES.has((node.getAttribute('inputmode') ?? '').trim().toLowerCase()) &&
+      !NON_PROSE_AUTOCOMPLETE.test(node.getAttribute('autocomplete') ?? '')
     ) {
       return isSensitive(node) ? null : { kind: 'input', node };
     }
@@ -465,6 +487,7 @@ export function createLive(shadow: ShadowRoot, initialState: ContentState): Live
     const sentence = sentences[sentenceAt(sentences, caret)];
     if (!sentence) return;
     if (sentence.text.trim().length < MIN_SENTENCE_LENGTH) return;
+    if (!hasEditableText(flat, sentence.start, sentence.end)) return;
     if (active.cache.has(sentenceKey(sentence.text))) return;
 
     // Subtract quiet time already elapsed (e.g. while an earlier sentence was
@@ -519,7 +542,7 @@ export function createLive(shadow: ShadowRoot, initialState: ContentState): Live
 
     const snapshot = readField(active.field);
     const { text, flat } = snapshot;
-    if (text.trim().length < state.minChars) {
+    if (text.trim().length < state.minChars || !hasEditableText(flat, 0, text.length)) {
       active.suggestions = [];
       active.highlighter.clear();
       active.badgeKind = null;
@@ -546,6 +569,7 @@ export function createLive(shadow: ShadowRoot, initialState: ContentState): Live
     const pending = sentences.filter((sentence, index) => {
       if (index === skipIndex) return false;
       if (sentence.text.trim().length < MIN_SENTENCE_LENGTH) return false;
+      if (!hasEditableText(flat, sentence.start, sentence.end)) return false;
       const key = sentenceKey(sentence.text);
       if (active.cache.has(key) || seenKeys.has(key)) return false;
       seenKeys.add(key);
@@ -703,10 +727,11 @@ export function createLive(shadow: ShadowRoot, initialState: ContentState): Live
     return sentences;
   }
 
-  function hasUncheckedSentences(active: Session, sentences: Sentence[]): boolean {
+  function hasUncheckedSentences(active: Session, sentences: Sentence[], flat?: FlatText): boolean {
     return sentences.some(
       (sentence) =>
         sentence.text.trim().length >= MIN_SENTENCE_LENGTH &&
+        hasEditableText(flat, sentence.start, sentence.end) &&
         !active.cache.has(sentenceKey(sentence.text)),
     );
   }
@@ -737,7 +762,7 @@ export function createLive(shadow: ShadowRoot, initialState: ContentState): Live
     // uncached has not been — the caret's sentence before the settle pass, or a
     // batch too big for one request — and reporting that as clean is how this
     // whole path came to look like it was working when it had done nothing.
-    setBadge(hasUncheckedSentences(active, sentences) ? 'waiting' : 'clean');
+    setBadge(hasUncheckedSentences(active, sentences, flat) ? 'waiting' : 'clean');
   }
 
   /** Rebuilds suggestions from the cache against the field's current text. */
@@ -1075,7 +1100,7 @@ export function createLive(shadow: ShadowRoot, initialState: ContentState): Live
     if (interruptedByUser && nextAutoFix(active) !== null && active.autoFollowUps < MAX_AUTO_FOLLOW_UPS) {
       active.autoFollowUps++;
       schedule();
-    } else if (done.length > 0 && hasUncheckedSentences(active, finalSentences) && active.autoFollowUps < MAX_AUTO_FOLLOW_UPS) {
+    } else if (done.length > 0 && hasUncheckedSentences(active, finalSentences, finalSnapshot.flat) && active.autoFollowUps < MAX_AUTO_FOLLOW_UPS) {
       active.autoFollowUps++;
       schedule(Math.min(state.debounceMs, AUTO_FOLLOW_UP_MS));
     }
@@ -1605,7 +1630,7 @@ export function createLive(shadow: ShadowRoot, initialState: ContentState): Live
       // edit's own input events were ignored, so text left unchecked now (the
       // half of a sentence the selection cut through, a rewrite by any other
       // action) would sit on "waiting" until the next keystroke.
-      if (hasUncheckedSentences(active, segment(fresh.text))) schedule();
+      if (hasUncheckedSentences(active, segment(fresh.text), fresh.flat)) schedule();
     },
     destroy() {
       document.removeEventListener('visibilitychange', onReturn);

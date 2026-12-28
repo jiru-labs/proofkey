@@ -2098,6 +2098,84 @@ async function run() {
     check('aria-label="Credit card number" is skipped by live checking', liveChecksOnCc === 0, `${liveChecksOnCc} check(s)`);
   }
 
+  // Non-prose inputs (URLs, phone numbers, email inputs) and non-editable
+  // islands (`contenteditable="false"` placeholders/embeds) must not burn live
+  // checks.
+  {
+    console.log('\nnon-prose inputs and non-editable islands — skipped by live checking:');
+    await page.goto(`${BASE}?field=plain`, { waitUntil: 'load' });
+    await page.waitForSelector('#pk-harness-ready', { timeout: 5000 }).catch(() => {});
+    await page.evaluate(() => {
+      const sample = 'The meating is thursday. Please dont be late.';
+      const urlInput = Object.assign(document.createElement('input'), { id: 'pk-np-url', type: 'url', value: sample });
+      const telInput = Object.assign(document.createElement('input'), { id: 'pk-np-tel', type: 'tel', value: sample });
+      const imEmail = Object.assign(document.createElement('input'), { id: 'pk-np-im-email', type: 'text', value: sample });
+      imEmail.setAttribute('inputmode', 'email');
+      const acEmail = Object.assign(document.createElement('input'), { id: 'pk-np-ac-email', type: 'text', value: sample });
+      acEmail.setAttribute('autocomplete', 'section-to email');
+
+      const placeholderOnly = document.createElement('div');
+      placeholderOnly.id = 'pk-np-island-only';
+      placeholderOnly.className = 'rich';
+      placeholderOnly.contentEditable = 'true';
+      placeholderOnly.innerHTML = '\u200b<span contenteditable="false">Press / for Help me write</span>';
+
+      const mixedClean = document.createElement('div');
+      mixedClean.id = 'pk-np-island-mixed';
+      mixedClean.className = 'rich';
+      mixedClean.contentEditable = 'true';
+      mixedClean.innerHTML = '<p>Everything is fine here.</p><div contenteditable="false">Press / for Help me write</div>';
+
+      document.body.append(urlInput, telInput, imEmail, acEmail, placeholderOnly, mixedClean);
+    });
+
+    const liveFocus = (id) => page.evaluate(async (id) => {
+      window.__pkSent.length = 0;
+      window.__pkChecked.length = 0;
+      const node = document.getElementById(id);
+      node.focus();
+      node.dispatchEvent(new Event('focusin', { bubbles: true }));
+      node.dispatchEvent(new Event('input', { bubbles: true }));
+      await new Promise((resolve) => setTimeout(resolve, 700));
+      const badge = document.getElementById('proofkey-root')?.shadowRoot?.querySelector('.pk-badge');
+      return {
+        checks: window.__pkSent.filter((t) => t === 'proofkey:check').length,
+        checked: [...window.__pkChecked],
+        badgeHidden: !badge || badge.hidden,
+        badgeClass: badge?.className ?? '',
+      };
+    }, id);
+
+    for (const [id, label] of [
+      ['pk-np-url', 'input type="url"'],
+      ['pk-np-tel', 'input type="tel"'],
+      ['pk-np-im-email', 'input inputmode="email"'],
+      ['pk-np-ac-email', 'input autocomplete="section-to email"'],
+    ]) {
+      const res = await liveFocus(id);
+      check(`${label} sends no live check`, res.checks === 0, JSON.stringify(res));
+    }
+
+    const islandOnly = await liveFocus('pk-np-island-only');
+    check(
+      'contenteditable holding only a contenteditable="false" placeholder sends no live check',
+      islandOnly.checks === 0 && islandOnly.badgeHidden,
+      JSON.stringify(islandOnly),
+    );
+
+    const mixed = await liveFocus('pk-np-island-mixed');
+    check(
+      'standalone contenteditable="false" block is not sent alongside editable prose',
+      mixed.checked.includes('Everything is fine here.') && !mixed.checked.some((s) => s.includes('Help me write')),
+      JSON.stringify(mixed),
+    );
+    check(
+      'and skipping the non-editable block does not leave the badge stuck waiting',
+      !mixed.badgeHidden && mixed.badgeClass.includes('pk-badge--clean'),
+      JSON.stringify(mixed),
+    );
+  }
+
   // The badge's own display rule once beat the [hidden] attribute, so it stayed on screen after its field left the view.
   {
     console.log('\nbadge leaves with its field:');
