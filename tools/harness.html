@@ -203,6 +203,15 @@ The plan for the next quarter is in the shared folder, with the budget and the p
     <h2>contenteditable — plain run of text (settle window)</h2>
     <div id="settle" class="rich" contenteditable="true">Their is alot to do today.</div>
 
+    <!--
+      Stands in for Slate (Discord): the text lives in a model that learns of an
+      edit only from `beforeinput`, which Chrome does not send for
+      `execCommand`. A write the model did not hear of still shows on the page,
+      and goes with the next key typed.
+    -->
+    <h2>contenteditable — editor that only hears beforeinput</h2>
+    <div id="slate" class="rich" style="white-space: pre-wrap" data-slate-editor="true" contenteditable="true"><p>Their is alot to say. The meating is on thursday.</p></div>
+
     <h2>sensitive input — must never be live-checked</h2>
     <input id="sensitive" type="text" autocomplete="one-time-code" value="The meating is thursday. Please dont be late." />
 
@@ -436,6 +445,51 @@ The plan for the next quarter is in the shared folder, with the budget and the p
           editor.replaceChildren(document.createTextNode(text));
         });
       });
+    </script>
+
+    <script>
+      {
+        const host = document.getElementById('slate');
+        let lines = [...host.children].map((p) => p.textContent);
+        const render = (line, offset) => {
+          host.replaceChildren(...lines.map((text) => {
+            const p = document.createElement('p');
+            p.append(text ? document.createTextNode(text) : document.createElement('br'));
+            return p;
+          }));
+          const at = host.children[line];
+          getSelection().collapse(at.firstChild.nodeType === Node.TEXT_NODE ? at.firstChild : at, offset);
+        };
+        const point = (node, offset) => {
+          if (node === host) {
+            const last = offset >= host.children.length;
+            const line = last ? host.children.length - 1 : offset;
+            return [line, last ? lines[line].length : 0];
+          }
+          const p = node.nodeType === Node.TEXT_NODE ? node.parentElement : node;
+          return [[...host.children].indexOf(p), node === p && offset > 0 ? p.textContent.length : offset];
+        };
+        host.addEventListener('beforeinput', (event) => {
+          const selection = getSelection();
+          const range = event.getTargetRanges()[0] ?? selection.getRangeAt(0);
+          const [fromLine, from] = point(range.startContainer, range.startOffset);
+          const [toLine, to] = point(range.endContainer, range.endOffset);
+          const text = event.dataTransfer?.getData('text/plain') ?? event.data ?? '';
+          event.preventDefault();
+          const head = lines[fromLine].slice(0, from);
+          const tail = lines[toLine].slice(to);
+          const inserted = text.split('\n');
+          const written = inserted.map((part, i) =>
+            (i === 0 ? head : '') + part + (i === inserted.length - 1 ? tail : ''));
+          lines.splice(fromLine, toLine - fromLine + 1, ...written);
+          render(fromLine + inserted.length - 1, (inserted.length === 1 ? head.length : 0) + inserted.at(-1).length);
+        });
+        window.__pkSlateLines = () => [...lines];
+        window.__pkSlateSet = (next) => {
+          lines = [...next];
+          render(lines.length - 1, lines.at(-1).length);
+        };
+      }
     </script>
 
     <!-- Editor first, so the field exists before ProofKey attaches. -->

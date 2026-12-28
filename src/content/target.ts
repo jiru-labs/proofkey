@@ -652,15 +652,12 @@ async function replaceTargetOnly(
 
   // Offered first for the reason `replaceEverything` offers it: Lexical builds
   // real line breaks from it, over the selection it now holds.
-  if (replacement.includes('\n') && offerReplacement(node, replacement)) {
+  if (replacement.includes('\n') && offerReplacement(node, selection, replacement)) {
     await settle();
     return sameContent(flatten(node).text, expected) ? 'applied' : 'fallback';
   }
 
-  const applied = replacement
-    ? document.execCommand('insertText', false, replacement)
-    : document.execCommand('delete');
-  if (!applied) return 'fallback';
+  if (!writeOverSelection(node, selection, replacement)) return 'fallback';
   await settle();
 
   return sameContent(flatten(node).text, expected) ? 'applied' : 'fallback';
@@ -677,18 +674,43 @@ async function replaceTargetOnly(
  * inside one text node; as `insertFromPaste` it claimed the event and wrote
  * nothing.) An editor that ignores the event leaves it unhandled.
  */
-function offerReplacement(node: HTMLElement, text: string): boolean {
+function offerReplacement(node: HTMLElement, selection: Selection, text: string): boolean {
   const transfer = new DataTransfer();
   transfer.setData('text/plain', text);
   const offer = new InputEvent('beforeinput', {
-    inputType: 'insertReplacementText',
-    dataTransfer: transfer,
+    // Nothing to put in its place is a deletion, which is its own input type.
+    ...(text ? { inputType: 'insertReplacementText', dataTransfer: transfer } : { inputType: 'deleteContentBackward' }),
+    // Slate writes over the range the event names, and only without one over
+    // the selection it last heard about. Lexical keeps getting the event as it
+    // was measured.
+    ...(hearsOnlyBeforeInput(node) && selection.rangeCount > 0
+      ? { targetRanges: [new StaticRange(selection.getRangeAt(0))] }
+      : {}),
     bubbles: true,
     cancelable: true,
     composed: true,
   });
   node.dispatchEvent(offer);
   return offer.defaultPrevented;
+}
+
+/**
+ * Slate (Discord) learns of an edit only from `beforeinput`, and Chrome sends
+ * none for `execCommand`. The command still changed the page, so the correction
+ * showed, every check here read it back and the toast said it was applied,
+ * while the editor went on holding the old text: that is what a message sent,
+ * and the next key typed put it back on screen. Measured 2026-12-28 on
+ * slatejs.org by reading the editor's own model. ProseMirror, Lexical, Quill,
+ * CKEditor 5 and Draft.js notice the command's change and keep it.
+ */
+function hearsOnlyBeforeInput(node: HTMLElement): boolean {
+  return node.closest('[data-slate-editor]') !== null;
+}
+
+/** Writes `text` over the selection, or deletes it when empty. False when the editor did not take it. */
+function writeOverSelection(node: HTMLElement, selection: Selection, text: string): boolean {
+  if (hearsOnlyBeforeInput(node)) return offerReplacement(node, selection, text);
+  return text ? document.execCommand('insertText', false, text) : document.execCommand('delete');
 }
 
 const MAX_SURGICAL_EDITS = 4;
@@ -821,10 +843,7 @@ async function applyOneEdit(
   // be overwritten.
   if (!sameText(flatten(node).text.slice(from, to), original.slice(span.start, span.end))) return 'abort';
 
-  const applied = span.text
-    ? document.execCommand('insertText', false, span.text)
-    : document.execCommand('delete');
-  if (!applied) return 'fallback';
+  if (!writeOverSelection(node, selection, span.text)) return 'fallback';
 
   // Without this the check below reads pre-edit DOM and passes vacuously.
   await settle();
@@ -888,10 +907,7 @@ async function applyChanges(
     if (!(await settleSelected(selection, restoreOnKey))) return 'abort';
     if (!sameText(flatten(node).text.slice(from, to), original.slice(change.start, change.end))) return 'abort';
 
-    const applied = change.replacement
-      ? document.execCommand('insertText', false, change.replacement)
-      : document.execCommand('delete');
-    if (!applied) return 'fallback';
+    if (!writeOverSelection(node, selection, change.replacement)) return 'fallback';
 
     // Without this the next check reads pre-edit DOM and passes vacuously.
     await settle();
@@ -942,14 +958,14 @@ async function replaceEverything(
 
   // `insertText` drops line breaks in Lexical (`offerReplacement`); an editor
   // that ignores the offer leaves it unhandled, and the paths below still run.
-  if (text.includes('\n') && offerReplacement(node, text)) {
+  if (text.includes('\n') && offerReplacement(node, selection, text)) {
     await settle();
     const after = flatten(node).text;
     if (sameContent(after, text)) return true;
     if (after !== before) return false;
   }
 
-  if (document.execCommand('insertText', false, text)) {
+  if (writeOverSelection(node, selection, text)) {
     await settle();
     const after = flatten(node).text;
     if (sameContent(after, text)) return true;

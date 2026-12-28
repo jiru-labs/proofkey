@@ -67,16 +67,40 @@ editors; engines are what the code branches on (`src/content/target.ts`).
 | **Lexical** (WhatsApp, Reddit) | `execCommand` through the browser's editing path; never a DOM mutation | `Tested` + `Verified` | `test:render` — `lexical` field, a real embedded Lexical instance (35a8351): whole-field rewrite, and live checking driven by a real clipboard paste. Verified against WhatsApp Web 2026-08-01 (e2ae3b1). **2026-09-16, playground.lexical.dev**, Brave Origin 153, `684f358`, local `Qwen3-4B-Instruct-2507`: live underline, Apply from the card with two reads agreeing, and `Alt+G` on the whole multi-paragraph document. Before `729c96a` that last one put the document in the field twice, see [MODELS.md](MODELS.md#text-in-one-language) |
 | **Quill** (Slack, LinkedIn) | Same path as Lexical | `Verified` on the public demo | 2026-09-16, the editor on quilljs.com: as the editor-demo run below |
 | **ProseMirror** (Notion-like, many CMSes) | Same path as Lexical | `Verified` on the public demo | 2026-09-16, prosemirror.net/examples/basic: as the editor-demo run below |
-| **Slate** (Discord) | Same path as Lexical | `Verified` on the public demo | 2026-09-16, slatejs.org/examples/richtext: as the editor-demo run below |
+| **Slate** (Discord) | The `beforeinput` a browser's own spelling replacement sends, over the selection; never `execCommand` | `Verified` on the public demo from the release after 0.1.35. **`Broken` up to 0.1.35** | 2026-12-28, slatejs.org/examples/richtext, reading the editor's own model: as the note below. `test:render` part `write` holds a stand-in that hears only `beforeinput`; the weekly `test:editors` runs the real one |
 | **Draft.js** (older X/Twitter) | Same path as Lexical | `Verified` on the public demo | 2026-09-16, draftjs.org: as the editor-demo run below |
 | **CKEditor 5** | Same path as Lexical | `Tested` (weekly `test:editors`) | `npm run test:editors` (`tools/uat-live.mjs --stub`), ckeditor.com/ckeditor-5/demo/feature-rich, Chromium 159: Fix grammar via shortcut writes cleanly and typing afterwards lands at the end |
 | **TinyMCE 7** (classic `about:srcdoc` iframe) | Same path inside an `about:srcdoc` iframe (`matchOriginAsFallback` + `senderOrigin`, since 0.1.33) | `Tested` (weekly `test:editors`) | 2026-12-10, `tools/uat-pages/tinymce.html` (TinyMCE 7.9.1 GPL via jsDelivr), Chromium 159, `289a52d`: Fix grammar via shortcut applies inside `iframe.tox-edit-area__iframe` (`Applied.`) and typing afterwards lands at the end. Live checking and real CMS wrappers (e.g. WordPress) are not measured here |
 | CodeMirror / Monaco (code editors) | Out of scope; ProofKey is not a code assistant | `Untested` | — |
 | Canvas-rendered text (Google Docs) | There is no DOM text to underline or replace | `Not supported` | Docs paints text to a canvas |
 
-Quill, ProseMirror, Slate and Draft.js take the **same** code path as Lexical —
+Quill, ProseMirror and Draft.js take the **same** code path as Lexical —
 the one that was fixed in e2ae3b1 and is covered by a real Lexical instance in
-`test:render`.
+`test:render`. Slate takes its own, for the reason below.
+
+**Slate showed corrections it had not taken, up to 0.1.35** (found 2026-12-28).
+Slate learns of an edit only from `beforeinput`, and Chrome sends none for
+`execCommand`. The page showed the correction and the toast said it was applied,
+while the editor's own model still held the old text: the next key typed drew the
+old text again, and a message sent would have carried it. Measured on
+slatejs.org/examples/richtext in Chromium 159, reading the model as well as the
+page, for one card and for a whole-field Fix grammar: old text in the model on the
+0.1.35 code, corrected text and still there after typing with the fix. The
+2026-09-16 run below read only the page, twice, which is why it passed. Discord
+wraps Slate in its own code and has not been run.
+
+**The public-page sweep, 2026-12-28.** The built extension against a stub model,
+Playwright's Chromium 159: type two sentences with six errors, wait for underlines,
+Fix grammar on the field by shortcut, then type two more letters and require the
+correction to still be there. Of 24 public pages where the script could type, 20
+passed on the first run: CKEditor 4 and 5, Draft.js, Jodit, Medium Editor, Milkdown,
+ProseMirror, Summernote, SunEditor, TinyMCE, Tiptap, Trix, ChatGPT and Duck.ai signed
+out, DeepL, Google Translate, LanguageTool, a Material Web text field (shadow DOM) and
+a plain form among them. The rest: Slate and Plate, which is built on it (the defect
+above), Lexical's playground, whose long document the script does not clear, so the
+letters land elsewhere (`test:editors` covers it), and Quill's playground, whose editor
+sits in another site's iframe (next section). Ten more pages never gave the script a
+field to type in, and say nothing either way.
 
 **The editor-demo run, 2026-09-16.** The built extension at `684f358`, freshly
 installed in Brave Origin 153 with a local `Qwen3-4B-Instruct-2507`, on each
@@ -86,8 +110,8 @@ sentences with errors,
 wait for live underlines, open the first card and Apply it, re-read the editor
 twice a second and a half apart and require both reads to agree and to contain
 the correction, then `Alt+G` (Fix grammar on the whole field) with the same
-two-read check. 26 of 26 checks across Lexical, Quill, ProseMirror, Slate and
-Draft.js, and no page errors from ProofKey. Driven by a script, not by hand, and
+two-read check of the page. 26 of 26 checks across Lexical, Quill, ProseMirror,
+Slate and Draft.js, and no page errors from ProofKey. Driven by a script, not by hand, and
 the script is not in the repo because it depends on five pages that change
 without notice. A demo page is the engine, not the product: Slack, Notion or
 Discord wrap it in their own code, and none of those was run. So `Verified on

@@ -41,6 +41,7 @@ const LOCAL = `http://127.0.0.1:${PAGE_PORT}`;
 const EDITORS = [
   { name: 'ProseMirror', url: 'https://prosemirror.net/examples/basic/', sel: '.ProseMirror' },
   { name: 'Lexical', url: 'https://playground.lexical.dev/', sel: '.ContentEditable__root' },
+  { name: 'Slate', url: 'https://www.slatejs.org/examples/richtext', sel: '[data-slate-editor]' },
   // quilljs.com's own editors did not take a click (2026-11-29); the library itself does.
   { name: 'Quill', url: `${LOCAL}/quill.html`, sel: '.ql-editor' },
   { name: 'CKEditor 5', url: 'https://ckeditor.com/ckeditor-5/demo/feature-rich/', sel: '.ck-editor__editable' },
@@ -370,12 +371,16 @@ for (const ed of EDITORS.filter(() => want('S5'))) {
     const t = await waitToast(90000, ed.frame);
     let text = (await box.innerText()).trim();
     console.log(`  toast: ${t}\n  text: ${JSON.stringify(text.length > 240 ? `${text.slice(0, 120)} … ${text.slice(-120)}` : text)}`);
-    check(`S5 ${ed.name}: the fix is written`, !/she don['’]?t|they was/i.test(text) && /late to the meeting/i.test(text) && /keys/i.test(text));
+    const fixed = () => !/she don['’]?t|they was/i.test(text) && /late to the meeting/i.test(text) && /keys/i.test(text);
+    check(`S5 ${ed.name}: the fix is written`, fixed());
     await page.keyboard.press('Control+End');
     await page.keyboard.type(' ZZ');
     await page.waitForTimeout(400);
     text = (await box.innerText()).trim();
     check(`S5 ${ed.name}: the editor keeps working after the write`, text.endsWith('ZZ'), JSON.stringify(text.slice(-40)));
+    // An editor whose model never heard of the write shows it until the next
+    // key, then draws the old text again. Slate did, up to 0.1.35.
+    check(`S5 ${ed.name}: the fix is still there after typing`, fixed(), fixed() ? '' : JSON.stringify(text.slice(0, 80)));
   } catch (error) {
     check(`S5 ${ed.name}: reachable`, false, String(error).split('\n')[0]);
   }

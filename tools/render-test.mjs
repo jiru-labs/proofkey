@@ -872,6 +872,50 @@ async function run() {
     }
   }
 
+  // Found 2026-12-28 on slatejs.org, the engine under Discord's message box:
+  // the correction showed, the toast said "Applied", and the next key brought
+  // the old text back, because Slate's model had never heard of the edit. The
+  // page alone cannot show this, so the model is read, and a key is typed.
+  {
+    console.log('\nslate-like — the write reaches the editor\'s model:');
+    const cases = [
+      ['a whole-field rewrite', ['Their is alot to say. The meating is on thursday.'],
+        ['There is a lot to say. The meeting is on Thursday.'], 'invoke'],
+      ['a rewrite over two paragraphs', ['Their is alot to say.', 'The meating is on thursday.'],
+        ['There is a lot to say.', 'The meeting is on Thursday.'], 'invoke'],
+      ['one card applied', ['The meating is at noon, then lunch.'],
+        ['The meeting is at noon, then lunch.'], 'card'],
+      ['a word taken out', ['Send it to the the team before noon.'],
+        ['Send it to the team before noon.'], 'reply'],
+    ];
+    for (const [name, lines, want, how] of cases) {
+      await page.goto(`${BASE}?field=slate`, { waitUntil: 'load' });
+      await page.evaluate((next) => window.__pkSlateSet(next), lines);
+      await page.click('#slate');
+      await page.keyboard.press('Control+End');
+      if (how === 'card') {
+        await page.keyboard.type(' ');
+        await page.waitForTimeout(900);
+        await page.keyboard.press('F8');
+        await page.waitForTimeout(300);
+        await page.keyboard.press('Control+Enter');
+      } else {
+        await page.waitForTimeout(200);
+        if (how === 'reply') await page.evaluate((text) => { window.__pkRunReply = { text }; }, want.join('\n'));
+        await page.evaluate(() => window.__pkInvoke('fix-grammar'));
+      }
+      await page.waitForTimeout(700);
+      const model = await page.evaluate(() => window.__pkSlateLines());
+      const trimmed = model.map((line) => line.trimEnd());
+      check(`${name} is in the model`, JSON.stringify(trimmed) === JSON.stringify(want), JSON.stringify(model));
+      await page.keyboard.press('Control+End');
+      await page.keyboard.type('ZZ');
+      const typed = await page.evaluate(() => [...document.querySelectorAll('#slate p')].map((p) => p.textContent.replace(/\u00a0/g, ' ')));
+      check(`${name} survives the next key typed`,
+        JSON.stringify(typed.map((line) => line.replace(/ ?ZZ$/, ''))) === JSON.stringify(want) && typed.at(-1).endsWith('ZZ'), JSON.stringify(typed));
+    }
+  }
+
   // A rewrite the editor takes but writes differently must not be written again.
   // On playground.lexical.dev on 2026-09-16 a model ended every line with two
   // spaces; Lexical took the atomic insert and dropped them, the exact comparison
