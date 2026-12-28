@@ -5,6 +5,7 @@ import {
   buildHeaders,
   buildUrl,
   getJson,
+  modelEntries,
   postJson,
   ProviderError,
   CONTENT_FILTER_STOPPED,
@@ -187,10 +188,7 @@ export async function listModels(
     signal,
   );
 
-  const data = (payload as Record<string, unknown> | undefined)?.['data'];
-  if (!Array.isArray(data)) return [];
-
-  return data
+  return modelEntries(payload, connection)
     .map((entry) => (entry as Record<string, unknown>)?.['id'])
     .filter((id): id is string => typeof id === 'string')
     .sort((a, b) => a.localeCompare(b));

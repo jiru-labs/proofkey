@@ -11,8 +11,8 @@ import { isExtensionPageSender } from '../src/core/messages.ts';
 import { BUILT_IN_ACTIONS } from '../src/core/prompts.ts';
 import { httpOrigin, isInjectableUrl, normalizeOrigin, originMatchPattern, senderOrigin } from '../src/core/browser.ts';
 import { getPreset, keepLoadedBody, liveModel, replacementModel } from '../src/core/presets.ts';
-import { complete as anthropicComplete } from '../src/core/providers/anthropic.ts';
-import { complete as chatComplete, warmUp } from '../src/core/providers/chatCompletions.ts';
+import { complete as anthropicComplete, listModels as anthropicList } from '../src/core/providers/anthropic.ts';
+import { complete as chatComplete, listModels as chatList, warmUp } from '../src/core/providers/chatCompletions.ts';
 import { originPattern, runCompletion, validateConnection } from '../src/core/providers/index.ts';
 import { buildHeaders, buildUrl, getJson, postJson, ProviderError } from '../src/core/providers/request.ts';
 import { complete as responsesComplete } from '../src/core/providers/responses.ts';
@@ -901,6 +901,20 @@ console.log('\nproviders — what the adapters send and accept:');
 
   const rejection = async (run: () => Promise<unknown>) =>
     run().then((r) => `resolved ${JSON.stringify(r)}`, (error: unknown) => (error instanceof ProviderError ? error.message : `wrong error ${String(error)}`));
+  // A web app that serves its page for every path (Open WebUI does) answers
+  // `/models` with HTML and a 200: that is a wrong base URL, not an empty catalogue.
+  for (const [name, list] of [['chatCompletions', chatList], ['anthropic', anthropicList]] as const) {
+    const serving = (body: string) => { globalThis.fetch = (async () => new Response(body, { status: 200 })) as typeof fetch; };
+    serving('<!doctype html><title>App</title>');
+    const page = await rejection(() => list(makeConn()));
+    check(`${name}: a page instead of the model list says to check the base URL`, /did not return JSON.*base URL/.test(page), page);
+    serving(JSON.stringify({ error: { message: 'Upstream is down' } }));
+    const failed = await rejection(() => list(makeConn()));
+    check(`${name}: a model list that is only an error gives its reason`, failed === 'Upstream is down', failed);
+    serving(JSON.stringify({ object: 'list', data: [] }));
+    const none = await rejection(() => list(makeConn()));
+    check(`${name}: an empty model list is still an empty list`, none === 'resolved []', none);
+  }
   answering({ choices: [] });
   check('chatCompletions with no choices fails, saying so', (await rejection(() => chatComplete(makeConn(), req))) === 'The endpoint returned no choices.');
   answering({ choices: [{ message: { content: '  ' }, finish_reason: 'length' }] });

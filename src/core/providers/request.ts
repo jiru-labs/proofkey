@@ -258,6 +258,21 @@ export function errorInBody(holder: unknown, connection: Connection): string | u
   return typeof message === 'string' && message.trim() ? providerWords(message, connection) : undefined;
 }
 
+/**
+ * The `data` of a `GET /models` answer. A 200 that is a page or an error is not
+ * an empty catalogue: read as one, a base URL missing its `/v1` on a server
+ * that answers every path with its web app looked like a provider without models.
+ */
+export function modelEntries(payload: unknown, connection: Connection): unknown[] {
+  if (typeof payload === 'string') {
+    throw new ProviderError('The endpoint did not return JSON. Check the base URL.', connection.label);
+  }
+  const failed = errorInBody(payload, connection);
+  if (failed) throw new ProviderError(failed, connection.label);
+  const data = (payload as Record<string, unknown> | undefined)?.['data'];
+  return Array.isArray(data) ? data : [];
+}
+
 function redactKey(message: string, apiKey: string | undefined): string {
   const key = apiKey?.trim();
   if (!key || key.length < 6) return message;
