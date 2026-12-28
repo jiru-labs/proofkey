@@ -469,7 +469,17 @@ The plan for the next quarter is in the shared folder, with the budget and the p
           const p = node.nodeType === Node.TEXT_NODE ? node.parentElement : node;
           return [[...host.children].indexOf(p), node === p && offset > 0 ? p.textContent.length : offset];
         };
+        // slate-react up to 0.74.2 takes "Chrome/159" for Chrome 15 and never
+        // listens to `beforeinput`. A paste goes to the caret of its model.
+        host.addEventListener('paste', (event) => {
+          if (!window.__pkSlateDeaf) return;
+          event.preventDefault();
+          lines[0] = lines[0].slice(0, 4) + event.clipboardData.getData('text/plain') + lines[0].slice(4);
+          render(0, 4);
+        });
         host.addEventListener('beforeinput', (event) => {
+          // An editable caption inside a void block is not the editor's own text.
+          if (window.__pkSlateDeaf || event.target !== host) return;
           const selection = getSelection();
           const range = event.getTargetRanges()[0] ?? selection.getRangeAt(0);
           const [fromLine, from] = point(range.startContainer, range.startOffset);
@@ -484,6 +494,15 @@ The plan for the next quarter is in the shared folder, with the budget and the p
           lines.splice(fromLine, toLine - fromLine + 1, ...written);
           render(fromLine + inserted.length - 1, (inserted.length === 1 ? head.length : 0) + inserted.at(-1).length);
         });
+        window.__pkSlateCaption = (text) => {
+          const box = document.createElement('div');
+          box.contentEditable = 'false';
+          box.innerHTML = '<div id="slatecaption" contenteditable="true"></div>';
+          box.firstChild.textContent = text;
+          host.append(box);
+          box.firstChild.focus();
+          getSelection().collapse(box.firstChild.firstChild, text.length);
+        };
         window.__pkSlateLines = () => [...lines];
         window.__pkSlateSet = (next) => {
           lines = [...next];

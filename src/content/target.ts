@@ -12,7 +12,8 @@ import { diffWords, type Change } from '../core/diff';
  *
  * 2. Never mutate the DOM of a rich text editor. Slate, ProseMirror, Lexical and
  *    Quill all reconcile against their own model and will fight or crash. The
- *    same `insertText` path is what a keystroke would have done, so they accept it.
+ *    same `insertText` path is what a keystroke would have done, so they accept it
+ *    — all but Slate, which needs the event itself (`hearsOnlyBeforeInput`).
  *
  * 3. In rich text, replace only what changed. Selecting a whole block and
  *    inserting a flat string deletes every tag inside it — bold, links, list
@@ -566,7 +567,10 @@ async function applyToContentEditable(
       const span = changedSpan(changes, original);
       const flat = flatten(node);
 
-      if (span && spanIsFlat(flat, start + span.start, start + span.end)) {
+      // Slate makes a paragraph of every line break it is handed, so a span over
+      // one that was already there is written change by change, around it.
+      const splits = span.text.includes('\n') && hearsOnlyBeforeInput(node);
+      if (!splits && spanIsFlat(flat, start + span.start, start + span.end)) {
         const outcome = await applyOneEdit(node, selection, start, original, span, expected, restoreOnce);
         if (outcome !== 'fallback') return outcome === 'applied';
         if (userTouched) return false;
@@ -657,7 +661,7 @@ async function replaceTargetOnly(
     return sameContent(flatten(node).text, expected) ? 'applied' : 'fallback';
   }
 
-  if (!writeOverSelection(node, selection, replacement)) return 'fallback';
+  if (!writeOverSelection(node, selection, replacement)) return refused(node, restoreOnKey);
   await settle();
 
   return sameContent(flatten(node).text, expected) ? 'applied' : 'fallback';
@@ -702,9 +706,25 @@ function offerReplacement(node: HTMLElement, selection: Selection, text: string)
  * and the next key typed put it back on screen. Measured 2026-12-28 on
  * slatejs.org by reading the editor's own model. ProseMirror, Lexical, Quill,
  * CKEditor 5 and Draft.js notice the command's change and keep it.
+ *
+ * The editor itself, not anything inside it: a caption in one of its void
+ * blocks is a plain field that Slate does not listen to.
  */
 function hearsOnlyBeforeInput(node: HTMLElement): boolean {
-  return node.closest('[data-slate-editor]') !== null;
+  return node.hasAttribute('data-slate-editor');
+}
+
+/**
+ * How an attempt ends when the editor did not take the write. Slate gets no
+ * other try: slate-react up to 0.74.2 reads "Chrome/159" as Chrome 15 and
+ * ignores `beforeinput`, and the paste that the whole-field write ends in went
+ * in at the caret its model last knew, a second copy inside the first. The
+ * selection goes back too, or the next key would wipe the text it covers.
+ */
+function refused(node: HTMLElement, restoreSelection?: () => void): SurgicalOutcome {
+  if (!hearsOnlyBeforeInput(node)) return 'fallback';
+  restoreSelection?.();
+  return 'abort';
 }
 
 /** Writes `text` over the selection, or deletes it when empty. False when the editor did not take it. */
@@ -843,7 +863,7 @@ async function applyOneEdit(
   // be overwritten.
   if (!sameText(flatten(node).text.slice(from, to), original.slice(span.start, span.end))) return 'abort';
 
-  if (!writeOverSelection(node, selection, span.text)) return 'fallback';
+  if (!writeOverSelection(node, selection, span.text)) return refused(node, restoreOnKey);
 
   // Without this the check below reads pre-edit DOM and passes vacuously.
   await settle();
@@ -907,7 +927,7 @@ async function applyChanges(
     if (!(await settleSelected(selection, restoreOnKey))) return 'abort';
     if (!sameText(flatten(node).text.slice(from, to), original.slice(change.start, change.end))) return 'abort';
 
-    if (!writeOverSelection(node, selection, change.replacement)) return 'fallback';
+    if (!writeOverSelection(node, selection, change.replacement)) return refused(node, restoreOnKey);
 
     // Without this the next check reads pre-edit DOM and passes vacuously.
     await settle();
@@ -980,6 +1000,9 @@ async function replaceEverything(
     // editor's history an undo takes back.
     if (after !== before) return false;
   }
+
+  // Never a paste into Slate: see `refused`.
+  if (refused(node, restoreOnKey) === 'abort') return false;
 
   // Editors that block execCommand still have to accept a paste, since a user
   // can always paste. A handled event returns false from dispatchEvent.

@@ -84,11 +84,18 @@ export async function warmUp(connection: Connection, signal?: AbortSignal): Prom
 /**
  * Reasons that mean the server gave up part way, so the text is only the first
  * part of a reply: OpenRouter and Mistral say `error`, DeepSeek
- * `insufficient_system_resource` and `aborted`, vLLM `abort` (each one's API
- * reference, read 2026-12-28). A list of failures rather than of successes:
+ * `insufficient_system_resource` and `aborted`, Z.ai `network_error`, vLLM
+ * `abort` (each one's API reference, read 2026-12-28). A list of failures rather than of successes:
  * servers name a normal end in many ways (`stop`, `eos`, null, nothing).
  */
-const BROKEN_OFF = new Set(['error', 'insufficient_system_resource', 'aborted', 'abort']);
+const BROKEN_OFF = new Set(['error', 'insufficient_system_resource', 'aborted', 'abort', 'network_error']);
+
+/** Names some providers give an ending the others share: Z.ai's two, and Mistral's `model_length`. */
+const FINISH_ALIASES: Record<string, string> = {
+  sensitive: 'content_filter',
+  model_context_window_exceeded: 'context_window',
+  model_length: 'context_window',
+};
 
 function parseCompletion(connection: Connection, payload: unknown): CompletionResult {
   if (typeof payload === 'string') {
@@ -111,10 +118,9 @@ function parseCompletion(connection: Connection, payload: unknown): CompletionRe
   if (broken) throw new ProviderError(broken, connection.label);
   const message = choice['message'] as Record<string, unknown> | undefined;
   const text = stripThinking(readContent(message?.['content']));
-  const reason = choice['finish_reason'];
+  const reason = FINISH_ALIASES[String(choice['finish_reason'])] ?? choice['finish_reason'];
   if (typeof reason === 'string' && BROKEN_OFF.has(reason)) throw new ProviderError(REPLY_BROKEN_OFF, connection.label);
-  // Mistral's name for a full context window.
-  if (reason === 'model_length') throw new ProviderError(CONTEXT_WINDOW_EXCEEDED, connection.label);
+  if (reason === 'context_window') throw new ProviderError(CONTEXT_WINDOW_EXCEEDED, connection.label);
 
   if (!text.trim()) {
     const refusal = message?.['refusal'];

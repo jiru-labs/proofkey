@@ -887,6 +887,8 @@ async function run() {
         ['The meeting is at noon, then lunch.'], 'card'],
       ['a word taken out', ['Send it to the the team before noon.'],
         ['Send it to the team before noon.'], 'reply'],
+      ['a line broken inside one paragraph', ['One is teh first.\nTwo is teh second.'],
+        ['One is the first.\nTwo is the second.'], 'invoke'],
     ];
     for (const [name, lines, want, how] of cases) {
       await page.goto(`${BASE}?field=slate`, { waitUntil: 'load' });
@@ -914,6 +916,43 @@ async function run() {
       check(`${name} survives the next key typed`,
         JSON.stringify(typed.map((line) => line.replace(/ ?ZZ$/, ''))) === JSON.stringify(want) && typed.at(-1).endsWith('ZZ'), JSON.stringify(typed));
     }
+  }
+
+  {
+    console.log('\nslate-like — an editor that does not take the offer keeps its text:');
+    const TEXT = 'The meating is at noon. Their is alot.';
+    for (const how of ['invoke', 'card']) {
+      await page.goto(`${BASE}?field=slate`, { waitUntil: 'load' });
+      await page.evaluate((text) => { window.__pkSlateDeaf = true; window.__pkSlateSet([text]); }, TEXT);
+      await page.click('#slate');
+      await page.keyboard.press('Control+End');
+      await page.waitForTimeout(900);
+      if (how === 'card') {
+        await page.keyboard.press('F8');
+        await page.waitForTimeout(300);
+        await page.keyboard.press('Control+Enter');
+      } else await page.evaluate(() => window.__pkInvoke('fix-grammar'));
+      await page.waitForTimeout(700);
+      const now = await page.evaluate(() => ({
+        model: window.__pkSlateLines(),
+        shown: document.getElementById('slate').textContent,
+        selected: String(getSelection()),
+        toast: [...(document.getElementById('proofkey-root')?.shadowRoot?.querySelectorAll('.pk-toast') ?? [])].map((t) => t.textContent).join(' | '),
+      }));
+      check(`${how}: the text is left as it was`, now.shown === TEXT && JSON.stringify(now.model) === JSON.stringify([TEXT]), JSON.stringify(now));
+      check(`${how}: nothing stays selected for the next key to wipe`, now.selected === '', JSON.stringify(now.selected));
+      check(`${how}: and nothing says it was applied`, !/Applied/.test(now.toast), JSON.stringify(now.toast));
+    }
+
+    console.log('\nslate-like — a caption inside a void block is a field of its own:');
+    await page.goto(`${BASE}?field=slate`, { waitUntil: 'load' });
+    await page.evaluate(() => { window.__pkSlateSet(['Untouched paragraph.']); window.__pkSlateCaption('The meating is at noon.'); });
+    await page.waitForTimeout(300);
+    await page.evaluate(() => window.__pkInvoke('fix-grammar'));
+    await page.waitForTimeout(700);
+    const caption = await page.evaluate(() => ({ caption: document.getElementById('slatecaption')?.textContent, model: window.__pkSlateLines() }));
+    check('the caption is corrected and the editor\'s own text is not touched',
+      caption.caption === 'The meeting is at noon.' && JSON.stringify(caption.model) === '["Untouched paragraph."]', JSON.stringify(caption));
   }
 
   // A rewrite the editor takes but writes differently must not be written again.
