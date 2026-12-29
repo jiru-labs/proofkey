@@ -293,10 +293,13 @@ async function invoke(actionId: string, targetLanguage?: string, broadcast = fal
   // child frame, so it still answers for one it has to offer a grant for.
   if (!answersInvoke(broadcast, window === window.top, document.hasFocus())) return;
 
-  // A menu click made in a frame the script cannot reach. This page's own
-  // selection is not what the click was on: reading it first ran a paid action,
-  // and could rewrite, text the user had left here.
-  const target = viaFrame ? null : readTarget();
+  // A menu click made in a frame the script cannot reach, or the keyboard
+  // command with the caret in a frame. This page's own selection, which stays
+  // when the user clicks into a frame, is not what either was on: reading it
+  // first ran a paid action, and could rewrite, text the user had left here.
+  const active = deepActiveElement();
+  const inFrame = viaFrame || (broadcast && active?.localName === 'iframe');
+  const target = inFrame ? null : readTarget();
   if (!target) {
     // The cursor may well be in a text field — one inside a frame on another
     // origin, where this copy of the script cannot see it. If that frame is
@@ -307,7 +310,6 @@ async function invoke(actionId: string, targetLanguage?: string, broadcast = fal
     // A menu click handed over from such a frame looks through frames on this
     // page's own origin too: only this frame was sent the click, and the one
     // out of reach can sit inside one of them.
-    const active = deepActiveElement();
     const focused = viaFrame ? innermostFocusedFrame() : active?.localName === 'iframe' ? (active as HTMLIFrameElement) : null;
     if (focused) {
       if (!frames) frames = createFrameWatcher(ui());

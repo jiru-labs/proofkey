@@ -94,6 +94,7 @@ function startStubProvider() {
         // check and each action is one request.
         const focusHost =
           `<!doctype html><title>focus-host</title><textarea id="top">${FOCUS_TOP}</textarea>`
+          + `<p id="left-behind">${FOCUS_TOP}</p><p>And more.</p>`
           + `<iframe id="frame-ed" srcdoc="<!doctype html><body contenteditable=&quot;true&quot;>${FOCUS_FRAME}</body>"></iframe>`;
         // A paragraph of the page's own beside a frame on an origin the test
         // manifest does not grant, for a menu click made in that frame while
@@ -3493,6 +3494,26 @@ async function run() {
     check('the control: unmarked, both frames act',
       unmarked.length === 2 && unmarked.some((entry) => asked(entry).includes(FOCUS_FRAME)),
       `${unmarked.length} request(s) ${JSON.stringify(unmarked.map(asked))} ${JSON.stringify(rearranged)}`);
+
+    // The other way round: text selected on the page, then a click into the
+    // frame's editor. The page's selection stays, its document has focus too
+    // while the frame does, and both acted: the page's text as well as the
+    // frame's, at a second request.
+    await editorFrame?.evaluate((text) => { document.body.textContent = text; }, FOCUS_FRAME);
+    await focusPage.locator('#left-behind').click({ clickCount: 3 });
+    await editorFrame?.locator('body').click();
+    const reversed = {
+      selection: (await focusPage.evaluate(() => getSelection().toString())).trim(),
+      active: await focusPage.evaluate(() => document.activeElement?.id),
+      frameFocused: await editorFrame?.evaluate(() => document.hasFocus()),
+    };
+    check('the fixture: the page keeps its selection, the frame has the focus',
+      reversed.selection === FOCUS_TOP && reversed.active === 'frame-ed' && reversed.frameFocused === true, JSON.stringify(reversed));
+    from = seen.length;
+    await send(true).catch(() => {});
+    const inFrame = await settle(from);
+    check('with the focus in the frame the command acts on the frame only',
+      inFrame.length === 1 && asked(inFrame[0]).includes(FOCUS_FRAME), JSON.stringify(inFrame.map(asked)));
 
     await focusPage.close();
     await page.evaluate(async (settings) => chrome.storage.local.set({ 'proofkey:settings': settings }), settingsFor('chat_completions'));
