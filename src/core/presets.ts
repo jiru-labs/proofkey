@@ -453,6 +453,37 @@ export function clearKeyOnOriginChange(connection: Connection, previousBaseUrl: 
 }
 
 /**
+ * The names of the headers or query parameters the user added: a gateway's
+ * token can be one, and it is as much the old server's as the key. One the
+ * preset defines is not, whatever its value: without Azure's `api-version`
+ * nothing answers at the user's own address either.
+ */
+function addedNames(connection: Connection, field: 'extraHeaders' | 'extraQuery'): string[] {
+  const known = getPreset(connection.presetId)[field] ?? {};
+  return Object.keys(connection[field]).filter((name) => !Object.hasOwn(known, name));
+}
+
+/** Whether a connection holds anything that belongs to the server it points at. */
+export function hasServerSecrets(connection: Connection): boolean {
+  return !!connection.apiKey.trim() || addedNames(connection, 'extraHeaders').length > 0 || addedNames(connection, 'extraQuery').length > 0;
+}
+
+/**
+ * The same for the headers and query parameters the user added. The body stays:
+ * it says how the model should answer, not who is asking. Returns the fields
+ * that lost something.
+ */
+export function clearExtrasOnOriginChange(connection: Connection, previousBaseUrl: string): ('extraHeaders' | 'extraQuery')[] {
+  if (!previousBaseUrl.trim() || endpointOrigin(previousBaseUrl) === endpointOrigin(connection.baseUrl)) return [];
+  return (['extraHeaders', 'extraQuery'] as const).filter((field) => {
+    const added = addedNames(connection, field);
+    if (added.length === 0) return false;
+    connection[field] = Object.fromEntries(Object.entries(connection[field]).filter(([name]) => !added.includes(name)));
+    return true;
+  });
+}
+
+/**
  * The model a stored connection should send: its own, unless the provider has
  * shut that one down (by `today`, YYYY-MM-DD, in UTC). Guarded on the base URL
  * like `disableThinkingBody`, so a connection repointed at a server of its own

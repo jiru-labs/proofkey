@@ -3965,6 +3965,73 @@ async function run() {
     await page.waitForTimeout(900);
   }
 
+  // Moving a connection to another server emptied its API key and nothing else:
+  // a gateway's token in an extra header, or in the query, went to the new one.
+  {
+    console.log('\na connection moved to another server:');
+    const stored = async () => (await page.evaluate(async () => (await chrome.storage.local.get('proofkey:settings'))['proofkey:settings'])).connections[0];
+    const openWith = async (changes) => {
+      const settings = settingsFor('chat_completions');
+      settings.connections[0] = { ...settings.connections[0], ...changes };
+      await page.evaluate(async (value) => {
+        await chrome.storage.local.remove('proofkey:apiKeys');
+        await chrome.storage.local.set({ 'proofkey:settings': value });
+      }, settings);
+      const opened = await context.newPage();
+      await opened.goto(`chrome-extension://${extensionId}/options/index.html`);
+      await opened.evaluate(() => { chrome.permissions.request = async () => true; });
+      return opened;
+    };
+    const moveTo = async (opened, address) => {
+      await opened.getByLabel('Base URL', { exact: true }).fill(address);
+      await opened.getByLabel('Base URL', { exact: true }).blur();
+      await opened.waitForTimeout(200);
+      return (await opened.locator('[data-moved-notice]').textContent({ timeout: 1000 }).catch(() => 'no notice')) ?? '';
+    };
+    const save = async (opened) => {
+      await opened.locator('button', { hasText: 'Save' }).last().click();
+      await opened.waitForTimeout(600);
+    };
+
+    const gateway = { extraHeaders: { 'X-Gateway-Token': 'old-header-secret' }, extraQuery: { token: 'old-query-secret' }, extraBody: { seed: 7 } };
+    const both = await openWith(gateway);
+    const samePlace = await moveTo(both, `http://localhost:${PORT}/v2`);
+    const kept = await both.getByLabel('Extra headers', { exact: true }).inputValue();
+    check('another path on the same server clears nothing and says nothing', samePlace === '' && kept.includes('old-header-secret'), JSON.stringify({ samePlace, kept }));
+    const said = await moveTo(both, `http://localhost:${ALT_PORT}/v1`);
+    const fields = {
+      key: await both.locator('[data-api-key-for]').inputValue(),
+      headers: await both.getByLabel('Extra headers', { exact: true }).inputValue(),
+      query: await both.getByLabel('Extra query parameters', { exact: true }).inputValue(),
+      body: await both.getByLabel('Extra body fields', { exact: true }).inputValue(),
+    };
+    check('another server: key, headers and query leave the card, the body stays',
+      fields.key === '' && fields.headers === '' && fields.query === '' && fields.body.includes('"seed": 7'), JSON.stringify(fields));
+    check('and the card says so', said === 'This is another server, so the API key, extra headers and extra query parameters entered for the last one were removed.', said);
+    await save(both);
+    const after = await stored();
+    check('nor are they saved', after.baseUrl.endsWith(`:${ALT_PORT}/v1`) && JSON.stringify([after.extraHeaders, after.extraQuery, after.extraBody]) === '[{},{},{"seed":7}]', JSON.stringify(after));
+    // Typed for the new server: they are its own, and stay on Save.
+    await both.locator('summary', { hasText: 'Advanced' }).click();
+    await both.getByLabel('Extra headers', { exact: true }).fill('{"X-Gateway-Token": "new-secret"}');
+    await save(both);
+    check('a header typed after the move is kept', (await stored()).extraHeaders['X-Gateway-Token'] === 'new-secret', JSON.stringify((await stored()).extraHeaders));
+    await both.close();
+
+    // No key at all: the token is the header.
+    const keyless = await openWith({ ...gateway, apiKey: '', authStyle: 'none', extraQuery: {} });
+    const keylessSaid = await moveTo(keyless, `http://localhost:${ALT_PORT}/v1`);
+    check('a connection without a key loses its headers too', keylessSaid === 'This is another server, so the extra headers entered for the last one were removed.', keylessSaid);
+    await keyless.close();
+
+    // What the preset itself sends is no secret, and Azure answers nothing without it.
+    const azure = await openWith({ presetId: 'azure-openai', authStyle: 'header', authHeaderName: 'api-key', extraQuery: { 'api-version': '2025-01-01', sig: 'old' } });
+    const azureSaid = await moveTo(azure, `http://localhost:${ALT_PORT}/v1`);
+    const azureQuery = await azure.getByLabel('Extra query parameters', { exact: true }).inputValue();
+    check("Azure's api-version stays, whatever its value", JSON.stringify(JSON.parse(azureQuery || '{}')) === '{"api-version":"2025-01-01"}', `${azureQuery} ${azureSaid}`);
+    await azure.close();
+  }
+
   check('no uncaught worker errors', workerErrors.length === 0, workerErrors.join('; ') || 'clean');
 
   await context.close();

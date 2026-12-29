@@ -6,7 +6,7 @@ import {
   type LocalServerProbe,
   writingModel,
 } from '../core/localServers';
-import { clearKeyOnOriginChange, endpointOrigin, getPreset, normalizeBaseUrl, PRESETS, switchPreset, thinkingNote } from '../core/presets';
+import { clearExtrasOnOriginChange, clearKeyOnOriginChange, endpointOrigin, getPreset, hasServerSecrets, normalizeBaseUrl, PRESETS, switchPreset, thinkingNote } from '../core/presets';
 import { listModels, runCompletion, validateConnection } from '../core/providers';
 import {
   builtinAvailability,
@@ -68,34 +68,47 @@ let refreshInBrowserCard: () => Promise<void> = async () => {};
 
 interface KeyOriginState {
   origin: string;
-  clearInput?: () => void;
+  /** What the last move to another server took away, said on the card. */
+  notice: string;
+  /** Shows on the card what was cleared. */
+  showCleared?: (fields: ('extraHeaders' | 'extraQuery')[]) => void;
 }
 
-/** Tracks the origin each connection's API key was entered for, across renders. */
+/**
+ * Tracks the origin each connection's API key, and the headers and query
+ * parameters the user added, were entered for, across renders.
+ */
 const keyOrigins = new WeakMap<Connection, KeyOriginState>();
 
 function keyOriginFor(connection: Connection): string {
-  return connection.apiKey.trim() && connection.baseUrl.trim()
+  return hasServerSecrets(connection) && connection.baseUrl.trim()
     ? endpointOrigin(connection.baseUrl)
     : '';
 }
 
 /**
- * Clears a connection's API key if its Base URL moved to another origin since
- * the key was entered, and updates the tracked origin.
+ * Clears a connection's API key, and the headers and query parameters the user
+ * added, if its Base URL moved to another origin since they were entered, and
+ * updates the tracked origin.
  */
 export function syncKeyForOrigin(connection: Connection): boolean {
-  const state = keyOrigins.get(connection);
-  const trackedOrigin = state?.origin ?? keyOriginFor(connection);
-  const cleared = trackedOrigin !== '' && clearKeyOnOriginChange(connection, trackedOrigin);
-  const nextOrigin = keyOriginFor(connection);
-  if (state) {
-    state.origin = nextOrigin;
-    if (cleared) state.clearInput?.();
-  } else if (nextOrigin) {
-    keyOrigins.set(connection, { origin: nextOrigin });
-  }
-  return cleared;
+  const state = keyOrigins.get(connection) ?? { origin: keyOriginFor(connection), notice: '' };
+  const key = state.origin !== '' && clearKeyOnOriginChange(connection, state.origin);
+  const extras = state.origin !== '' ? clearExtrasOnOriginChange(connection, state.origin) : [];
+  state.origin = keyOriginFor(connection);
+  keyOrigins.set(connection, state);
+  if (!key && extras.length === 0) return false;
+
+  const names = [
+    ...(key ? ['API key'] : []),
+    ...(extras.includes('extraHeaders') ? ['extra headers'] : []),
+    ...(extras.includes('extraQuery') ? ['extra query parameters'] : []),
+  ];
+  const list = names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names.at(-1)}` : names[0]!;
+  // A key alone reads "was"; headers and parameters are plural by themselves.
+  state.notice = `This is another server, so the ${list} entered for the last one ${list === 'API key' ? 'was' : 'were'} removed.`;
+  state.showCleared?.(extras);
+  return true;
 }
 
 export function renderConnections(): HTMLElement {
@@ -394,13 +407,29 @@ function renderRemoteFields(connection: Connection, handles: CardHeaderHandles):
       },
     },
   });
+  const movedNotice = el('p', {
+    class: 'field__hint',
+    dataset: { movedNotice: connection.id },
+    attrs: { role: 'status', 'aria-live': 'polite' },
+  });
+  const extraFields: Partial<Record<'extraHeaders' | 'extraQuery', HTMLElement>> = {};
   const keyOriginState: KeyOriginState = {
     origin: keyOrigins.get(connection)?.origin ?? keyOriginFor(connection),
-    clearInput: () => {
-      if (apiKeyInput.isConnected) apiKeyInput.value = '';
+    notice: keyOrigins.get(connection)?.notice ?? '',
+    showCleared: (fields) => {
+      movedNotice.textContent = keyOriginState.notice;
+      apiKeyInput.value = connection.apiKey;
+      for (const name of fields) {
+        // A half-typed value is the old server's too, and would come back with the card.
+        dropDrafts(`${connection.id}:${name}`);
+        const drawn = extrasField(name);
+        extraFields[name]?.replaceWith(drawn);
+        extraFields[name] = drawn;
+      }
       syncCardLive(connection, handles);
     },
   };
+  movedNotice.textContent = keyOriginState.notice;
   keyOrigins.set(connection, keyOriginState);
   const toggleKeyBtn = button(
     'Show',
@@ -473,6 +502,24 @@ function renderRemoteFields(connection: Connection, handles: CardHeaderHandles):
     },
     (raw) => (connection.temperature = raw.trim() ? Number(raw.trim()) : undefined),
   );
+
+  const extrasField = (name: 'extraHeaders' | 'extraQuery'): HTMLElement =>
+    jsonField(
+      connection,
+      name,
+      name === 'extraHeaders' ? 'Extra headers' : 'Extra query parameters',
+      connection[name],
+      true,
+      (value) => {
+        connection[name] = value as Record<string, string>;
+        keyOriginState.origin = keyOriginFor(connection);
+      },
+      name === 'extraHeaders'
+        ? 'JSON object with text values. Added to every request — useful for gateways that need attribution or routing headers.'
+        : 'JSON object with text values appended to the URL, e.g. {"api-version": "2024-10-21"} for Azure. A parameter already in the base URL keeps its value.',
+    );
+  extraFields.extraHeaders = extrasField('extraHeaders');
+  extraFields.extraQuery = extrasField('extraQuery');
 
   const advancedDetails = el(
     'details',
@@ -562,17 +609,7 @@ function renderRemoteFields(connection: Connection, handles: CardHeaderHandles):
       ),
       thinkingNote(connection),
     ),
-    jsonField(
-      connection,
-      'extraHeaders',
-      'Extra headers',
-      connection.extraHeaders,
-      true,
-      (value) => {
-        connection.extraHeaders = value as Record<string, string>;
-      },
-      'JSON object with text values. Added to every request — useful for gateways that need attribution or routing headers.',
-    ),
+    extraFields.extraHeaders,
     jsonField(
       connection,
       'extraBody',
@@ -582,17 +619,7 @@ function renderRemoteFields(connection: Connection, handles: CardHeaderHandles):
       (value) => (connection.extraBody = value),
       'JSON object merged into the request body, e.g. provider routing preferences.',
     ),
-    jsonField(
-      connection,
-      'extraQuery',
-      'Extra query parameters',
-      connection.extraQuery,
-      true,
-      (value) => {
-        connection.extraQuery = value as Record<string, string>;
-      },
-      'JSON object with text values appended to the URL, e.g. {"api-version": "2024-10-21"} for Azure. A parameter already in the base URL keeps its value.',
-    ),
+    extraFields.extraQuery,
     el('div', {}, field('Max output tokens', maxTokensInput), maxTokensError),
     el(
       'div',
@@ -627,6 +654,7 @@ function renderRemoteFields(connection: Connection, handles: CardHeaderHandles):
       }),
       'Pasting a full /chat/completions URL is fine — the endpoint path is trimmed off.',
     ),
+    movedNotice,
     el(
       'div',
       { class: 'field' },

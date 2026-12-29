@@ -332,6 +332,17 @@ check('normalizeBaseUrl strips surrounding and pasted inner whitespace', presets
   const moved = connection('openai', 'gpt-5-mini', { baseUrl: 'https://evil.test/v1', apiKey: 'sk-secret' });
   const cleared = presets.clearKeyOnOriginChange(moved, 'https://api.openai.com/v1');
   check('clearKeyOnOriginChange clears key when origin changes', cleared && moved.apiKey === '', moved.apiKey);
+
+  const added = { extraHeaders: { 'X-Title': 'Mine', 'X-Token': 't' }, extraQuery: { sig: 's' }, extraBody: { seed: 7 } };
+  const gateway = connection('openrouter', 'some/model', { baseUrl: 'https://new.test/v1', ...structuredClone(added) });
+  const lost = presets.clearExtrasOnOriginChange(gateway, 'https://openrouter.ai/api/v1');
+  check('and the headers and query the user added, not the preset\'s own nor the body',
+    JSON.stringify([lost, gateway.extraHeaders, gateway.extraQuery, gateway.extraBody]) === '[["extraHeaders","extraQuery"],{"X-Title":"Mine"},{},{"seed":7}]',
+    JSON.stringify([lost, gateway.extraHeaders, gateway.extraQuery, gateway.extraBody]));
+  const sameServer = connection('openrouter', 'some/model', { baseUrl: 'https://openrouter.ai/api/v2', ...structuredClone(added) });
+  check('nothing on the same server, nor before there was an address',
+    presets.clearExtrasOnOriginChange(sameServer, 'https://openrouter.ai/api/v1').length === 0 &&
+      presets.clearExtrasOnOriginChange(gateway, '').length === 0 && JSON.stringify(sameServer.extraHeaders) === JSON.stringify(added.extraHeaders));
 }
 
 if (failures) {
