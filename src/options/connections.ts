@@ -356,7 +356,7 @@ function renderRemoteFields(connection: Connection, handles: CardHeaderHandles):
     placeholder: 'model name',
     on: {
       input: (e) => {
-        connection.model = (e.target as HTMLInputElement).value;
+        connection.model = (e.target as HTMLInputElement).value.trim();
         syncCardLive(connection, handles);
       },
     },

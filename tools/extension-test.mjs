@@ -2288,6 +2288,15 @@ async function run() {
     picked,
   );
 
+  // Pasted from a document, an id brings a space along; sent with it, it is refused as unknown.
+  await modelField.fill(' gemini-3.5-flash-lite ');
+  check(
+    'a model typed with stray spaces is kept without them',
+    (await page.locator('.conn__model').first().textContent()) === 'gemini-3.5-flash-lite',
+    JSON.stringify(await page.locator('.conn__model').first().textContent()),
+  );
+  await modelField.fill(picked);
+
   const browse = page.locator('.field__picker select').first();
   check('browse list rendered', (await browse.count()) > 0);
 

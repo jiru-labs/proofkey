@@ -20,6 +20,7 @@ import { sessionHeaders } from '../src/core/providers/session.ts';
 import { parseStringRecord } from '../src/options/dom.ts';
 import { isSentenceComplete, segment, sentenceAt, sentenceKey } from '../src/core/sentences.ts';
 import {
+  adoptMovedModel,
   connectionChain,
   connectionFromPreset,
   defaultSettings,
@@ -38,7 +39,7 @@ import {
   type SettingsLock,
 } from '../src/core/storage.ts';
 import { collectSentenceChecks, mapWithConcurrency, readBatchCheck, readSingleCheck, stripNumbering } from '../src/core/concurrency.ts';
-import type { Connection, PresetId } from '../src/core/types.ts';
+import type { Connection, PresetId, Settings } from '../src/core/types.ts';
 
 let failures = 0;
 function check(name: string, ok: boolean, detail = ''): void {
@@ -265,6 +266,26 @@ console.log('\nstorage & presets:');
   check('mergeOnSave keeps removals while preserving concurrent additions', JSON.stringify(edited.liveCheck.enabledOrigins) === '["https://b.test"]', JSON.stringify(edited.liveCheck.enabledOrigins));
   check('mergeOnSave preserves worker-enabled autoCorrect when untouched', edited.liveCheck.autoCorrect === true, String(edited.liveCheck.autoCorrect));
   check('mergeOnSave preserves worker-moved model when untouched', edited.connections[0]!.model === 'new-model', edited.connections[0]!.model);
+  // The moved model is the old server's default. A connection pointed at another
+  // server meanwhile keeps the model it had, on Save and in the worker alike.
+  const repointed = structuredClone(base);
+  repointed.connections[0]!.baseUrl = 'https://my-proxy.test/v1';
+  const renamed = structuredClone(base);
+  renamed.connections[0]!.label = 'Work';
+  const repointedStored = structuredClone(repointed);
+  const movedConn = { ...base.connections[0]!, model: 'new-model' };
+  mergeOnSave(repointed, structuredClone(base), stored);
+  mergeOnSave(renamed, structuredClone(base), stored);
+  check('mergeOnSave leaves the model of a connection repointed on the page alone', repointed.connections[0]!.model === 'old-model', repointed.connections[0]!.model);
+  check('and still takes the moved model when only the name was edited', renamed.connections[0]!.model === 'new-model', renamed.connections[0]!.model);
+  const adopt = (settings: Settings): string => {
+    const kept = adoptMovedModel(settings, 'old-model', movedConn);
+    return `${kept} ${settings.connections[0]!.model}`;
+  };
+  check('a moved model is stored on the connection the request used', adopt(structuredClone(base)) === 'true new-model');
+  check('not on one repointed while the request was out', adopt(repointedStored) === 'false old-model', adopt(repointedStored));
+  const pasted = normalizeSettings({ connections: [makeConn({ id: 'c1', model: ' some/model\t' })], activeConnectionId: 'c1' }, {});
+  check('a model id stored with stray spaces is read without them', pasted.connections[0]!.model === 'some/model', JSON.stringify(pasted.connections[0]!.model));
 
   // capitaliseSentences defaults to true, missing key reads as on, mergeOnSave preserves untouched value, and backups validate it.
   const def = defaultSettings();

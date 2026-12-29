@@ -1,4 +1,4 @@
-import { getPreset, liveModel, PRESETS } from './presets';
+import { getPreset, liveModel, normalizeBaseUrl, PRESETS } from './presets';
 import { ACTIONS_ON_BUILTIN_MODEL } from './providers/chromeBuiltin';
 import { ACTIONS_ON_IN_BROWSER_MODEL } from './providers/inBrowserModel';
 import { BUILT_IN_ACTIONS, DEFAULT_ACTION_ID, emptyProfile } from './prompts';
@@ -165,7 +165,8 @@ function migrateConnection(stored: Connection): Connection {
       typeof partial.maxOutputTokens === 'number' && Number.isFinite(partial.maxOutputTokens) && partial.maxOutputTokens > 0
         ? partial.maxOutputTokens
         : 2048,
-    model: liveModel(stored),
+    // Pasted with a stray space, it was sent with it and refused as unknown.
+    model: liveModel(stored).trim(),
     thinking: partial.thinking ?? 'off',
   };
 }
@@ -332,7 +333,7 @@ export function mergeOnSave(
             if (!(key in now)) delete conn[key];
           }
           Object.assign(conn, structuredClone(now));
-        } else if (conn.model === before.model && now.model !== before.model) {
+        } else if (sameEndpoint(conn, before) && conn.model === before.model && now.model !== before.model) {
           conn.model = now.model;
         }
       }
@@ -366,6 +367,23 @@ export function mergeOnSave(
   ) {
     edited.activeConnectionId = edited.connections[0]!.id;
   }
+}
+
+/** A model belongs to the server it was picked on; the same connection pointed elsewhere is another one. */
+function sameEndpoint(a: Connection, b: Connection): boolean {
+  return normalizeBaseUrl(a.baseUrl) === normalizeBaseUrl(b.baseUrl);
+}
+
+/**
+ * Stores the model a request ended up on when its provider no longer served
+ * the stored one. Not on a connection given another model, or pointed at
+ * another server, while the request was out: that edit wins.
+ */
+export function adoptMovedModel(settings: Settings, from: string, moved: Connection): boolean {
+  const stored = settings.connections.find((connection) => connection.id === moved.id);
+  if (!stored || stored.model.trim() !== from || !sameEndpoint(stored, moved)) return false;
+  stored.model = moved.model;
+  return true;
 }
 
 /** Whether these are still the providers of a fresh install, with nothing set up in them. */

@@ -81,6 +81,7 @@ import {
 import { IN_BROWSER_MODEL } from '../core/providers/inBrowserModel';
 import { translateText } from '../core/providers/chromeTranslator';
 import {
+  adoptMovedModel,
   activeConnection,
   connectionChain,
   findAction,
@@ -955,14 +956,7 @@ async function keepMovedModel(result: ChainResult): Promise<string | undefined> 
   const move = result.movedModel;
   if (!move) return undefined;
   await updateSettings(
-    (settings) => {
-      const stored = settings.connections.find((connection) => connection.id === move.connectionId);
-      if (stored && stored.model.trim() === move.from) {
-        stored.model = move.to;
-        return true;
-      }
-      return false;
-    },
+    (settings) => adoptMovedModel(settings, move.from, result.connection),
     (changed) => changed,
   );
   return `${result.connection.label} no longer serves ${move.from}, so ProofKey switched this connection to ${move.to}, its default. Pick another model in settings if you prefer.`;
