@@ -894,14 +894,22 @@ function renderInBrowserFields(): (Node | null)[] {
   };
 
   let refreshing = false;
+  /** Counts the downloads and removals asked for: a status asked before one says how things were. */
+  let acts = 0;
   const refresh = async (): Promise<void> => {
     if (refreshing) return;
     clearTimeout(store.inBrowserPoll);
     if (!state.isConnected) return;
     refreshing = true;
     try {
-      store.inBrowserState = await askInBrowser('status');
+      let asked: number;
+      let latest: InBrowserState;
+      do {
+        asked = acts;
+        latest = await askInBrowser('status');
+      } while (asked !== acts && state.isConnected);
       if (!state.isConnected) return;
+      store.inBrowserState = latest;
       paint();
       if (store.inBrowserState.kind === 'downloading') {
         store.inBrowserPoll = setTimeout(() => void refresh(), 1000);
@@ -913,6 +921,7 @@ function renderInBrowserFields(): (Node | null)[] {
 
   const act = async (op: 'download' | 'delete', refocus = false): Promise<void> => {
     download.disabled = remove.disabled = confirmRemove.disabled = true;
+    acts++;
     try {
       store.inBrowserState = await askInBrowser(op);
     } finally {
@@ -1154,7 +1163,8 @@ function renderBuiltinFields(): (Node | null)[] {
       paintBuiltinProgress();
       return;
     }
-    if (store.builtinDownloadError) {
+    // Chrome can finish the download that failed here; the model is ready then.
+    if (store.builtinDownloadError && current !== 'available') {
       state.className = 'field__hint field__hint--error';
       state.textContent = store.builtinDownloadError;
       return;

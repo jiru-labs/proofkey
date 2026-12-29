@@ -1199,6 +1199,64 @@ async function run() {
       await stalledPage.locator('[data-builtin-state]').textContent(),
     );
     await stalledPage.close();
+
+    // The download asked for here fails, and Chrome gets the model all the same.
+    const failedPage = await context.newPage();
+    await failedPage.addInitScript(() => {
+      let ready = false;
+      globalThis.LanguageModel = {
+        availability: async () => (ready ? 'available' : 'downloadable'),
+        create: () => new Promise((_, reject) => setTimeout(() => {
+          ready = !!window.__pkChromeGoesOn;
+          reject(new Error('Download interrupted.'));
+        }, 200)),
+      };
+    });
+    await failedPage.goto(`chrome-extension://${extensionId}/options/index.html`);
+    const cardSays = () => failedPage.locator('[data-builtin-state]').textContent();
+    await failedPage.getByRole('button', { name: 'Download model' }).click();
+    await failedPage.waitForTimeout(700);
+    check('a download that fails says why', (await cardSays()) === 'Download interrupted.', await cardSays());
+    await failedPage.evaluate(() => { window.__pkChromeGoesOn = true; });
+    await failedPage.getByRole('button', { name: 'Download model' }).click();
+    await failedPage.waitForTimeout(700);
+    check('and the reason goes once Chrome has the model', (await cardSays())?.startsWith('Ready.'), await cardSays());
+    await failedPage.close();
+
+    // The in-browser model: a status asked just before the click on Download is
+    // slow (its document is being opened) and answers after it, "not downloaded".
+    const latePage = await context.newPage();
+    await latePage.addInitScript(() => {
+      const send = chrome.runtime.sendMessage.bind(chrome.runtime);
+      let started = false;
+      let statuses = 0;
+      chrome.runtime.sendMessage = async (message) => {
+        if (message?.type !== 'proofkey:in-browser') return send(message);
+        if (message.op === 'download') {
+          started = true;
+          return { ok: true, value: { kind: 'downloading', fraction: 0.1, text: '' } };
+        }
+        const value = started ? { kind: 'downloading', fraction: 0.4, text: '' } : { kind: 'not-downloaded' };
+        if (++statuses === 2) await new Promise((resolve) => setTimeout(resolve, 1500));
+        return { ok: true, value };
+      };
+    });
+    await latePage.goto(`chrome-extension://${extensionId}/options/index.html`);
+    await latePage.getByRole('button', { name: '+ Add provider' }).click();
+    await latePage.locator('[data-conn-provider-for]').last().selectOption('in-browser');
+    const lateDownload = latePage.getByRole('button', { name: /^Download model \(/ });
+    await lateDownload.waitFor({ timeout: 5000 }).catch(() => {});
+    // Drawn again: the second status, the slow one, goes out.
+    const toggle = latePage.locator('[data-conn-toggle]').last();
+    await toggle.click();
+    await toggle.click();
+    await lateDownload.click();
+    await latePage.waitForTimeout(3000);
+    const lateBar = latePage.locator('[data-in-browser-progress]');
+    check('a download keeps its progress when an older status answers after it',
+      (await lateBar.isVisible()) && (await lateBar.evaluate((node) => node.value)) === 0.4,
+      String(await latePage.locator('[data-in-browser-state]').textContent()));
+    await latePage.close();
   }
 
   // Translate is the first action whose prompt carries a token that has to be
