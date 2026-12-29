@@ -3252,9 +3252,29 @@ async function run() {
       st = await panelState();
       check('the button goes back to Copy after a moment', st.open && st.copyLabel === 'Copy', JSON.stringify(st.copyLabel));
 
-      await page.keyboard.press('Escape');
+      // As on the suggestion card: an input method's own Escape is not the
+      // panel's, and the repeats of a held one are not the page's.
+      await page.evaluate(() => {
+        window.__pkEscapes = 0;
+        window.addEventListener('keydown', (event) => { if (event.key === 'Escape') window.__pkEscapes++; });
+        document.body.dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 229, isComposing: true, bubbles: true, cancelable: true, composed: true }));
+      });
+      check('Escape during a composition leaves the panel open and reaches the page',
+        (await panelState()).open && (await page.evaluate(() => window.__pkEscapes)) === 1);
+      if (!(await panelState()).open) {
+        await select();
+        await page.waitForTimeout(400);
+      }
+      await page.evaluate(() => { window.__pkEscapes = 0; });
+      await page.keyboard.down('Escape');
+      await page.keyboard.down('Escape');
+      await page.keyboard.up('Escape');
       await page.waitForTimeout(150);
       check('Escape closes it', !(await panelState()).open);
+      check('and held down, its repeats do not reach the page', (await page.evaluate(() => window.__pkEscapes)) === 0);
+      await page.keyboard.press('Escape');
+      check('a fresh Escape does', (await page.evaluate(() => window.__pkEscapes)) === 1);
     }
 
     // Reopened: a pointer press outside closes it, one inside does not.

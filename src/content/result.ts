@@ -40,6 +40,7 @@ export function createResultPanel(shadow: ShadowRoot, handlers: ResultHandlers):
 
   let anchor: Range | null = null;
   let copiedTimer: number | undefined;
+  let swallowRepeats = false;
 
   function position(): void {
     if (!anchor) return;
@@ -76,18 +77,27 @@ export function createResultPanel(shadow: ShadowRoot, handlers: ResultHandlers):
     clearTimeout(copiedTimer);
     root.hidden = true;
     root.replaceChildren();
-    document.removeEventListener('keydown', onKeydown, true);
     document.removeEventListener('pointerdown', onPointerdown, true);
     window.removeEventListener('scroll', position, true);
     window.removeEventListener('resize', position);
   }
 
   function onKeydown(event: KeyboardEvent): void {
-    if (event.key !== 'Escape') return;
-    hide();
+    if (event.isComposing || event.keyCode === 229) return;
+    // As on the suggestion card: Escape still held down after closing the
+    // panel would dismiss the page's own modal behind it.
+    const heldOn = swallowRepeats && event.isTrusted && event.repeat && event.key === 'Escape';
+    if (event.isTrusted && !heldOn) swallowRepeats = false;
+    if (!heldOn) {
+      if (root.hidden || event.key !== 'Escape') return;
+      hide();
+      swallowRepeats = event.isTrusted;
+    }
     event.preventDefault();
     event.stopImmediatePropagation();
   }
+  // Kept while the panel is closed, for those repeats.
+  document.addEventListener('keydown', onKeydown, true);
 
   // The panel lives in a shadow root, so a listener on the document sees every
   // event retargeted to the host; the composed path says what was really hit.
@@ -157,7 +167,6 @@ export function createResultPanel(shadow: ShadowRoot, handlers: ResultHandlers):
     // takes the listeners off; only a panel still open needs them.
     if (root.hidden) return;
 
-    document.addEventListener('keydown', onKeydown, true);
     document.addEventListener('pointerdown', onPointerdown, true);
     window.addEventListener('scroll', position, { capture: true, passive: true });
     window.addEventListener('resize', position);
@@ -169,6 +178,7 @@ export function createResultPanel(shadow: ShadowRoot, handlers: ResultHandlers):
     isOpen: () => !root.hidden,
     destroy() {
       hide();
+      document.removeEventListener('keydown', onKeydown, true);
       root.remove();
     },
   };
