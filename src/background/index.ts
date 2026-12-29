@@ -61,7 +61,7 @@ import {
   type UsageState,
 } from '../core/usage';
 import { applyNewsAction, claimNewsAction, emptyNewsState, installedNewsState, newsLink, takeNews, type NewsState } from '../core/news';
-import type { Connection, WritingAction } from '../core/types';
+import type { Connection, Settings, WritingAction } from '../core/types';
 import { askOffscreen, warmLiveCheck } from '../core/providers/inBrowser';
 import { warmUp } from '../core/providers/chatCompletions';
 import { keepLoadedBody } from '../core/presets';
@@ -131,7 +131,8 @@ chrome.storage.onChanged.addListener((changes, area) => {
 });
 
 // Host access can be revoked from chrome://extensions without ProofKey being
-// asked. Re-syncing here keeps the registration from outliving the permission.
+// asked. Re-syncing here keeps the registration, and live checking in the pages
+// already open, from outliving the permission.
 chrome.permissions.onRemoved.addListener(() => void syncRegistration());
 chrome.permissions.onAdded.addListener(() => void syncRegistration());
 
@@ -268,6 +269,16 @@ async function syncRegistrationPass(): Promise<void> {
 
     const registered = await chrome.scripting.getRegisteredContentScripts();
     const existing = registered.find((script) => script.id === SHORTCUT_SCRIPT_ID);
+
+    // Registered until now and no longer granted: the access was taken back.
+    // The script already in an open page goes on without it, so live checking
+    // is switched off there too. Not a site that never had it: live checking
+    // can be on for a page through the toolbar alone.
+    const withdrawn = liveOrigins.filter((origin) => {
+      const pattern = originMatchPattern(origin);
+      return pattern !== null && existing?.matches?.includes(pattern) && !granted.includes(pattern);
+    });
+    if (withdrawn.length > 0) await updateSettings((stored) => switchLiveOff(stored, withdrawn));
 
     if (granted.length === 0) {
       if (existing) await chrome.scripting.unregisterContentScripts({ ids: [SHORTCUT_SCRIPT_ID] });
@@ -1042,6 +1053,15 @@ async function setLive(
     );
   });
   return { ok: true, value: enabled };
+}
+
+/** Live checking off for these sites, as each page's own switch would do it. */
+function switchLiveOff(settings: Settings, origins: readonly string[]): void {
+  const { liveCheck, frameOrigins } = settings;
+  for (const origin of origins) {
+    liveCheck.enabledOrigins = liveOriginsAfterSwitch(liveCheck.enabledOrigins, frameOrigins, origin, false, liveCheck.directOrigins);
+    liveCheck.directOrigins = directOriginsAfterSwitch(liveCheck.directOrigins, origin, false, true);
+  }
 }
 
 let lexicon: Promise<Lexicon> | undefined;

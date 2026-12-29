@@ -4032,6 +4032,63 @@ async function run() {
     await azure.close();
   }
 
+  // Site access taken back in chrome://extensions, through the page the user
+  // does it on, while a page of that site is open: the script in it went on
+  // checking until the next reload.
+  {
+    console.log('\nsite access withdrawn with the page open:');
+    const site = `http://localhost:${ALT_PORT}`;
+    const other = `http://localhost:${PORT}`;
+    // Live through the toolbar alone, never granted: nothing was taken back there.
+    const toolbarOnly = 'https://never-granted.example';
+    const extensionsPage = await context.newPage();
+    await extensionsPage.goto('chrome://extensions');
+    const access = (hostAccess) => extensionsPage.evaluate(
+      ([id, value]) => chrome.developerPrivate.updateExtensionConfiguration({ extensionId: id, hostAccess: value }), [extensionId, hostAccess]);
+    const host = (method, origin) => extensionsPage.evaluate(
+      ([id, name, pattern]) => chrome.developerPrivate[name](id, pattern), [extensionId, method, `${origin}/*`]);
+    const live = () => page.evaluate(async () => {
+      const { liveCheck } = (await chrome.storage.local.get('proofkey:settings'))['proofkey:settings'];
+      return { enabled: [...liveCheck.enabledOrigins].sort(), direct: [...(liveCheck.directOrigins ?? [])].sort() };
+    });
+    await access('ON_SPECIFIC_SITES');
+    await host('addHostPermission', site);
+    await host('addHostPermission', other);
+    const settings = settingsFor('chat_completions');
+    settings.liveCheck.enabledOrigins = [site, other, toolbarOnly];
+    settings.liveCheck.directOrigins = [site, other, toolbarOnly];
+    await page.evaluate(async (value) => chrome.storage.local.set({ 'proofkey:settings': value }), settings);
+    await page.waitForTimeout(900);
+
+    const open = await context.newPage();
+    await open.goto(`${site}/frame-child`);
+    await open.waitForTimeout(800);
+    const type = async (text) => {
+      const before = seen.length;
+      await open.locator('textarea').fill('');
+      await open.locator('textarea').click();
+      await open.keyboard.type(text);
+      await open.waitForTimeout(2600);
+      return seen.length - before;
+    };
+    const sentWith = await type('Their is a lot to do.');
+    await host('removeHostPermission', site);
+    await page.waitForTimeout(700);
+    const left = await live();
+    const sentWithout = await type('Their is much more to do.');
+    check('live checking runs in the page while the access stands', sentWith > 0, `${sentWith} request(s)`);
+    check('taken back, the open page sends nothing more', sentWithout === 0, `${sentWithout} request(s)`);
+    check('live checking is off for that site, and only for it',
+      JSON.stringify(left) === JSON.stringify({ enabled: [other, toolbarOnly], direct: [other, toolbarOnly] }), JSON.stringify(left));
+    await open.close();
+    await access('ON_ALL_SITES');
+    await page.waitForTimeout(500);
+    check('giving the access back does not switch it on by itself', !(await live()).enabled.includes(site), JSON.stringify(await live()));
+    await extensionsPage.close();
+    await page.evaluate(async (value) => chrome.storage.local.set({ 'proofkey:settings': value }), settingsFor('chat_completions'));
+    await page.waitForTimeout(500);
+  }
+
   check('no uncaught worker errors', workerErrors.length === 0, workerErrors.join('; ') || 'clean');
 
   await context.close();
