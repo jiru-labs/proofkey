@@ -13,6 +13,7 @@ import { setDefaultAutoSelectFamily } from 'node:net'
 import { existsSync, readFileSync, writeFileSync, rmSync, statSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { readEnv, requireKeys } from './env.ts'
+import { readJson, submissionTaken, treeProblem, uploadOutcome } from './release-guard.ts'
 
 // Node's happy-eyeballs tries IPv6 first and gives each family 250 ms; on a host
 // whose IPv6 route is slow, fetch then dies with ETIMEDOUT halfway through a
@@ -58,6 +59,26 @@ if (!isGreater(version, current)) {
 const step = (msg: string) => console.log(`\n\x1b[1m${msg}\x1b[0m`)
 const run = (cmd: string, cmdArgs: string[]) =>
   execFileSync(cmd, cmdArgs, { cwd: ROOT, stdio: 'inherit' })
+
+// The package is built from the files on disk, and the tag from the commit.
+// --dry sends nothing, so it may be tried on work in progress.
+const git = (...gitArgs: string[]) => execFileSync('git', gitArgs, { cwd: ROOT, encoding: 'utf8' })
+const checkTree = (mayDiffer: string[] = []): string | null =>
+  treeProblem({
+    branch: git('branch', '--show-current').trim(),
+    status: git('status', '--porcelain'),
+    ignoredInPublic: git('ls-files', '-oi', '--exclude-standard', 'public'),
+    head: git('rev-parse', 'HEAD').trim(),
+    remote: git('rev-parse', 'origin/main').trim(),
+  }, mayDiffer)
+if (!dry) {
+  git('fetch', '--quiet', 'origin', 'main')
+  const problem = checkTree()
+  if (problem) {
+    console.error(`Not releasing: ${problem}.`)
+    process.exit(1)
+  }
+}
 
 const originals = new Map<string, string>()
 step(`Bumping ${current} -> ${version}`)
@@ -129,6 +150,12 @@ if (readFileSync(`${ROOT}/src/core/presets.ts`, 'utf8').includes("id: 'in-browse
   }
 }
 
+// Verify takes minutes, and somebody may have been writing meanwhile.
+if (!dry) {
+  const problem = checkTree(['public/manifest.json', 'package.json', 'package-lock.json'])
+  if (problem) rollBack(`the tree changed while verify ran: ${problem}`)
+}
+
 step('Packaging dist/')
 const zipPath = `${ROOT}/proofkey-${version}.zip`
 rmSync(zipPath, { force: true })
@@ -180,13 +207,13 @@ const tokenResponse = await send('getting the access token', 'https://oauth2.goo
     grant_type: 'refresh_token',
   }),
 })
-const tokenBody = (await tokenResponse.json()) as { access_token?: string }
-if (!tokenResponse.ok || !tokenBody.access_token) {
+const tokenBody = await readJson<{ access_token?: string }>(tokenResponse)
+if (!tokenResponse.ok || !tokenBody?.access_token) {
   console.error('Could not refresh the access token:', JSON.stringify(tokenBody, null, 2))
   console.error('\nIf this says invalid_grant, the refresh token was revoked. Re-run: npm run token')
   rollBack('could not refresh the Chrome Web Store access token')
 }
-const accessToken = tokenBody.access_token
+const accessToken = tokenBody!.access_token
 const auth = { Authorization: `Bearer ${accessToken}`, 'x-goog-api-version': '2' }
 
 step('Uploading the package')
@@ -195,11 +222,15 @@ const uploadResponse = await send(
   `https://www.googleapis.com/upload/chromewebstore/v1.1/items/${env.CWS_ITEM_ID}`,
   { method: 'PUT', headers: auth, body: readFileSync(zipPath) },
 )
-const upload = (await uploadResponse.json()) as {
-  uploadState?: string
-  itemError?: { error_detail?: string }[]
+const upload = await readJson<{ uploadState?: string; itemError?: { error_detail?: string }[] }>(uploadResponse)
+const outcome = uploadOutcome(upload)
+if (outcome === 'processing') {
+  // Neither in nor out: rolled back, the number could turn out to be taken.
+  console.error(`The store is still processing the ${version} package. The version stays bumped.`)
+  console.error('When the dashboard shows it as the draft, submit it with: npm run submit')
+  process.exit(1)
 }
-if (upload.uploadState !== 'SUCCESS') {
+if (outcome === 'refused') {
   console.error('Upload rejected:', JSON.stringify(upload, null, 2))
   // The store refuses a package while one is already in review — the error code
   // is ITEM_NOT_UPDATABLE. Unlike a listing edit, a package does not fold into
@@ -207,7 +238,7 @@ if (upload.uploadState !== 'SUCCESS') {
   // review, then run this again.
   rollBack('the store refused the upload')
 }
-console.log(`uploadState: ${upload.uploadState}`)
+console.log(`uploadState: ${upload?.uploadState}`)
 
 if (draft) {
   step('--draft: uploaded but not submitted. Submit from the dashboard when ready.')
@@ -218,9 +249,12 @@ step('Submitting for review')
 const publishResponse = await fetch(
   `https://www.googleapis.com/chromewebstore/v1.1/items/${env.CWS_ITEM_ID}/publish`,
   { method: 'POST', headers: { ...auth, 'content-length': '0' } },
-)
-const publish = (await publishResponse.json()) as { status?: string[]; statusDetail?: string[] }
-if (!publishResponse.ok) {
+).catch((e: unknown) => {
+  console.error(`Network error while submitting (${String(e)}).`)
+  return null
+})
+const publish = publishResponse && (await readJson<{ status?: string[]; statusDetail?: string[] }>(publishResponse))
+if (!publish || !submissionTaken(publishResponse.ok, publish)) {
   console.error('Publish rejected:', JSON.stringify(publish, null, 2))
   // The package is uploaded but unsubmitted at this point, which is exactly the
   // --draft state, so the version stays bumped and only the submit is retried.

@@ -8,6 +8,7 @@
 // answering 200). Uploads nothing and bumps nothing: `npm run status` shows
 // which version the draft holds.
 import { readEnv, requireKeys } from './env.ts'
+import { readJson, submissionTaken } from './release-guard.ts'
 
 const env = readEnv()
 requireKeys(env, ['CWS_CLIENT_ID', 'CWS_CLIENT_SECRET', 'CWS_REFRESH_TOKEN', 'CWS_ITEM_ID'])
@@ -40,8 +41,8 @@ const publishResponse = await fetch(
     },
   },
 )
-const publish = (await publishResponse.json()) as { status?: string[]; statusDetail?: string[] }
-if (!publishResponse.ok) {
+const publish = await readJson<{ status?: string[]; statusDetail?: string[] }>(publishResponse)
+if (!publish || !submissionTaken(publishResponse.ok, publish)) {
   console.error('Publish rejected:', JSON.stringify(publish, null, 2))
   process.exit(1)
 }

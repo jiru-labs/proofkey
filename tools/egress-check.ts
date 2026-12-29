@@ -1,7 +1,8 @@
 /**
  * Holds the built extension to the promise "no request leaves for anywhere but
- * the provider the user picked": every `http(s)://host` written in
- * dist/**\/*.{js,html,json} must be a host this file says why it is there.
+ * the provider the user picked": every `http(s)://host`, `ws(s)://host` and
+ * quoted `//host` written in dist/**\/*.{js,html,json,css,svg} must be a host
+ * this file says why it is there.
  *
  *     npm run build && node --import ./tools/ts-loader.mjs --experimental-strip-types tools/egress-check.ts [distDir]
  *
@@ -82,7 +83,7 @@ function filesUnder(dir: string): string[] {
   for (const name of readdirSync(dir)) {
     const path = join(dir, name);
     if (statSync(path).isDirectory()) out.push(...filesUnder(path));
-    else if (/\.(js|mjs|html|json)$/.test(name)) out.push(path);
+    else if (/\.(js|mjs|html|json|css|svg)$/.test(name)) out.push(path);
   }
   return out;
 }
@@ -110,10 +111,17 @@ if (existsSync(manifestPath)) {
 // start with a letter, digit or `[`: `https://*/*` (host permissions),
 // `https://${…}` and `https://<resource>…` (hint text) carry no host.
 const URL_RE = /https?:\\?\/\\?\/(\[[0-9a-fA-F:.]+\]|[A-Za-z0-9](?:[A-Za-z0-9-]|\\?\.)*)/g;
+const HOSTS = [
+  URL_RE,
+  new RegExp(URL_RE.source.replace('https?', 'wss?'), 'g'),
+  // `//host/path` takes the page's own scheme. Only as a whole string, attribute
+  // or url(): anywhere else two slashes are a comment.
+  /["'`(]\\?\/\\?\/([A-Za-z0-9](?:[A-Za-z0-9-]|\\?\.)*\.[A-Za-z]{2,})(?=["'`)/:?#\\])/g,
+];
 const found = new Map<string, Set<string>>();
 for (const file of files) {
   const text = readFileSync(file, 'utf8');
-  for (const match of text.matchAll(URL_RE)) {
+  for (const match of HOSTS.flatMap((re) => [...text.matchAll(re)])) {
     const host = match[1]!.replace(/\\/g, '').toLowerCase().replace(/\.+$/, '');
     if (!host) continue;
     const rel = relative(distDir, file);
