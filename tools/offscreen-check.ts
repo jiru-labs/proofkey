@@ -50,10 +50,11 @@ Object.defineProperty(globalThis, 'navigator', {
   },
   configurable: true,
 });
+let engineUrl = ENGINE;
 (globalThis as any).chrome = {
   runtime: {
     id: 'ext',
-    getURL: (path: string) => (path === 'offscreen/test-engine.js' ? ENGINE : `chrome-extension://ext/${path}`),
+    getURL: (path: string) => (path === 'offscreen/test-engine.js' ? engineUrl : `chrome-extension://ext/${path}`),
     onMessage: { addListener: (fn: typeof listener) => (listener = fn) },
   },
 };
@@ -95,6 +96,21 @@ const live = (userText: string, id?: string) =>
 const GPU_RESET = /stopped \(the GPU was reset\)/;
 const status = async () => (await ask({ op: 'status' })).value as InBrowserState;
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+console.log("WebLLM's own code that fails to load once:");
+{
+  const fake = await freshDocument();
+  fake.inCache = false;
+  engineUrl = `${ENGINE}.missing`;
+  await ask({ op: 'download' });
+  await sleep(50);
+  const failed = await status();
+  check('is said as an error, not as a model ready to use', failed.kind === 'error', JSON.stringify(failed));
+  engineUrl = ENGINE;
+  fake.inCache = true;
+  const next = await complete('one');
+  check('and the next request loads it', next.ok && next.value === 'ok from engine 1', JSON.stringify(next));
+}
 
 console.log('a GPU reset (WebGPU device lost) while the model is loaded:');
 {

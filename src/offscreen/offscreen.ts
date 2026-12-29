@@ -207,10 +207,12 @@ function chainFor(request: Extract<OffscreenRequest, { op: 'complete' }>): typeo
 
 function startEngine(): Promise<Engine> {
   loading ??= (async () => {
-    const lib = await loadWebLLM();
     progress = { fraction: 0, text: 'Starting…' };
     lastError = null;
     try {
+      // Inside, so that a failed import clears `loading` too: kept, it answered
+      // Ready and failed every request until the browser was restarted.
+      const lib = await loadWebLLM();
       // One dropped connection used to end a 2.4 GB download: seen in the
       // user's Brave on Windows, 2026-10-04, at 71%, as "Failed to execute
       // 'add' on 'Cache': Cache.add() encountered a network error". WebLLM
