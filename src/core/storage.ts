@@ -333,7 +333,7 @@ export function mergeOnSave(
             if (!(key in now)) delete conn[key];
           }
           Object.assign(conn, structuredClone(now));
-        } else if (sameEndpoint(conn, before) && conn.model === before.model && now.model !== before.model) {
+        } else if (conn.model === before.model && now.model !== before.model && sameEndpoint(conn, before)) {
           conn.model = now.model;
         }
       }
