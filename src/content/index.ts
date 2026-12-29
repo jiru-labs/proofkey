@@ -420,8 +420,7 @@ async function invoke(actionId: string, targetLanguage?: string, broadcast = fal
     }
 
     const returnFocus = holdFocus(target.node, active);
-    const applied = await applyToTarget(target, result.value.text);
-    returnFocus();
+    const applied = await applyToTarget(target, result.value.text).finally(returnFocus);
     if (!applied) {
       // Rather than lose the result, hand it over so it can still be pasted.
       // Said only when it is true: an editor can take part of a write and refuse

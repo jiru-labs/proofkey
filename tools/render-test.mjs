@@ -1968,6 +1968,34 @@ async function run() {
     const otherModel = await comeBack();
     check('after another model was picked meanwhile, it is asked', otherModel.sent.length === 2, JSON.stringify(otherModel.sent));
 
+    // An ignored suggestion is known by its place among the sentence's changes,
+    // which says nothing about the changes of another model.
+    await page.goto(`${BASE}?field=chat`, { waitUntil: 'load' });
+    await page.waitForSelector('#pk-harness-ready', { timeout: 5000 }).catch(() => {});
+    await page.waitForTimeout(600);
+    await page.evaluate(paste, ['chat', 'The meating is at noon.']);
+    await page.waitForTimeout(900);
+    const marked = () => page.evaluate(() => [...document.getElementById('proofkey-root').shadowRoot.querySelectorAll('.pk-u')].map((mark) => mark.textContent));
+    const box = await page.evaluate(() => {
+      const { x, y, width, height } = document.getElementById('proofkey-root').shadowRoot.querySelector('.pk-u').getBoundingClientRect();
+      return [x + width / 2, y + height / 2];
+    });
+    await page.mouse.click(...box);
+    await page.locator('#proofkey-root button', { hasText: /^Ignore$/ }).click();
+    await page.waitForTimeout(150);
+    await comeBack();
+    const stillIgnored = await marked();
+    await page.evaluate(() => {
+      document.getElementById('single').focus();
+      window.__pkState = { ...window.__pkState, checkSignature: 'a third model' };
+      window.__pkFireStorageChange();
+    });
+    await page.waitForTimeout(200);
+    await comeBack();
+    const fromOther = await marked();
+    check('an ignored suggestion stays ignored on coming back', stillIgnored.length === 0, JSON.stringify(stillIgnored));
+    check('and does not hide what another model finds', fromOther.length === 1, JSON.stringify(fromOther));
+
     // An answer on its way when the focus moves, or when a shortcut takes the
     // field, was thrown away, and the same sentences went out again.
     console.log('\na check still out when something else starts:');
@@ -3417,6 +3445,42 @@ async function run() {
         check(`${id}: rewritten while the user types in another ${other}, which keeps the focus and the caret`,
           moved.first === 'The rewritten message.' && moved.second === 'hello wrlod' && moved.focus === 'second', JSON.stringify(moved));
       }
+    }
+    // The same, with the key pressed while the write is under way: its frames
+    // are made slow here. A letter goes where the user is typing and the write
+    // gives up; Shift alone stops nothing, and must not send the write there.
+    for (const key of ['x', 'Shift']) {
+      await page.goto(`${BASE}?field=rich`, { waitUntil: 'load' });
+      await page.waitForTimeout(400);
+      const untouched = await page.evaluate(() => {
+        const second = document.createElement('textarea');
+        second.id = 'second';
+        second.style.cssText = 'display:block;width:300px;height:60px';
+        document.body.prepend(second);
+        window.__pkRunReply = { text: 'The rewritten message.' };
+        window.__pkRunBefore = () => new Promise((resolve) => setTimeout(resolve, 400));
+        document.getElementById('rich').focus();
+        window.__pkInvoke('fix-grammar');
+        return document.getElementById('rich').innerText.trim();
+      });
+      await page.locator('#second').click();
+      await page.keyboard.type('hello');
+      await page.evaluate(() => {
+        const frame = window.requestAnimationFrame.bind(window);
+        window.requestAnimationFrame = (callback) => frame(() => setTimeout(() => callback(performance.now()), 200));
+      });
+      await page.waitForFunction(() => document.activeElement?.id === 'rich', null, { timeout: 3000 }).catch(() => {});
+      const during = await page.evaluate(() => document.activeElement?.id);
+      await page.keyboard.press(key);
+      await page.waitForTimeout(2000);
+      const after = await page.evaluate(() => ({
+        first: document.getElementById('rich').innerText.trim(),
+        second: document.getElementById('second').value,
+        focus: document.activeElement.id,
+      }));
+      check(`${key} pressed in another field during the write ${key === 'x' ? 'is typed there' : 'leaves the write where it was'}`,
+        during === 'rich' && after.focus === 'second' && after.second === (key === 'x' ? 'hellox' : 'hello') &&
+          after.first === (key === 'x' ? untouched : 'The rewritten message.'), JSON.stringify({ during, ...after }));
     }
     await page.evaluate(() => { window.__pkRunReply = null; window.__pkRunBefore = null; });
   }

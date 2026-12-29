@@ -57,6 +57,14 @@ const ACCOUNT_PRESETS: readonly PresetId[] = ['openai', 'anthropic', 'gemini', '
 const fetchControllers = new Map<string, AbortController>();
 /** Monotonic request counters per connection for testConnection. */
 const testSeq = new Map<string, number>();
+/**
+ * Moves when a download or removal of the in-browser model starts and when it
+ * ends: a status asked before says how things were. Not per card, which can be
+ * drawn again meanwhile.
+ */
+let inBrowserActs = 0;
+/** Asks for the status again, for the card on screen now. */
+let refreshInBrowserCard: () => Promise<void> = async () => {};
 
 interface KeyOriginState {
   origin: string;
@@ -894,8 +902,6 @@ function renderInBrowserFields(): (Node | null)[] {
   };
 
   let refreshing = false;
-  /** Counts the downloads and removals asked for: a status asked before one says how things were. */
-  let acts = 0;
   const refresh = async (): Promise<void> => {
     if (refreshing) return;
     clearTimeout(store.inBrowserPoll);
@@ -905,9 +911,9 @@ function renderInBrowserFields(): (Node | null)[] {
       let asked: number;
       let latest: InBrowserState;
       do {
-        asked = acts;
+        asked = inBrowserActs;
         latest = await askInBrowser('status');
-      } while (asked !== acts && state.isConnected);
+      } while (asked !== inBrowserActs && state.isConnected);
       if (!state.isConnected) return;
       store.inBrowserState = latest;
       paint();
@@ -921,13 +927,14 @@ function renderInBrowserFields(): (Node | null)[] {
 
   const act = async (op: 'download' | 'delete', refocus = false): Promise<void> => {
     download.disabled = remove.disabled = confirmRemove.disabled = true;
-    acts++;
+    inBrowserActs++;
     try {
       store.inBrowserState = await askInBrowser(op);
     } finally {
+      inBrowserActs++;
       download.disabled = remove.disabled = confirmRemove.disabled = false;
     }
-    if (!state.isConnected) return;
+    if (!state.isConnected) return void refreshInBrowserCard();
     paint();
     if (refocus) {
       // Mid-download neither button shows: the card's own toggle holds focus then.
@@ -938,6 +945,7 @@ function renderInBrowserFields(): (Node | null)[] {
   };
 
   paint();
+  refreshInBrowserCard = refresh;
   queueMicrotask(() => void refresh());
 
   return [

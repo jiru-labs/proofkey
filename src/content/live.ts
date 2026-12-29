@@ -299,6 +299,9 @@ export function createLive(shadow: ShadowRoot, initialState: ContentState): Live
       memories.set(node, memory);
     } else if (memory.rules !== rules) {
       memory.cache.clear();
+      // By their place among the cached changes: over another model's, they
+      // would hide suggestions nobody has seen.
+      memory.dismissed.clear();
       memory.rules = rules;
     }
     return memory;

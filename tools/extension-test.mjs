@@ -1257,6 +1257,35 @@ async function run() {
       (await lateBar.isVisible()) && (await lateBar.evaluate((node) => node.value)) === 0.4,
       String(await latePage.locator('[data-in-browser-state]').textContent()));
     await latePage.close();
+
+    // The card closed and opened while the model is being removed: the new one
+    // asks at once and hears "ready", and nothing told it when the removal ended.
+    const removePage = await context.newPage();
+    await removePage.addInitScript(() => {
+      const send = chrome.runtime.sendMessage.bind(chrome.runtime);
+      let kind = 'ready';
+      chrome.runtime.sendMessage = async (message) => {
+        if (message?.type !== 'proofkey:in-browser') return send(message);
+        if (message.op === 'delete') {
+          await new Promise((resolve) => setTimeout(resolve, 1000));
+          kind = 'not-downloaded';
+        }
+        return { ok: true, value: { kind } };
+      };
+    });
+    await removePage.goto(`chrome-extension://${extensionId}/options/index.html`);
+    await removePage.getByRole('button', { name: '+ Add provider' }).click();
+    await removePage.locator('[data-conn-provider-for]').last().selectOption('in-browser');
+    await removePage.getByRole('button', { name: 'Remove the downloaded model' }).click();
+    await removePage.getByRole('button', { name: /^Confirm remove/ }).click();
+    const removeToggle = removePage.locator('[data-conn-toggle]').last();
+    await removeToggle.click();
+    await removeToggle.click();
+    await removePage.waitForTimeout(2000);
+    check('a card drawn again during the removal says the model is gone',
+      await removePage.getByRole('button', { name: /^Download model \(/ }).isVisible(),
+      String(await removePage.locator('[data-in-browser-state]').textContent()));
+    await removePage.close();
   }
 
   // Translate is the first action whose prompt carries a token that has to be

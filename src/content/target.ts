@@ -263,13 +263,18 @@ export function deepActiveElement(): Element | null {
  * field they had left. Called before a write into `node`, it returns what puts
  * the focus and the caret back. `from` is where the focus was when the action
  * was asked for; still there, nobody has moved.
+ *
+ * A rich editor is written over several frames, and a key pressed in one of
+ * them goes where the user was typing as well: `settleSelected` sees it and
+ * gives the write up. Shift and the like do not stop the write, so they must
+ * not move the focus from under it either.
  */
 export function holdFocus(node: Element, from: Element | null): () => void {
   const held = deepActiveElement();
   if (!(held instanceof HTMLElement) || held === from || held === document.body || node.contains(held)) return () => {};
   const selection = window.getSelection();
   const range = selection?.rangeCount ? selection.getRangeAt(0).cloneRange() : null;
-  return () => {
+  const giveBack = (): void => {
     const now = deepActiveElement();
     // Only from where the write left it: a click made meanwhile stands.
     if (!held.isConnected || !now || !node.contains(now)) return;
@@ -277,6 +282,14 @@ export function holdFocus(node: Element, from: Element | null): () => void {
     if (!range || !held.contains(range.startContainer) || !held.contains(range.endContainer)) return;
     selection?.removeAllRanges();
     selection?.addRange(range);
+  };
+  const onKeydown = (event: KeyboardEvent): void => {
+    if (event.isTrusted && !['Shift', 'Control', 'Alt', 'Meta'].includes(event.key)) giveBack();
+  };
+  window.addEventListener('keydown', onKeydown, true);
+  return () => {
+    window.removeEventListener('keydown', onKeydown, true);
+    giveBack();
   };
 }
 
