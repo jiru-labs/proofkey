@@ -13,7 +13,7 @@ import { createShortcuts } from './keys';
 import { createLive, type ExternalEditOutcome, type LiveController } from './live';
 import { noteApplied } from './review';
 import { createResultPanel, type ResultPanel } from './result';
-import { applyToTarget, deepActiveElement, holdFocus, readTarget, targetIsCurrent, type EditTarget } from './target';
+import { applyToTarget, deepActiveElement, holdFocus, readTarget, targetIsCurrent, watchPasswords, type EditTarget } from './target';
 import { toast } from './toast';
 import css from './ui.css?inline';
 
@@ -77,6 +77,7 @@ function standDownIfOrphaned(event?: Event): void {
 
   const wasOn = live?.isEnabled() || shortcuts.active();
   live?.destroy();
+  stopWatchingPasswords();
   shortcuts.destroy();
   frames?.destroy();
   resultPanel?.destroy();
@@ -95,6 +96,7 @@ function standDownIfOrphaned(event?: Event): void {
 
 for (const type of USER_EVENTS) window.addEventListener(type, standDownIfOrphaned, true);
 onReplaced = standDownIfOrphaned;
+const stopWatchingPasswords = watchPasswords(document);
 
 chrome.runtime.onMessage.addListener((message: WorkerRequest, _sender, sendResponse) => {
   switch (message.type) {
@@ -109,6 +111,11 @@ chrome.runtime.onMessage.addListener((message: WorkerRequest, _sender, sendRespo
 
     case 'proofkey:toggle-live':
       void toggleLive(message.injected);
+      sendResponse(true);
+      return false;
+
+    case 'proofkey:settings-changed':
+      void refreshState();
       sendResponse(true);
       return false;
   }
@@ -149,14 +156,10 @@ async function refreshState(): Promise<void> {
   frames.setActive(state.value.liveEnabled || state.value.shortcuts.length > 0);
 }
 
-/** `SETTINGS_STORAGE_KEY` in core/storage; not imported, to keep presets out of this bundle. */
-const SETTINGS_KEY = 'proofkey:settings';
-
-// Edits in the options page reach open tabs without a reload. Without this a
-// shortcut the user just bound would do nothing until every tab was refreshed,
-// which reads as the feature being broken.
-chrome.storage.onChanged.addListener((changes, area) => {
-  if (area === 'local' && SETTINGS_KEY in changes) void refreshState();
+// Edits in the options page reach open tabs without a reload, in
+// `proofkey:settings-changed`. A page kept for the Back button hears nothing.
+window.addEventListener('pageshow', (event) => {
+  if (event.persisted && chrome.runtime?.id) void refreshState();
 });
 
 async function toggleLive(injected: boolean): Promise<void> {

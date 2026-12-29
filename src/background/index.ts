@@ -128,7 +128,32 @@ chrome.storage.onChanged.addListener((changes, area) => {
   // The Translate submenu lists the languages used lately.
   if (settingsChanged || RECENT_LANGUAGES_KEY in changes) void rebuildContextMenus();
   if (settingsChanged) void syncRegistration();
+  if (settingsChanged) void tellOpenTabs();
 });
+
+// Chrome lets content scripts read an extension's storage unless it is told
+// not to, and the keys are in it. A page's own script cannot get there, but one
+// that has broken into its renderer can do whatever the content script can.
+for (const area of [chrome.storage.local, chrome.storage.sync]) {
+  void area.setAccessLevel({ accessLevel: 'TRUSTED_CONTEXTS' }).catch((error: unknown) => {
+    console.warn('[ProofKey] could not close the storage to content scripts', error);
+  });
+}
+
+/**
+ * Has every open page ask for its state again. Without this a shortcut the user
+ * just bound would do nothing until every tab was reloaded. Pages used to
+ * listen to the storage themselves; it is closed to them now.
+ */
+async function tellOpenTabs(): Promise<void> {
+  const tabs = await chrome.tabs.query({ discarded: false });
+  for (const { id } of tabs) {
+    if (id === undefined) continue;
+    void chrome.tabs
+      .sendMessage(id, { type: 'proofkey:settings-changed' } satisfies WorkerRequest)
+      .catch(() => undefined); // No script in that tab.
+  }
+}
 
 // Host access can be revoked from chrome://extensions without ProofKey being
 // asked. Re-syncing here keeps the registration, and live checking in the pages
@@ -1333,6 +1358,12 @@ async function explain(
   }
 }
 
+/** Tells one set of rules from another without handing the page what they say, or an address that can carry a token. */
+async function fingerprint(value: unknown): Promise<string> {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify(value)));
+  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('');
+}
+
 async function buildContentState(sender: chrome.runtime.MessageSender): Promise<ContentState> {
   const settings = await loadSettings();
   const origin = senderOrigin(sender);
@@ -1358,7 +1389,7 @@ async function buildContentState(sender: chrome.runtime.MessageSender): Promise<
     capitaliseSentences: settings.liveCheck.capitaliseSentences !== false,
     englishVarietyPinned: !!settings.profile.varieties?.['en'],
     configured: [...connectionChain(settings), ...liveChain(settings)].some((c) => validateConnection(c) === null),
-    checkSignature: JSON.stringify({
+    checkSignature: await fingerprint({
       conn: liveTarget ? [liveTarget.id, liveTarget.model, liveTarget.baseUrl, liveTarget.transport] : null,
       profile: {
         styleGuide: settings.profile.styleGuide,

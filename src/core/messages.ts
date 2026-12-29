@@ -75,7 +75,9 @@ export type WorkerRequest =
    * script into the page, which means live checking was not running here
    * whatever the stored switch says.
    */
-  | { type: 'proofkey:toggle-live'; injected: boolean };
+  | { type: 'proofkey:toggle-live'; injected: boolean }
+  /** Settings were saved: ask for the state again. The storage they are in is closed to pages. */
+  | { type: 'proofkey:settings-changed' };
 
 export type Result<T> = { ok: true; value: T } | { ok: false; error: string };
 

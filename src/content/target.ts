@@ -43,7 +43,53 @@ const TEXTUAL_INPUT_TYPES = new Set(['text', 'search', 'url', 'tel', 'email', ''
 
 /** Fields whose contents should never be sent anywhere. */
 const SENSITIVE =
-  /password|passwd|passcode|passphrase|otp|one[-_\s]?time[-_\s]?code|credit[-_\s]?card|card[-_\s]?num(?:ber)?|cc[-_\s]?(?:num(?:ber)?|csc|exp|code)|cvv|cvc|new-password|current-password|secret|api[-_\s]?key/i;
+  /password|passwd|passcode|passphrase|one[-_\s]?time[-_\s]?code|credit[-_\s]?card|card[-_\s]?num(?:ber)?|cc[-_\s]?(?:num(?:ber)?|csc|exp|code)|cvv|cvc|new-password|current-password|secret|api[-_\s]?key/i;
+
+/**
+ * The same, for what goes in a box on a form. Looked for in the names after
+ * `spaced`, so `txtPwd` and `card_no` read as words, and short ones have to be
+ * a whole word: "otp" is in "footprint". `pin` and `pass` only end a name
+ * (`user_pass`), since a "pin-draft-title" is somebody's text.
+ */
+const SENSITIVE_BOX = new RegExp(
+  [
+    '\\b(?:pwd|passwort|kennwort|wachtwoord|senha|mfa|2fa|totp|iban|ssn|card no)\\b',
+    '\\botp|otp\\b',
+    '\\b(?:security|verification|recovery|backup) (?:code|key|phrase)\\b',
+    '\\b(?:seed phrase|private key|access token|auth token|social security)\\b',
+    'contrase(?:ñ|n)a|mot de passe|пароль|密码|密碼|パスワード|비밀번호',
+    'n[uú]mero d[eo] (?:la |el )?(?:tarjeta|cart[aã]o)|num[eé]ro de (?:la )?carte|kartennummer',
+  ].join('|'),
+  'i',
+);
+const SENSITIVE_NAME_END = /(?:^| )(?:pin|pass)(?: ?\d+)?$/i;
+
+const spaced = (name: string): string => name.normalize('NFC').replace(/([a-z\d])([A-Z])/g, '$1 $2').replace(/[-_.\s[\]:]+/g, ' ').trim();
+
+/**
+ * Boxes that have been a password. "Show password" makes the box an ordinary
+ * text field with the password still in it, and its name need not say so.
+ */
+const wasPassword = new WeakSet<Element>();
+
+/** Remembers every password box in `root` that is focused, or that the page turns into another type. */
+export function watchPasswords(root: Document): () => void {
+  const onFocus = (event: Event): void => {
+    const node = event.composedPath()[0];
+    if (node instanceof HTMLInputElement && node.type === 'password') wasPassword.add(node);
+  };
+  const observer = new MutationObserver((records) => {
+    for (const { target, oldValue } of records) {
+      if (target instanceof HTMLInputElement && oldValue?.toLowerCase() === 'password') wasPassword.add(target);
+    }
+  });
+  root.addEventListener('focusin', onFocus, true);
+  observer.observe(root, { subtree: true, attributes: true, attributeFilter: ['type'], attributeOldValue: true });
+  return () => {
+    root.removeEventListener('focusin', onFocus, true);
+    observer.disconnect();
+  };
+}
 
 const BLOCK_TAGS = new Set([
   'ADDRESS', 'ARTICLE', 'ASIDE', 'BLOCKQUOTE', 'DD', 'DIV', 'DL', 'DT', 'FIELDSET',
@@ -302,20 +348,27 @@ export function isTextInput(node: Element | null): node is TextInput {
 
 export function isSensitive(node: Element): boolean {
   if (node instanceof HTMLInputElement && node.type.toLowerCase() === 'password') return true;
-  const labelText =
-    node instanceof HTMLInputElement || node instanceof HTMLTextAreaElement
-      ? [...(node.labels ?? [])].map((label) => label.textContent ?? '')
-      : [];
-  const signals = [
-    node.getAttribute('autocomplete'),
-    node.getAttribute('name'),
-    node.id,
-    node.getAttribute('aria-label'),
-    ...labelText,
-  ]
-    .filter(Boolean)
-    .join(' ');
-  return SENSITIVE.test(signals);
+  if (wasPassword.has(node)) return true;
+  const box = node instanceof HTMLInputElement || node instanceof HTMLTextAreaElement;
+  const names = [node.getAttribute('autocomplete'), node.getAttribute('name'), node.id];
+  const labels = [node.getAttribute('aria-label')];
+  if (box) {
+    labels.push(...[...(node.labels ?? [])].map((label) => label.textContent));
+    const root = node.getRootNode() as Document | ShadowRoot;
+    const ids = node.getAttribute('aria-labelledby')?.split(/\s+/).filter(Boolean) ?? [];
+    labels.push(...ids.map((id) => root.getElementById?.(id)?.textContent ?? null));
+    // Only of a one-line box: a longer one's is a sentence about what to write,
+    // "never include your password" among them.
+    if (node instanceof HTMLInputElement) labels.push(node.placeholder);
+  }
+  const signals = [...names, ...labels].filter((signal): signal is string => !!signal);
+  if (SENSITIVE.test(signals.join(' '))) return true;
+  if (/\botp|otp\b/i.test(signals.map(spaced).join(' '))) return true;
+  return (
+    box &&
+    (signals.some((signal) => SENSITIVE_BOX.test(spaced(signal))) ||
+      names.some((name) => !!name && SENSITIVE_NAME_END.test(spaced(name))))
+  );
 }
 
 /**

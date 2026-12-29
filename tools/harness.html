@@ -290,7 +290,6 @@ The plan for the next quarter is in the shared folder, with the budget and the p
 
       window.__pkCorrect = correct;
       const workerListeners = [];
-      const storageListeners = [];
 
       // Lets the test fire the Ctrl+Shift+K path, which rewrites the whole
       // field in one go — a different code path from applying a single card.
@@ -319,7 +318,7 @@ The plan for the next quarter is in the shared folder, with the budget and the p
         : null;
 
       // What `proofkey:get-state` answers. Mutable so a test can rebind a key
-      // and then fire a storage change, the way the options page does.
+      // and then say the settings changed, as the worker does after a Save.
       window.__pkState = {
         actions: [{ id: 'fix-grammar', label: 'Fix grammar' }],
         defaultActionId: 'fix-grammar',
@@ -339,9 +338,9 @@ The plan for the next quarter is in the shared folder, with the budget and the p
         configured: true,
       };
 
+      // No `chrome.storage` below: it is closed to the content script.
       window.__pkFireStorageChange = () => {
-        // What the options page's Save writes, as the content script sees it.
-        for (const listener of storageListeners) listener({ 'proofkey:settings': {} }, 'local');
+        for (const listener of workerListeners) listener({ type: 'proofkey:settings-changed' }, {}, () => {});
       };
 
       window.chrome = {
@@ -420,11 +419,6 @@ The plan for the next quarter is in the shared folder, with the budget and the p
           },
           onMessage: {
             addListener: (listener) => workerListeners.push(listener),
-          },
-        },
-        storage: {
-          onChanged: {
-            addListener: (listener) => storageListeners.push(listener),
           },
         },
       };

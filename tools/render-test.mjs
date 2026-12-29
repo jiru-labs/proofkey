@@ -2384,6 +2384,58 @@ async function run() {
     check('input with <label> "Credit card number" is not sent', (await runsAfter({ id: 'card-id' })) === 0);
     check('aria-label="Trello card description" IS sent (not treated as sensitive)', (await runsAfter({ id: 'pk-s-trello' })) === 1);
 
+    // A name is often short, or not English, and a label often only a
+    // placeholder. The second list is what the wider net must not catch.
+    const made = await page.evaluate(() => {
+      const text = 'Their is alot of things to do.';
+      const add = (tag, attributes) => {
+        const node = Object.assign(document.createElement(tag), { value: text });
+        for (const [key, value] of Object.entries(attributes)) node.setAttribute(key, value);
+        document.body.append(node);
+        return node.id;
+      };
+      const span = Object.assign(document.createElement('span'), { id: 'pk-by', textContent: 'Security code' });
+      document.body.append(span);
+      const list = (prefix, tag, all) =>
+        all.map((attributes, i) => ({ what: JSON.stringify(attributes), id: add(tag, { id: `${prefix}-${i}`, ...attributes }) }));
+      return {
+        never: list('pk-n', 'input', [
+          { name: 'pwd' }, { name: 'txtPwd' }, { name: 'user_pass' }, { name: 'userPIN' }, { name: 'mfa_code' },
+          { name: 'verificationCode' }, { name: 'security-code' }, { name: 'card_no' }, { name: 'iban' }, { name: 'ssn' },
+          { name: 'access_token' }, { name: 'privateKey' }, { 'aria-label': 'Recovery phrase' }, { placeholder: 'Card number' },
+          { placeholder: 'Contraseña' }, { placeholder: 'Mot de passe' }, { 'aria-label': 'Kennwort' },
+          { 'aria-label': 'Número de tarjeta' }, { 'aria-labelledby': 'pk-by' },
+        ]),
+        still: [
+          ...list('pk-y', 'input', [
+            { name: 'footprint' }, { name: 'hotproducts' }, { name: 'passenger_note' }, { name: 'spinTitle' }, { name: 'compass' },
+            { placeholder: 'Pin a message to the channel' }, { 'aria-label': 'Boarding pass notes' },
+          ]),
+          ...list('pk-yt', 'textarea', [{ placeholder: 'Describe the problem. Never include a password or card number.' }]),
+        ],
+      };
+    });
+    for (const { what, id } of made.never) check(`${what} is not sent`, (await runsAfter({ id })) === 0);
+    for (const { what, id } of made.still) check(`${what} IS sent (not treated as sensitive)`, (await runsAfter({ id })) === 1);
+
+    // "Show password" turns the box into an ordinary text field with the
+    // password still in it, and nothing else about it need say what it is.
+    const shown = await page.evaluate(async () => {
+      const node = Object.assign(document.createElement('input'), { id: 'pk-s-shown', type: 'password' });
+      document.body.append(node);
+      node.focus();
+      node.value = 'Their is alot of things to do.';
+      node.type = 'text';
+      node.blur();
+      window.__pkSent.length = 0;
+      node.focus();
+      node.dispatchEvent(new Event('input', { bubbles: true }));
+      await new Promise((resolve) => setTimeout(resolve, 900));
+      return window.__pkSent.filter((t) => t === 'proofkey:check').length;
+    });
+    check('a password made visible by the page is skipped by live checking', shown === 0, `${shown} check(s)`);
+    check('and is not sent by the shortcut', (await runsAfter({ id: 'pk-s-shown' })) === 0);
+
     const liveChecksOnCc = await page.evaluate(async () => {
       window.__pkSent.length = 0;
       const node = document.getElementById('pk-s-cc-aria');

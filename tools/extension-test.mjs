@@ -1559,6 +1559,59 @@ async function run() {
       inChild,
       'granted origin, matching pattern — if this fails the frame gets nothing at all',
     );
+
+    // Chrome lets content scripts read the extension's storage unless told
+    // otherwise, and a renderer that has been broken into can do whatever its
+    // content scripts can. The keys are of no use to a page's script, so they
+    // must not be in its reach: not by reading, not in a change event, and not
+    // inside the state the worker hands it.
+    {
+      const cdp = await context.newCDPSession(framePage);
+      const worlds = [];
+      cdp.on('Runtime.executionContextCreated', ({ context: world }) => worlds.push(world));
+      await cdp.send('Runtime.enable');
+      const world = worlds.find((w) => w.origin === `chrome-extension://${extensionId}`);
+      const inScript = async (expression) => {
+        const { result, exceptionDetails } = await cdp.send('Runtime.evaluate', {
+          expression, contextId: world?.id, awaitPromise: true, returnByValue: true,
+        });
+        return exceptionDetails ? `threw: ${exceptionDetails.exception?.description}` : result.value;
+      };
+      check('the content script has a world to test in', !!world);
+
+      const before = await page.evaluate(() => chrome.storage.local.get(['proofkey:settings', 'proofkey:apiKeys']));
+      await page.evaluate(() => chrome.storage.local.set({ 'proofkey:apiKeys': { probe: 'sk-storage-probe' } }));
+      for (const area of ['local', 'sync']) {
+        const read = await inScript(
+          `chrome.storage.${area}.get(null).then((all) => 'read: ' + Object.keys(all).join(), (e) => 'refused: ' + e.message)`);
+        check(`a content script cannot read chrome.storage.${area}`, /^refused/.test(read), read);
+      }
+
+      await inScript(`globalThis.__pkChanges = [];
+        chrome.storage.onChanged.addListener((changes) => __pkChanges.push(JSON.stringify(changes)));
+        globalThis.__pkMessages = [];
+        chrome.runtime.onMessage.addListener((message) => { __pkMessages.push(message.type); });`);
+      await page.evaluate(async () => {
+        const { 'proofkey:settings': settings } = await chrome.storage.local.get('proofkey:settings');
+        settings.connections[0].baseUrl += '?token=url-probe';
+        await chrome.storage.local.set({ 'proofkey:settings': settings, 'proofkey:apiKeys': { probe: 'sk-storage-probe-2' } });
+      });
+      await page.waitForTimeout(500);
+      const changes = await inScript('__pkChanges.join()');
+      check('and a saved key is not sent to it in a change event', !String(changes).includes('sk-storage-probe'), String(changes).slice(0, 80));
+      const told = await inScript('__pkMessages.join()');
+      check('but it is told that the settings changed', String(told).includes('proofkey:settings-changed'), JSON.stringify(told));
+      const state = await inScript(`chrome.runtime.sendMessage({ type: 'proofkey:get-state' }).then(JSON.stringify)`);
+      check('and the state it is given does not hold the address of the provider',
+        String(state).includes('checkSignature') && !String(state).includes('url-probe'), String(state).slice(-160));
+
+      await page.evaluate(async (value) => {
+        await chrome.storage.local.remove('proofkey:apiKeys');
+        await chrome.storage.local.set(value);
+      }, before);
+      await page.waitForTimeout(300);
+      await cdp.detach();
+    }
     await framePage.close();
 
     // Same-origin srcdoc iframe (TinyMCE's shape): URL is about:srcdoc while
