@@ -2337,7 +2337,7 @@ async function run() {
     await page.waitForSelector('#pk-harness-ready', { timeout: 5000 }).catch(() => {});
     await page.evaluate(() => {
       const text = 'Their is alot of things to do.';
-      const password = Object.assign(document.createElement('input'), { id: 'pk-s-password', type: 'password', value: text });
+      const password = Object.assign(document.createElement('input'), { id: 'pk-s-password', type: 'password', value: `${text} Mine.` });
       const apiKey = Object.assign(document.createElement('input'), { id: 'pk-s-apikey', type: 'text', name: 'api_key', value: text });
       const secret = Object.assign(document.createElement('div'), { id: 'pk-s-secret', contentEditable: 'true', textContent: text });
       secret.setAttribute('aria-label', 'Secret');
@@ -2383,6 +2383,96 @@ async function run() {
     check('name="card_number" is not sent', (await runsAfter({ id: 'pk-s-cc-name' })) === 0);
     check('input with <label> "Credit card number" is not sent', (await runsAfter({ id: 'card-id' })) === 0);
     check('aria-label="Trello card description" IS sent (not treated as sensitive)', (await runsAfter({ id: 'pk-s-trello' })) === 1);
+
+    // The ways a site shows a password, or hides one, without a password box
+    // that changes type under the script's eyes. Every name here says nothing.
+    const secretWays = await page.evaluate(async () => {
+      const text = 'Their is alot of things to do.';
+      const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+      const home = document.body.appendChild(document.createElement('div'));
+      // Each box has a text of its own unless told: the same text in a password
+      // box is one of the signs, and would pass the other cases for free.
+      const input = (attributes, root = home, value = `${text} Box ${attributes.name}.`) => {
+        const node = document.createElement('input');
+        for (const [key, value] of Object.entries(attributes)) node.setAttribute(key, value);
+        node.value = value;
+        return root === null ? node : root.appendChild(node);
+      };
+      // Checks sent and rewrites run once `node` is the field in use.
+      const sent = async (node) => {
+        document.activeElement?.blur();
+        window.__pkSent.length = 0;
+        node.focus();
+        node.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+        await wait(900);
+        window.__pkInvoke('fix-grammar');
+        await wait(300);
+        return window.__pkSent.filter((t) => t === 'proofkey:check' || t === 'proofkey:run').length;
+      };
+      const out = {};
+
+      out['CSS dots'] = await sent(input({ name: 'f1', style: '-webkit-text-security: disc' }));
+      out['a font of dots'] = await sent(input({ name: 'f2', style: 'font-family: text-security-disc, sans-serif' }));
+      const unmasked = input({ name: 'f3', style: '-webkit-text-security: disc' });
+      unmasked.focus();
+      unmasked.style.webkitTextSecurity = 'none';
+      out['CSS dots taken away'] = await sent(unmasked);
+
+      const hidden = input({ type: 'password', name: 'f4' }, home, text);
+      const twin = input({ name: 'f5', style: 'display: none' }, home, text);
+      hidden.style.display = 'none';
+      twin.style.display = '';
+      out['two boxes, one shown at a time'] = await sent(twin);
+      hidden.remove();
+      twin.remove();
+
+      const before = input({ type: 'password', name: 'f6' });
+      await wait(50);
+      const after = input({ name: 'f6' }, null);
+      before.replaceWith(after);
+      out['another box in its place'] = await sent(after);
+
+      const gone = input({ type: 'password', name: 'f10' }, home, text);
+      await wait(50);
+      const renamed = input({ name: 'f11' }, null, text);
+      gone.replaceWith(renamed);
+      out['another box with another name'] = await sent(renamed);
+
+      const form = home.appendChild(document.createElement('form'));
+      form.append(document.createElement('p'), input({ type: 'password', name: 'f7' }, null));
+      await wait(50);
+      const again = document.createElement('form');
+      again.append(document.createElement('p'), input({ name: 'f7' }, null));
+      form.replaceWith(again);
+      out['the whole form drawn again'] = await sent(again.querySelector('input'));
+
+      const shadow = home.appendChild(document.createElement('div')).attachShadow({ mode: 'open' });
+      const user = input({ name: 'f8' }, shadow);
+      const inside = input({ type: 'password', name: 'f9' }, shadow);
+      user.focus();
+      await wait(50);
+      inside.type = 'text';
+      out['shown in a shadow root, never focused'] = await sent(inside);
+
+      // And what must still be checked.
+      const plain = {};
+      const page = home.appendChild(document.createElement('form'));
+      const note = input({ name: 'g1' }, page);
+      input({ type: 'password', name: 'g2' }, page);
+      plain['a text box beside a password'] = await sent(note);
+      const list = home.appendChild(document.createElement('div'));
+      list.append(input({ type: 'password', name: 'g3' }, null));
+      await wait(50);
+      const comment = input({ name: 'g4' }, null);
+      list.replaceChildren(document.createElement('p'), comment);
+      list.querySelector('p').append('Signed in');
+      comment.value = 'Their is alot to say here.';
+      plain['a comment box drawn once signed in'] = await sent(comment);
+      home.remove();
+      return { out, plain };
+    });
+    for (const [how, count] of Object.entries(secretWays.out)) check(`a password by ${how} is not sent`, count === 0, `${count} sent`);
+    for (const [how, count] of Object.entries(secretWays.plain)) check(`${how} IS checked`, count > 0, `${count} sent`);
 
     // A name is often short, or not English, and a label often only a
     // placeholder. The second list is what the wider net must not catch.

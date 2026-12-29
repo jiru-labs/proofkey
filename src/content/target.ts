@@ -67,28 +67,83 @@ const SENSITIVE_NAME_END = /(?:^| )(?:pin|pass)(?: ?\d+)?$/i;
 const spaced = (name: string): string => name.normalize('NFC').replace(/([a-z\d])([A-Z])/g, '$1 $2').replace(/[-_.\s[\]:]+/g, ' ').trim();
 
 /**
- * Boxes that have been a password. "Show password" makes the box an ordinary
- * text field with the password still in it, and its name need not say so.
+ * Boxes that hold a password whatever they look like now. "Show password"
+ * makes the box an ordinary text field with the password still in it, or puts
+ * another box in its place, and neither need say so in its name.
  */
-const wasPassword = new WeakSet<Element>();
+const heldPassword = new WeakSet<Element>();
+/** The names and ids of the password boxes met on this page, for a box drawn again later. */
+const passwordNames = new Set<string>();
 
-/** Remembers every password box in `root` that is focused, or that the page turns into another type. */
+function notePassword(node: HTMLInputElement): void {
+  heldPassword.add(node);
+  for (const name of [node.name, node.id]) if (name) passwordNames.add(name);
+}
+
+const inputsIn = (nodes: NodeList, selector: string): HTMLInputElement[] =>
+  [...nodes].flatMap((node) => {
+    if (!(node instanceof Element)) return [];
+    const inside = [...node.querySelectorAll<HTMLInputElement>(selector)];
+    return node.matches(selector) ? [node as HTMLInputElement, ...inside] : inside;
+  });
+
+/**
+ * Keeps track of the password boxes of a page: one focused, turned into another
+ * type, or taken out as a text box with the same value goes in. A shadow root is
+ * followed from the first time the focus is in it; `document` hears nothing of
+ * what changes inside.
+ */
 export function watchPasswords(root: Document): () => void {
-  const onFocus = (event: Event): void => {
-    const node = event.composedPath()[0];
-    if (node instanceof HTMLInputElement && node.type === 'password') wasPassword.add(node);
-  };
+  const roots = new Set<Document | ShadowRoot>();
   const observer = new MutationObserver((records) => {
-    for (const { target, oldValue } of records) {
-      if (target instanceof HTMLInputElement && oldValue?.toLowerCase() === 'password') wasPassword.add(target);
+    const removed: HTMLInputElement[] = [];
+    for (const { type, target, oldValue, removedNodes } of records) {
+      if (type === 'childList') removed.push(...inputsIn(removedNodes, 'input[type="password" i]'));
+      else if (target instanceof HTMLInputElement && oldValue?.toLowerCase() === 'password') notePassword(target);
+    }
+    if (removed.length === 0) return;
+    removed.forEach(notePassword);
+    const values = new Set(removed.map((node) => node.value).filter(Boolean));
+    for (const { addedNodes } of records) {
+      for (const node of inputsIn(addedNodes, 'input')) if (values.has(node.value)) heldPassword.add(node);
     }
   });
-  root.addEventListener('focusin', onFocus, true);
-  observer.observe(root, { subtree: true, attributes: true, attributeFilter: ['type'], attributeOldValue: true });
+  const onFocus = (event: Event): void => {
+    const path = event.composedPath();
+    for (const node of path) if (node instanceof ShadowRoot) follow(node);
+    if (path[0] instanceof HTMLInputElement && path[0].type === 'password') notePassword(path[0]);
+  };
+  const follow = (at: Document | ShadowRoot): void => {
+    if (roots.has(at)) return;
+    roots.add(at);
+    // On each root: focus going from one box to another inside it stays inside.
+    at.addEventListener('focusin', onFocus, true);
+    observer.observe(at, { subtree: true, childList: true, attributes: true, attributeFilter: ['type'], attributeOldValue: true });
+  };
+  follow(root);
   return () => {
-    root.removeEventListener('focusin', onFocus, true);
+    for (const at of roots) at.removeEventListener('focusin', onFocus, true);
+    roots.clear();
     observer.disconnect();
   };
+}
+
+/** Whether this one-line box holds a password without being a password box. */
+function holdsPassword(node: HTMLInputElement): boolean {
+  if (heldPassword.has(node)) return true;
+  if ([node.name, node.id].some((name) => name && passwordNames.has(name))) return true;
+  // A text box drawn as dots, by CSS or by a font made of them.
+  const style = getComputedStyle(node);
+  const dots = style.getPropertyValue('-webkit-text-security');
+  if ((dots && dots !== 'none') || /password|text-security|dotsfont/i.test(style.fontFamily)) {
+    notePassword(node);
+    return true;
+  }
+  // Two boxes kept alike, a password and its text twin, one shown at a time.
+  const root = node.getRootNode() as Document | ShadowRoot;
+  return !!node.value && [...root.querySelectorAll<HTMLInputElement>('input[type="password" i]')].some(
+    (other) => other.form === node.form && other.value === node.value,
+  );
 }
 
 const BLOCK_TAGS = new Set([
@@ -348,7 +403,7 @@ export function isTextInput(node: Element | null): node is TextInput {
 
 export function isSensitive(node: Element): boolean {
   if (node instanceof HTMLInputElement && node.type.toLowerCase() === 'password') return true;
-  if (wasPassword.has(node)) return true;
+  if (node instanceof HTMLInputElement && holdsPassword(node)) return true;
   const box = node instanceof HTMLInputElement || node instanceof HTMLTextAreaElement;
   const names = [node.getAttribute('autocomplete'), node.getAttribute('name'), node.id];
   const labels = [node.getAttribute('aria-label')];
