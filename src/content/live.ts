@@ -1,6 +1,6 @@
-import { autoFixable, capitaliseStart, classifyChange, diffWords, type Change } from '../core/diff';
+import { autoFixable, bareWord, capitaliseStart, classifyChange, diffWords, protectedSpans, type Change } from '../core/diff';
 import { askWorker, type CheckResult, type ContentState } from '../core/messages';
-import { isSentenceComplete, segment, sentenceAt, sentenceKey, type Sentence } from '../core/sentences';
+import { continuesSentence, isSentenceComplete, segment, sentenceAt, sentenceKey, type Sentence } from '../core/sentences';
 import type { Suggestion } from '../core/types';
 import { createCard, type CardNav, type SuggestionCard } from './card';
 import { createHighlighter, type FieldRef, type Highlighter, type TextSpan } from './highlight';
@@ -180,7 +180,8 @@ export function createLive(shadow: ShadowRoot, initialState: ContentState): Live
   let englishPinned = state.englishVarietyPinned === true;
   let session: Session | null = null;
   const memories = new WeakMap<Element, FieldMemory>();
-  let dictionary = new Set(state.dictionary.map((word) => word.toLowerCase()));
+  const allowedWords = (words: string[]) => new Set(words.map((word) => bareWord(word).toLowerCase()).filter(Boolean));
+  let dictionary = allowedWords(state.dictionary);
   let repositionFrame = 0;
 
   const badge = document.createElement('button');
@@ -206,7 +207,7 @@ export function createLive(shadow: ShadowRoot, initialState: ContentState): Live
       rebuild();
     },
     addToDictionary: (suggestion) => {
-      const word = suggestion.original.trim();
+      const word = bareWord(suggestion.original) || suggestion.original.trim();
       dictionary.add(word.toLowerCase());
       void askWorker({ type: 'proofkey:add-word', word });
       rebuild();
@@ -698,9 +699,27 @@ export function createLive(shadow: ShadowRoot, initialState: ContentState): Live
       sent += /\s/.test(run) ? ' ' : run;
     }
     at.push(original.length);
-    const fixed = capitaliseOn ? capitaliseStart(corrected ?? sent) : corrected;
-    if (fixed === undefined || fixed === sent) return [];
-    return (diffWords(sent, fixed) ?? []).map((change) => ({ ...change, start: at[change.start]!, end: at[change.end]! }));
+    const reply = corrected ?? sent;
+    const fixed = capitaliseOn ? capitaliseStart(reply) : reply;
+    if (fixed === sent) return [];
+    const changes = diffWords(sent, fixed) ?? [];
+    // The cache is by sentence, and the same words can start one here and go on
+    // from a quote there, so which it is gets decided where they are shown.
+    if (fixed !== reply) {
+      let capital = 0;
+      while (fixed[capital] === reply[capital]) capital += 1;
+      let moved = 0;
+      for (const change of changes) {
+        const from = change.start + moved;
+        if (capital >= from && capital < from + change.replacement.length) {
+          const plain = reply.slice(from, from + change.replacement.length);
+          change.uncapitalised = plain === sent.slice(change.start, change.end) ? null : plain;
+          break;
+        }
+        moved += change.replacement.length - (change.end - change.start);
+      }
+    }
+    return changes.map((change) => ({ ...change, start: at[change.start]!, end: at[change.end]! }));
   }
 
   /** Derives `active.suggestions` from the cache without painting underlines or badge. */
@@ -719,8 +738,13 @@ export function createLive(shadow: ShadowRoot, initialState: ContentState): Live
       // The cache was built from the trimmed sentence; realign to the field.
       const offset = sentence.start + (sentence.text.length - sentence.text.trimStart().length);
       const source = sentence.text.trim();
+      const goesOn = changes.some((change) => change.uncapitalised !== undefined) && continuesSentence(text, sentence.start);
+      const untouchable = protectedSpans(source, state.neverFlag ?? []);
 
-      changes.forEach((change, index) => {
+      changes.forEach((found, index) => {
+        const lowered = goesOn && found.uncapitalised !== undefined;
+        if (lowered && found.uncapitalised === null) return;
+        const change = lowered ? { ...found, replacement: found.uncapitalised! } : found;
         const dismissId = `${key}#${index}`;
         if (active.dismissed.has(dismissId)) return;
 
@@ -729,7 +753,9 @@ export function createLive(shadow: ShadowRoot, initialState: ContentState): Live
         // inside their sentence; one that is not is stale.
         if (change.end > source.length) return;
         const original = source.slice(change.start, change.end);
-        if (original.trim() && dictionary.has(original.trim().toLowerCase())) return;
+        const word = bareWord(original);
+        if (word && dictionary.has(word.toLowerCase()) && (word === original.trim() || word !== bareWord(change.replacement))) return;
+        if (untouchable.some((span) => change.start < span.end && change.end > span.start)) return;
 
         const start = offset + change.start;
         const end = offset + change.end;
@@ -1187,6 +1213,7 @@ export function createLive(shadow: ShadowRoot, initialState: ContentState): Live
         const original = source.slice(change.start, change.end);
         if (autoFixable(original, change.replacement, classifyChange(change, source).category, englishPinned)) {
           active.rejected.add(fixPair(original, change.replacement));
+          if (change.uncapitalised) active.rejected.add(fixPair(original, change.uncapitalised));
           capSet(active.rejected, MAX_CACHE_ENTRIES);
         }
       }
@@ -1597,7 +1624,7 @@ export function createLive(shadow: ShadowRoot, initialState: ContentState): Live
       autoCorrectOn = next.autoCorrect === true;
       capitaliseOn = next.capitaliseSentences !== false;
       englishPinned = next.englishVarietyPinned === true;
-      dictionary = new Set(next.dictionary.map((word) => word.toLowerCase()));
+      dictionary = allowedWords(next.dictionary);
 
       if (next.liveEnabled !== enabled) {
         enabled = next.liveEnabled;

@@ -408,6 +408,21 @@ async function invoke(actionId: string, targetLanguage?: string, broadcast = fal
       return;
     }
 
+    // Right as it was, or already in the language asked for: "Applied." over
+    // text that did not change says a job was done that was not.
+    if (result.value.text === target.text) {
+      const fallback = result.value.fallbackErrors[0];
+      toast(ui(), {
+        kind: 'info',
+        text: [
+          fallback ? `Via ${result.value.servedBy} — ${fallback.label} failed.` : '',
+          'The answer is the same text, so nothing was changed.',
+          result.value.notice,
+        ].filter(Boolean).join(' '),
+      });
+      return;
+    }
+
     // The round-trip takes seconds and the user can type through it. `target`
     // was read before the request went out, so writing now would land the
     // rewrite over text the model never saw. `applyToTarget` refuses this too;

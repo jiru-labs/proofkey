@@ -1385,6 +1385,7 @@ async function buildContentState(sender: chrome.runtime.MessageSender): Promise<
     minChars: settings.liveCheck.minChars,
     maxSentencesPerRequest: settings.liveCheck.maxSentencesPerRequest,
     dictionary: settings.liveCheck.dictionary,
+    neverFlag: settings.profile.neverFlag,
     autoCorrect: settings.liveCheck.autoCorrect === true,
     capitaliseSentences: settings.liveCheck.capitaliseSentences !== false,
     englishVarietyPinned: !!settings.profile.varieties?.['en'],

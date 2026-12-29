@@ -42,11 +42,13 @@ export function segment(text: string): Sentence[] {
 /**
  * Lower-case abbreviations that end in a period without ending the sentence
  * (English, Spanish, German, French, Italian, Portuguese). Keeping a word here
- * only costs a missed split, which is the old behaviour.
+ * only costs a missed split; one that is missing costs a capital on the next
+ * word ("Acme Inc. And they pay").
  */
 export const ABBREVIATIONS: ReadonlySet<string> = new Set(
   (
     'etc vs approx incl dept est fig misc no nos vol cf al mr mrs ms dr prof sr sra srta dra lic ing ' +
+    'inc ltd llc corp co bros sec ch st jr esq assoc gov min max ext ' +
     'aprox pág pag núm num tel av avda ej ud uds vd cía bzw usw ggf evtl bspw vgl mme mlle env sig sto pto'
   ).split(' '),
 );
@@ -110,6 +112,16 @@ function fallbackSegment(text: string): Sentence[] {
     out.push({ text: match[0], start: match.index, end: match.index + match[0].length });
   }
   return out;
+}
+
+/**
+ * Whether the piece at `start` goes on from a quote that ended in "?" or "!":
+ * `"Are you coming?" she asked.` The segmenter breaks there whatever follows,
+ * and a capital on "she" would be a mistake put into correct text.
+ */
+export function continuesSentence(text: string, start: number): boolean {
+  if (/^[”’»]/.test(text.slice(start).trimStart()) && /[!?…]\s*$/.test(text.slice(0, start))) return true;
+  return /[!?…][^\S\n]?["'”’»“)\]」]+[^\S\n]*$/.test(text.slice(0, start));
 }
 
 /** Index of the sentence containing `caret`, or -1. */

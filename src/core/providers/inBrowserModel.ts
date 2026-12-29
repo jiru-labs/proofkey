@@ -115,9 +115,15 @@ export function interruptedDownload(detail: string): string {
  * Qwen3.5 in WebLLM 0.2.85 opens every reply with an empty `<think></think>`
  * even with thinking off (measured on the RX 6600). It is not text the user
  * wrote, so it must never reach a field; a non-empty block is dropped too.
+ *
+ * Some chat templates open the block in the prompt, and a server that does not
+ * take reasoning out then answers with "…</think>" and the text. `source` is
+ * what was sent: the tags in it are the user's, and stay.
  */
-export function stripThinking(text: string): string {
-  return text.replace(/^\s*<think>[\s\S]*?<\/think>\s*/i, '');
+export function stripThinking(text: string, source = ''): string {
+  const rest = text.replace(/^\s*<think>\s*<\/think>\s*/i, '');
+  if (/<\/think>/i.test(source)) return rest;
+  return rest.replace(/^(?:\s*<think>)?(?:(?!<think>)[\s\S])*?<\/think>\s*/i, '');
 }
 
 /** What the options page and the worker say about the model's state. */

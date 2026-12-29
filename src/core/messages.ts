@@ -173,6 +173,8 @@ export interface ContentState {
   englishVarietyPinned: boolean;
   /** True when at least one usable connection exists. */
   configured: boolean;
+  /** The profile's "Never change these" terms: no suggestion touches one. */
+  neverFlag?: string[];
   /** Opaque signature of the live-check model and writing profile; a change invalidates cached checks. */
   checkSignature?: string;
 }

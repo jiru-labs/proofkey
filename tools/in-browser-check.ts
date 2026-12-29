@@ -55,6 +55,12 @@ check(
   stripThinking('Type <think></think> to open a block.') === 'Type <think></think> to open a block.',
 );
 
+// Some servers open the block in the prompt, so only its end comes back.
+check('reasoning whose opening tag never came is removed', stripThinking('The user wants…\n1. fix it\n</think>\n\nFixed text.', 'fixd text.') === 'Fixed text.');
+check('but not when the tag is in what the user wrote', stripThinking('Close it with </think> here.', 'close it with </think> here.') === 'Close it with </think> here.');
+check("a block the user's own text starts with is kept", stripThinking('<think>my note</think> The cat sat.', '<think>my note</think> The cat sit.') === '<think>my note</think> The cat sat.');
+check('without the empty one the model put before it', stripThinking('<think>\n\n</think>\n\n<think>my note</think> Hi.', '<think>my note</think> hi.') === '<think>my note</think> Hi.');
+
 console.log('\nwhat it is offered:');
 check(
   'Fix grammar, bullet points and Translate — the three measured well',

@@ -18,7 +18,7 @@ import { buildHeaders, buildUrl, getJson, postJson, ProviderError } from '../src
 import { complete as responsesComplete } from '../src/core/providers/responses.ts';
 import { sessionHeaders } from '../src/core/providers/session.ts';
 import { parseStringRecord } from '../src/options/dom.ts';
-import { isSentenceComplete, segment, sentenceAt, sentenceKey } from '../src/core/sentences.ts';
+import { continuesSentence, isSentenceComplete, segment, sentenceAt, sentenceKey } from '../src/core/sentences.ts';
 import {
   adoptMovedModel,
   connectionChain,
@@ -114,6 +114,17 @@ console.log('\nsentences: boundary after a period does not depend on the next ca
   check('domain at end of sentence splits before lowercase next sentence', segment('Visit example.com. we left.').length === 2, texts('Visit example.com. we left.').join(' | '));
   check('decimal at end of sentence splits before lowercase next sentence', segment('I paid $3.50. we left.').length === 2, texts('I paid $3.50. we left.').join(' | '));
   check('URL at end of sentence splits before lowercase next sentence', segment('See https://example.com. it works.').length === 2, texts('See https://example.com. it works.').join(' | '));
+  for (const t of ['We work with Acme Inc. and they pay on time.', 'Acme Ltd. is hiring this month.', 'See sec. two for more.']) {
+    check(`an abbreviation does not end it: ${JSON.stringify(t)}`, segment(t).length === 1, texts(t).join(' | '));
+  }
+  for (const [t, goesOn] of [
+    ['"Are you coming?" she asked me.', true], ['“Stop!” he shouted at us.', true], ['« Tu viens ? » dit-elle.', true],
+    ['Really? we should go.', false], ['Stop! he is here.', false], ['She said "hello?"\nwe left then.', false], ['It works. we left.', false],
+  ] as const) {
+    const last = segment(t).at(-1)!;
+    check(`${JSON.stringify(last.text)} ${goesOn ? 'goes on from the quote before it' : 'starts a sentence'}: ${JSON.stringify(t)}`,
+      segment(t).length === 2 && continuesSentence(t, last.start) === goesOn, texts(t).join(' | '));
+  }
   check('text with no punctuation is one piece', segment('no punctuation at all').length === 1);
   {
     const cjk = '这是第一句。这是第二句。 and more. 日本語です。次の文。';

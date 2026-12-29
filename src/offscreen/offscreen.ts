@@ -476,7 +476,7 @@ async function complete(request: Extract<OffscreenRequest, { op: 'complete' }>):
     if (finish === 'length') {
       throw new Error('The in-browser model hit its output token limit before it finished. Try a shorter text.');
     }
-    const text = stripThinking(content);
+    const text = stripThinking(content, request.userText);
     if (!text.trim()) throw new Error('The in-browser model returned an empty reply.');
     if (conversation && finish === 'stop' && current === engine) {
       conversation.turns.push({ role: 'user', content: request.userText }, { role: 'assistant', content });

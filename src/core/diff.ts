@@ -19,6 +19,12 @@ export interface Change {
   end: number;
   /** Text that replaces that span. Empty for a pure deletion. */
   replacement: string;
+  /**
+   * Set when `replacement` holds the capital ProofKey puts at the start of a
+   * sentence: the replacement without it, for a piece that turns out to go on
+   * from the one before. Null when the capital is all there was to it.
+   */
+  uncapitalised?: string | null;
 }
 
 interface Token {
@@ -89,7 +95,12 @@ export function capitaliseStart(sentence: string): string {
     if (!/^\p{Ll}$/u.test(first)) return sentence;
     if (/\p{Lu}/u.test(rest)) return sentence;
 
-    const upper = first.toLocaleUpperCase();
+    // Georgian has upper case but starts no sentence with it, and a Turkish "i"
+    // has another capital ("İ"), which only the language can tell.
+    if (/\p{Script=Georgian}/u.test(first)) return sentence;
+    if (first === 'i' && /[ığşİĞŞ]/.test(sentence)) return sentence;
+
+    const upper = first.toUpperCase();
     if (upper === first) return sentence;
 
     const letterAt = match.index + lead.length;
@@ -323,6 +334,9 @@ export function classifyChange(change: Change, before: string): {
  * Telling those apart needs a dictionary of every language the user writes,
  * which the content script does not carry; that case is the model's judgement,
  * written with an Undo beside it and never written twice.
+ *
+ * Nor is anything with a digit in it, a handle, an address, a path or an
+ * identifier: there one character is another amount, person or place.
  */
 export function autoFixable(
   original: string,
@@ -337,6 +351,7 @@ export function autoFixable(
   const a = aParts.core;
   const b = bParts.core;
   if (!a || !b || /\s/.test(a) || /\s/.test(b)) return false;
+  if (NOT_A_WORD.test(original) || NOT_A_WORD.test(replacement) || /\p{Ll}\p{Lu}/u.test(a)) return false;
   // In a script written without spaces the "word" is the whole run of text,
   // and Japanese dakuten/handakuten decompose as Unicode diacritics (turning
   // one word into another, e.g. かき → かぎ). Check before Accent/Capitalisation.
@@ -375,6 +390,8 @@ function sameUnderSpellingSystem(a: string, b: string): boolean {
       .replace(/ae|oe/g, 'e');
   return american(a) === american(b);
 }
+
+const NOT_A_WORD = /[\p{N}@#/\\_=]|\p{L}\.\p{L}/u;
 
 const UNSPACED_SCRIPT = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}]/u;
 
@@ -427,4 +444,30 @@ function editDistanceWithin(a: string, b: string, limit: number): boolean {
   }
 
   return previous[b.length]! <= limit;
+}
+
+/** A word without the punctuation around it, so "npm," in a text is the "npm" in the dictionary. */
+export function bareWord(text: string): string {
+  return text.trim().replace(/^[\s"'“”‘’«»„([{¿¡*]+|[\s"'“”‘’«»)\]}.,;:!?…*]+$/gu, '');
+}
+
+/**
+ * Where `text` holds one of the user's "Never change these" terms, as written
+ * there and as a whole word. The model is told about them too, but the capital
+ * at the start of a sentence is put in without asking it.
+ */
+export function protectedSpans(text: string, terms: readonly string[]): { start: number; end: number }[] {
+  const spans: { start: number; end: number }[] = [];
+  const inWord = (char: string | undefined): boolean => !!char && /[\p{L}\p{N}_]/u.test(char);
+  for (const raw of terms) {
+    const term = raw.trim();
+    if (!term) continue;
+    for (let at = text.indexOf(term); at !== -1; at = text.indexOf(term, at + term.length)) {
+      const end = at + term.length;
+      if (inWord(term[0]) && inWord(text[at - 1])) continue;
+      if (inWord(term.at(-1)) && inWord(text[end])) continue;
+      spans.push({ start: at, end });
+    }
+  }
+  return spans;
 }

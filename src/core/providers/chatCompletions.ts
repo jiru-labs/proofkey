@@ -55,7 +55,7 @@ export async function complete(
     request.signal,
   );
 
-  return parseCompletion(connection, payload);
+  return parseCompletion(connection, payload, request.userText);
 }
 
 /**
@@ -97,7 +97,7 @@ const FINISH_ALIASES: Record<string, string> = {
   model_length: 'context_window',
 };
 
-function parseCompletion(connection: Connection, payload: unknown): CompletionResult {
+function parseCompletion(connection: Connection, payload: unknown, userText: string): CompletionResult {
   if (typeof payload === 'string') {
     throw new ProviderError('The endpoint did not return JSON.', connection.label);
   }
@@ -117,7 +117,7 @@ function parseCompletion(connection: Connection, payload: unknown): CompletionRe
   const broken = errorInBody(choice, connection);
   if (broken) throw new ProviderError(broken, connection.label);
   const message = choice['message'] as Record<string, unknown> | undefined;
-  const text = stripThinking(readContent(message?.['content']));
+  const text = stripThinking(readContent(message?.['content']), userText);
   const reason = FINISH_ALIASES[String(choice['finish_reason'])] ?? choice['finish_reason'];
   if (typeof reason === 'string' && BROKEN_OFF.has(reason)) throw new ProviderError(REPLY_BROKEN_OFF, connection.label);
   if (reason === 'context_window') throw new ProviderError(CONTEXT_WINDOW_EXCEEDED, connection.label);

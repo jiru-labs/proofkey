@@ -8,7 +8,7 @@
  * produces the right text too.
  */
 
-import { autoFixable, capitaliseStart, classifyChange, diffWords, type Change } from '../src/core/diff.ts';
+import { autoFixable, bareWord, capitaliseStart, protectedSpans, classifyChange, diffWords, type Change } from '../src/core/diff.ts';
 
 function apply(before: string, changes: Change[]): string {
   let out = before;
@@ -268,6 +268,11 @@ const capCases: [string, string][] = [
   ['日本語 です', '日本語 です'],
   ['Already capital', 'Already capital'],
   ['teh cat', 'Teh cat'],
+  // Georgian has no capital at the start of a sentence; its upper case is for whole headings.
+  ['როგორ ხარ დღეს?', 'როგორ ხარ დღეს?'],
+  // The capital of a Turkish "i" is "İ", so a plain "I" would be a wrong letter.
+  ['iyi akşamlar dilerim', 'iyi akşamlar dilerim'],
+  ['is this fine?', 'Is this fine?'],
 ];
 
 let capFailures = 0;
@@ -353,6 +358,25 @@ edge('a word far from the original is Word choice, as style', JSON.stringify(lab
   JSON.stringify(label('the cat sat', 4, 7, 'automobile')));
 edge('a change across words is Grammar', label('he go home', 3, 10, 'goes to home').category === 'Grammar');
 edge('a two-letter word is never corrected automatically', !autoFixable('si', 'is', 'Spelling'));
+// One wrong digit or letter here is another number, person or address.
+for (const [from, to, category] of [
+  ['1500', '1300', 'Spelling'], ['612345678', '612345677', 'Spelling'], ['@jhon', '@john', 'Spelling'], ['#proyecto', '#Proyecto', 'Capitalisation'],
+  ['jhon@corp.com', 'john@corp.com', 'Spelling'], ['https://exmaple.com/a', 'https://example.com/a', 'Spelling'],
+  ['exmaple.com', 'example.com', 'Spelling'], ['user_nmae', 'user_name', 'Spelling'], ['getUserID', 'getUserId', 'Capitalisation'],
+] as const) {
+  edge(`${from} -> ${to} is never written unasked`, !autoFixable(from, to, category));
+}
+edge('while a brand still gets its capitals', autoFixable('iphone', 'iPhone', 'Capitalisation'));
+edge('and a typo at the end of a sentence its fix', autoFixable('meating.', 'meeting.', 'Spelling'));
+
+edge('a word is the same word with a comma after it', bareWord(' npm, ') === 'npm' && bareWord('(Jhon).') === 'Jhon' && bareWord('C++') === 'C++');
+const spans = (text: string, ...terms: string[]) => protectedSpans(text, terms).map((s) => text.slice(s.start, s.end)).join('|');
+edge('a term never to change is found as a word', spans('kubectl apply, then kubectl.', 'kubectl') === 'kubectl|kubectl');
+edge('one of several words too', spans('the Acme Way of work', 'Acme Way') === 'Acme Way');
+edge('not inside another word', spans('kubectls', 'kubectl') === '');
+edge('nor written another way: "github" may still become "GitHub"', spans('on github', 'GitHub') === '');
+edge('and one ending in a sign is found', spans('I write C++ daily', 'C++') === 'C++');
+
 edge('nor a word whose punctuation moves', !autoFixable('teh,', 'the.', 'Spelling'));
 edge('nor a change labelled anything but Accent, Capitalisation or Spelling', !autoFixable('go', 'goes', 'Word form'));
 

@@ -3158,6 +3158,56 @@ async function run() {
   // editor that reconciles programmatic writes in its own code does (Lexical
   // fires none): then nothing but the pass itself can ask for the next check.
   // Without it every write reschedules a check and hides the gap.
+  // The capital is ProofKey's own, not the model's, so nothing but these rules
+  // stands between it and text that is right as it is.
+  if (part('capitalise')) {
+    console.log('\nsentence-start capitalisation, where it does not belong:');
+    const offered = async (text, state = {}) => {
+      await page.goto(`${BASE}?field=plain`, { waitUntil: 'load' });
+      await page.waitForSelector('#pk-harness-ready', { timeout: 5000 }).catch(() => {});
+      await page.evaluate((state) => {
+        window.__pkState = { ...window.__pkState, ...state };
+        window.__pkFireStorageChange();
+      }, state);
+      await page.click('#plain');
+      await page.keyboard.press('Control+A');
+      await page.keyboard.insertText(text);
+      await page.waitForTimeout(1200);
+      const { marks, badge } = await page.evaluate(probe, ['plain', MIRRORED]);
+      return { words: marks.map((mark) => mark.text).join('|'), badge };
+    };
+    const says = async (name, text, words, state) => {
+      const got = await offered(text, state);
+      check(name, got.words === words, JSON.stringify(got));
+    };
+    await says('a sentence after a question still gets one', 'Are you coming? she asked me.', 'she');
+    await says('not after a quoted question', '"Are you coming?" she asked me.', '');
+    await says('and a typo there is fixed without one', '"Are you coming?" teh man asked.', 'teh');
+    const card = await page.evaluate(async () => {
+      const rect = [...document.getElementById('proofkey-root').shadowRoot.querySelectorAll('.pk-mark, .pk-underline')][0]?.getBoundingClientRect();
+      return rect ? { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 } : null;
+    });
+    if (card) await page.mouse.click(card.x, card.y);
+    else await page.keyboard.press('F8');
+    await page.waitForTimeout(250);
+    const opened = await page.evaluate(cardProbe);
+    check('its card offers the word in lower case', opened?.after === 'the', JSON.stringify(opened));
+    await says('not after "Inc."', 'We work with Acme Inc. and they pay on time.', '');
+    await says('not on a word under "Never change these"', 'kubectl apply fails on staging', '', { neverFlag: ['kubectl'] });
+    await says('though the rest of that sentence is checked', 'kubectl apply fails on teh server', 'teh', { neverFlag: ['kubectl'] });
+    await says('nor on an allowed word with a comma after it', 'npm, as you know, is slow.', '', { dictionary: ['npm'] });
+
+    await page.goto(`${BASE}?field=plain`, { waitUntil: 'load' });
+    await page.waitForSelector('#pk-harness-ready', { timeout: 5000 }).catch(() => {});
+    await page.click('#plain');
+    await page.keyboard.press('Control+A');
+    await page.keyboard.insertText('There is nothing wrong here.');
+    await page.evaluate(() => window.__pkInvoke('fix-grammar'));
+    await page.waitForTimeout(600);
+    const notice = await page.evaluate(() => document.getElementById('proofkey-root').shadowRoot.textContent);
+    check('an answer that changes nothing is not called Applied', /nothing was changed/.test(notice) && !/Applied\./.test(notice), notice.slice(-120));
+  }
+
   if (part('autosplit')) {
     console.log('\nautomatic correction across moving sentence boundaries:');
     const writeCached = async (field, swallow) => {
