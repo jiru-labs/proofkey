@@ -241,10 +241,11 @@ export function offsetOfPoint(
   // Nothing textual after it, so the point is at the end of this element's text.
   const last = flat.chunks.filter((c) => node.contains(c.node)).at(-1);
   if (last) return last.end;
-  if (node instanceof Element && node.closest('[contenteditable="false"]')) {
-    return nearestChunkOffset(flat, node, affinity);
-  }
-  return null;
+
+  // No counted text inside at all: a non-editable island, or the blank line a
+  // drag ended on. As for uncounted text above, the nearest text on the side
+  // the endpoint faces, never the whole field.
+  return nearestChunkOffset(flat, node, affinity);
 }
 
 // ------------------------------------------------------------------ read
@@ -377,6 +378,9 @@ function closestEditableHost(node: Node): HTMLElement | null {
  */
 export function targetIsCurrent(target: EditTarget): boolean {
   if (target.kind === 'readonly') return false;
+  // A composer the page drew again: the old field still holds the text, and
+  // writing there is writing where nobody can see it.
+  if (!target.node.isConnected) return false;
   const current = target.kind === 'input' ? target.node.value : flatten(target.node).text;
   if (target.start > current.length || target.end > current.length) return false;
   if (current.slice(target.start, target.end) !== target.text) return false;

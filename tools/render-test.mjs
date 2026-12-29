@@ -1395,6 +1395,36 @@ async function run() {
       JSON.stringify(pair.lines));
     check('and the formatting of the paragraphs around them survives', pair.firstBold && pair.lastBold, pair.html.slice(0, 160));
 
+    // Dragging from a line into the blank one under it, or out of the blank one
+    // above, ends in an element with no text to resolve the point to. The whole
+    // field was sent and rewritten instead of the line.
+    for (const [how, from, to] of [['ending', 0, 1], ['starting', 1, 2]]) {
+      await page.goto(`${BASE}?field=blocks`, { waitUntil: 'load' });
+      await page.waitForTimeout(400);
+      await page.evaluate(([first, last]) => {
+        const field = document.getElementById('blocks');
+        field.innerHTML = '<div>teh first line</div><div><br></div><div>teh third line</div>';
+        field.focus();
+        const lines = field.children;
+        const point = (line, end) => (line === 1 ? [lines[1], 0] : [lines[line].firstChild, end ? lines[line].firstChild.data.length : 0]);
+        getSelection().setBaseAndExtent(...point(first, false), ...point(last, true));
+        window.__pkTexts.length = 0;
+        window.__pkRunReply = { text: 'REWRITTEN' };
+        window.__pkInvoke('fix-grammar');
+      }, [from, to]);
+      await page.waitForTimeout(700);
+      const drag = await page.evaluate(() => {
+        window.__pkRunReply = null;
+        return { sent: window.__pkTexts, lines: [...document.getElementById('blocks').children].map((line) => line.textContent) };
+      });
+      const line = from === 0 ? 'teh first line' : 'teh third line';
+      check(`a selection ${how} on a blank line sends only the line in it`,
+        drag.sent.length === 1 && drag.sent[0] === line, JSON.stringify(drag.sent));
+      check('and leaves the line outside it alone',
+        JSON.stringify(drag.lines) === JSON.stringify(from === 0 ? ['REWRITTEN', '', 'teh third line'] : ['teh first line', '', 'REWRITTEN']),
+        JSON.stringify(drag.lines));
+    }
+
     // A blank line Slate draws as a zero-width sentinel holds no text the
     // field counts, so a selection starting on it had an endpoint nothing
     // mapped, and the target widened to the whole field.
@@ -3218,6 +3248,36 @@ async function run() {
     });
     check('with the selection gone the result is copied instead',
       !gone.shown && gone.clip === REPLY && gone.toasts.some((t) => /Copied/.test(t)), JSON.stringify(gone));
+
+    // A composer the page draws again while the request is out: the old field
+    // still held the text it was read with, so the rewrite went into a field
+    // nobody can see, "Applied." was said over the untouched one, and the
+    // result was gone.
+    await page.goto(`${BASE}?field=plain`, { waitUntil: 'load' });
+    await page.waitForTimeout(400);
+    await page.evaluate(async () => {
+      await navigator.clipboard.writeText('');
+      window.__pkRunReply = { text: 'The rewritten message.' };
+      window.__pkRunBefore = () => {
+        const old = document.getElementById('single');
+        const fresh = old.cloneNode();
+        fresh.value = old.value;
+        old.replaceWith(fresh);
+      };
+      document.getElementById('single').focus();
+      window.__pkSent.length = 0;
+      window.__pkInvoke('fix-grammar');
+    });
+    await page.waitForTimeout(700);
+    const redrawn = await page.evaluate(async () => {
+      window.__pkRunReply = null;
+      window.__pkRunBefore = null;
+      const toasts = [...document.getElementById('proofkey-root').shadowRoot.querySelectorAll('.pk-toast')].map((t) => t.textContent);
+      return { toasts, counted: window.__pkSent.includes('proofkey:applied'), clip: await navigator.clipboard.readText().catch(() => '') };
+    });
+    check('a field replaced while the request was out is not called applied',
+      !redrawn.counted && !redrawn.toasts.some((t) => t.startsWith('Applied')), JSON.stringify(redrawn));
+    check('and the result is on the clipboard', redrawn.clip === 'The rewritten message.', JSON.stringify(redrawn));
   }
 
   // UX & coordination checks for auto-correction, pause timings, suggestion
