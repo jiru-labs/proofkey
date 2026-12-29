@@ -1868,6 +1868,40 @@ async function run() {
       (await chatState()).value.endsWith('together!'), JSON.stringify((await chatState()).value));
     await page.evaluate(() => { window.__pkCheckDelayMs = 0; });
 
+    // What was learnt about a field went when the focus left it: coming back
+    // wrote the fix the user had taken back, and sent every sentence again.
+    console.log('\nleaving a field and coming back:');
+    await page.goto(`${BASE}?field=chat&auto`, { waitUntil: 'load' });
+    await page.waitForSelector('#pk-harness-ready', { timeout: 5000 }).catch(() => {});
+    await page.waitForTimeout(600);
+    await page.evaluate(paste, ['chat', 'The meating is at noon. Then we eat lunch.']);
+    await page.waitForTimeout(1200);
+    const beforeUndo = (await chatState()).value;
+    await page.locator('#proofkey-root .pk-toast__action', { hasText: 'Undo' }).click();
+    await page.waitForTimeout(700);
+    const takenBack = (await chatState()).value;
+    const comeBack = async () => {
+      await page.evaluate(() => { window.__pkChecked.length = 0; });
+      await page.focus('#single');
+      await page.waitForTimeout(100);
+      await page.focus('#chat');
+      await page.waitForTimeout(1200);
+      return { value: (await chatState()).value, sent: await page.evaluate(() => window.__pkChecked.filter((s) => /noon|lunch/.test(s))) };
+    };
+    const back = await comeBack();
+    check('a fix taken back stays taken back',
+      beforeUndo.startsWith('The meeting') && takenBack.startsWith('The meating') && back.value === takenBack,
+      JSON.stringify({ beforeUndo, takenBack, back: back.value }));
+    check('and nothing already checked is sent again', back.sent.length === 0, JSON.stringify(back.sent));
+    await page.evaluate(() => {
+      document.getElementById('single').focus();
+      window.__pkState = { ...window.__pkState, checkSignature: 'another model' };
+      window.__pkFireStorageChange();
+    });
+    await page.waitForTimeout(200);
+    const otherModel = await comeBack();
+    check('after another model was picked meanwhile, it is asked', otherModel.sent.length === 2, JSON.stringify(otherModel.sent));
+
     // The real Lexical editor: no click to place the selection, and a caret the
     // editor keeps in its own model.
     console.log('\nautomatic correction — real Lexical:');

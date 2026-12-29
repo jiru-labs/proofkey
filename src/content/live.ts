@@ -111,6 +111,17 @@ interface Session {
   rejected: Set<string>;
 }
 
+/**
+ * What outlives the focus. A session ends when the user clicks into another
+ * field, and with it went the checks already paid for, the suggestions they
+ * dismissed and the fixes they took back, which automatic correction then
+ * wrote again on their return.
+ */
+interface FieldMemory extends Pick<Session, 'cache' | 'dismissed' | 'rejected'> {
+  /** What the cached checks were made under; see `checkRules`. */
+  rules: string;
+}
+
 export interface ExternalEditOutcome {
   applied: boolean;
   actionId: string;
@@ -168,6 +179,7 @@ export function createLive(shadow: ShadowRoot, initialState: ContentState): Live
   let capitaliseOn = state.capitaliseSentences !== false;
   let englishPinned = state.englishVarietyPinned === true;
   let session: Session | null = null;
+  const memories = new WeakMap<Element, FieldMemory>();
   let dictionary = new Set(state.dictionary.map((word) => word.toLowerCase()));
   let repositionFrame = 0;
 
@@ -274,15 +286,34 @@ export function createLive(shadow: ShadowRoot, initialState: ContentState): Live
     schedule();
   };
 
+  /** Changes when a cached check no longer stands for what a new one would say. */
+  function checkRules(): string {
+    return `${state.checkSignature ?? ''}\u0000${capitaliseOn}`;
+  }
+
+  function remember(node: Element): FieldMemory {
+    const rules = checkRules();
+    let memory = memories.get(node);
+    if (!memory) {
+      memory = { cache: new Map(), dismissed: new Set(), rejected: new Set(), rules };
+      memories.set(node, memory);
+    } else if (memory.rules !== rules) {
+      memory.cache.clear();
+      memory.rules = rules;
+    }
+    return memory;
+  }
+
   function attach(field: FieldRef): void {
     detach();
     const now = performance.now();
+    const { cache, dismissed, rejected } = remember(field.node);
     const active: Session = {
       field,
       highlighter: createHighlighter(field, shadow),
-      cache: new Map(),
+      cache,
       suggestions: [],
-      dismissed: new Set(),
+      dismissed,
       timer: 0,
       settleTimer: 0,
       inFlight: false,
@@ -300,7 +331,7 @@ export function createLive(shadow: ShadowRoot, initialState: ContentState): Live
       badgeKind: null,
       badgeTitle: '',
       autoTouched: new Set(),
-      rejected: new Set(),
+      rejected,
     };
     session = active;
     field.node.addEventListener('input', onInput);
@@ -1561,7 +1592,7 @@ export function createLive(shadow: ShadowRoot, initialState: ContentState): Live
           (prevSignature && next.checkSignature && prevSignature !== next.checkSignature) ||
           prevCapitalise !== capitaliseOn
         ) {
-          session.cache.clear();
+          remember(session.field.node); // Empties the cache, now that the rules changed.
           session.autoTouched.clear();
           schedule();
         } else {
