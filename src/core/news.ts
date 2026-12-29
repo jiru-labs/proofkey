@@ -103,7 +103,9 @@ export function takeNews(
   now: number,
   items: readonly NewsItem[] = NEWS,
 ): { item: NewsItem | null; state: NewsState } {
-  if (now - state.lastShownAt < NEWS_GAP_MS) return { item: null, state };
+  // Either way round: a clock that ran ahead and was put right would hold every
+  // note back until it caught up.
+  if (Math.abs(now - state.lastShownAt) < NEWS_GAP_MS) return { item: null, state };
   const item = items.find((candidate) => !state.seen.includes(candidate.id) && candidate.relevant(settings)) ?? null;
   if (!item) return { item: null, state };
   const { offered: _previous, ...rest } = state;

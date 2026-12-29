@@ -56,6 +56,10 @@ const second = takeNews(first.state, user, NOW + NEWS_GAP_MS);
 check('a day later, the note about the report forms', second.item?.id === 'report-forms', String(second.item?.id));
 check('and after both, nothing', takeNews(second.state, user, NOW + 10 * NEWS_GAP_MS).item === null);
 
+check('not twice in a day', takeNews(first.state, user, NOW + NEWS_GAP_MS - 1).item === null);
+check('a clock put back months does not hold the next note until it catches up',
+  takeNews({ ...first.state, lastShownAt: NOW + 90 * NEWS_GAP_MS }, user, NOW).item?.id === 'report-forms');
+
 const twoProviders = defaultSettings();
 twoProviders.liveCheck.enabledOrigins = ['https://mail.example'];
 twoProviders.connections = [{ id: 'one' }, { id: 'two' }] as unknown as Settings['connections'];

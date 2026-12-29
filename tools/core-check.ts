@@ -1415,6 +1415,21 @@ console.log('\nAPI keys across the move from sync, and on every save:');
   await saveSettings(toSave);
   check('saving with every key cleared removes the key record', !(KEYS in saving.local.data), JSON.stringify(saving.local.data[KEYS]));
 
+  // A save that fails, or a settings tab closed half-way, leaves what was there.
+  const cut = install({});
+  const standing = { ...defaultSettings(), connections: [makeConn({ id: 'k1', baseUrl: 'https://old.example/v1', apiKey: 'sk-old-key-123456' })], activeConnectionId: 'k1' };
+  await saveSettings(standing);
+  const write = cut.local.set.bind(cut.local);
+  cut.local.set = async (items: Record<string, unknown>) => {
+    if (SETTINGS_STORAGE_KEY in items) throw new Error('write failed');
+    return write(items);
+  };
+  await saveSettings({ ...standing, connections: [makeConn({ id: 'k1', baseUrl: 'https://new.example/v1', apiKey: 'sk-new-key-123456' })] }).catch(() => undefined);
+  cut.local.set = write;
+  const afterCut = (await loadSettings()).connections[0]!;
+  check('a save that fails leaves the old provider with its own key',
+    afterCut.baseUrl === 'https://old.example/v1' && afterCut.apiKey === 'sk-old-key-123456', `${afterCut.baseUrl} ${afterCut.apiKey}`);
+
   // migrateConnection drops out-of-range / NaN temperature while preserving valid values.
   const tempSettings = {
     ...defaultSettings(),

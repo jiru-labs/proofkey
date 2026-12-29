@@ -177,15 +177,17 @@ function migrateConnection(stored: Connection): Connection {
  * test fixture, a bug report — never carries a key by accident. The caller's
  * object keeps its keys.
  *
- * Keys first, so a reader woken by the settings write finds the new ones.
+ * Both records in one write. Keys went first in a write of their own, and a
+ * save cut between the two (the settings tab closed, a write that failed) left
+ * the old settings with the new keys, or with none.
  */
 export async function saveSettings(settings: Settings): Promise<void> {
   const keys: Record<string, string> = {};
   for (const connection of settings.connections) {
     if (connection.apiKey) keys[connection.id] = connection.apiKey;
   }
-  await writeLocalApiKeys(await localApiKeys(), keys);
-  await chrome.storage.local.set({ [KEY_SETTINGS]: withoutApiKeys(settings) });
+  await chrome.storage.local.set({ [KEY_API_KEYS]: keys, [KEY_SETTINGS]: withoutApiKeys(settings) });
+  if (Object.keys(keys).length === 0) await chrome.storage.local.remove(KEY_API_KEYS);
 }
 
 /** API keys by connection id, in `chrome.storage.local`, which never syncs. */
