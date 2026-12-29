@@ -608,6 +608,21 @@ export function createLive(shadow: ShadowRoot, initialState: ContentState): Live
         sentences: batch.map((sentence) => sentence.text.trim()),
       });
 
+      // Kept before anything can set it aside: the focus moving or a shortcut
+      // taking over does not make it wrong for the sentences it was asked
+      // about, and thrown away they were sent, and billed, again. Not when
+      // another model, or other rules, are asked for now.
+      const unchecked = new Set(result.ok && Array.isArray(result.value.unchecked) ? result.value.unchecked : []);
+      if (result.ok && state.checkSignature === signature) {
+        const { corrections } = result.value;
+        // Sentences no model read stay out of the cache, so they are neither
+        // underlined nor counted clean and go out again with the next check.
+        batch.forEach((sentence, index) => {
+          if (!unchecked.has(index)) active.cache.set(sentenceKey(sentence.text), checkedChanges(sentence.text.trim(), corrections[index]));
+        });
+        capMap(active.cache, MAX_CACHE_ENTRIES);
+      }
+
       if (session !== active || active.externalRunning) return; // focus moved or a shortcut took over
       if (!active.field.node.isConnected) {
         detach();
@@ -618,8 +633,7 @@ export function createLive(shadow: ShadowRoot, initialState: ContentState): Live
       // moved, and it is that move that changes the settings.
       if (result.ok && result.value.notice) toast(shadow, { kind: 'info', text: result.value.notice });
 
-      // Another model, or other rules, than the settings ask for now: the cache
-      // was emptied for them, and this answer would fill it with the old ones.
+      // The cache was emptied for the new model or rules, and is still to fill.
       if (state.checkSignature !== signature) {
         active.dirtyWhileChecking = true;
         return;
@@ -631,31 +645,15 @@ export function createLive(shadow: ShadowRoot, initialState: ContentState): Live
         return;
       }
 
-      // Sentences no model read stay out of the cache, so they are neither
-      // underlined nor counted clean and go out again with the next check. A
-      // batch that cached nothing counts as failed and schedules nothing (see
+      // A batch that cached nothing counts as failed and schedules nothing (see
       // `failed`), so every follow-up this check schedules comes after one
       // that checked something new, and a sentence that keeps failing waits
       // for typing instead of going out again on every debounce.
-      const unchecked = new Set(Array.isArray(result.value.unchecked) ? result.value.unchecked : []);
       if (batch.every((_, index) => unchecked.has(index))) {
         failed = true;
         setBadge('error', 'The provider did not check this text');
         return;
       }
-
-      batch.forEach((sentence, index) => {
-        if (unchecked.has(index)) return;
-        const corrected = result.value.corrections[index];
-        const original = sentence.text.trim();
-        const fixed = capitaliseOn ? capitaliseStart(corrected ?? original) : corrected;
-        const changes =
-          fixed === undefined || fixed === original
-            ? []
-            : (diffWords(original, fixed) ?? []);
-        active.cache.set(sentenceKey(sentence.text), changes);
-      });
-      capMap(active.cache, MAX_CACHE_ENTRIES);
 
       const fresh = readField(active.field);
       const freshSentences = computeSuggestions(active, fresh.text);
@@ -679,6 +677,26 @@ export function createLive(shadow: ShadowRoot, initialState: ContentState): Live
         }
       }
     }
+  }
+
+  /**
+   * What the model's reply changes in a sentence. White space is folded before
+   * a sentence is sent (`formatCheckPayload`), so the reply is compared with
+   * what was sent, and the offsets carried back: the user's own spacing came
+   * out as a "Missing word", and Apply all took the columns out of a pasted
+   * table.
+   */
+  function checkedChanges(original: string, corrected: string | undefined): Change[] {
+    const at: number[] = [];
+    let sent = '';
+    for (const { 0: run, index } of original.matchAll(/\s+|\S/g)) {
+      at.push(index);
+      sent += /\s/.test(run) ? ' ' : run;
+    }
+    at.push(original.length);
+    const fixed = capitaliseOn ? capitaliseStart(corrected ?? sent) : corrected;
+    if (fixed === undefined || fixed === sent) return [];
+    return (diffWords(sent, fixed) ?? []).map((change) => ({ ...change, start: at[change.start]!, end: at[change.end]! }));
   }
 
   /** Derives `active.suggestions` from the cache without painting underlines or badge. */

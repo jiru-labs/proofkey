@@ -1932,6 +1932,58 @@ async function run() {
     const otherModel = await comeBack();
     check('after another model was picked meanwhile, it is asked', otherModel.sent.length === 2, JSON.stringify(otherModel.sent));
 
+    // An answer on its way when the focus moves, or when a shortcut takes the
+    // field, was thrown away, and the same sentences went out again.
+    console.log('\na check still out when something else starts:');
+    for (const how of ['the focus moves', 'a shortcut starts']) {
+      await page.goto(`${BASE}?field=chat`, { waitUntil: 'load' });
+      await page.waitForSelector('#pk-harness-ready', { timeout: 5000 }).catch(() => {});
+      await page.waitForTimeout(600);
+      await page.evaluate(() => { window.__pkCheckDelayMs = 400; window.__pkChecked.length = 0; });
+      await page.evaluate(paste, ['chat', 'The meating is at noon. Then we eat lunch.']);
+      await page.waitForFunction(() => window.__pkChecked.length > 0, null, { timeout: 3000 }).catch(() => {});
+      if (how === 'the focus moves') {
+        await page.focus('#single');
+        await page.waitForTimeout(700);
+        await page.focus('#chat');
+      } else {
+        // The reply changes nothing, so every sentence is still there to be sent again.
+        await page.evaluate(() => {
+          window.__pkRunReply = { text: document.getElementById('chat').value };
+          window.__pkRunBefore = () => new Promise((resolve) => setTimeout(resolve, 700));
+          window.__pkInvoke('improve-writing');
+        });
+        await page.waitForTimeout(700);
+      }
+      await page.waitForTimeout(1400);
+      const once = await page.evaluate(() => {
+        window.__pkCheckDelayMs = 0;
+        window.__pkRunReply = null;
+        window.__pkRunBefore = null;
+        return {
+          sent: window.__pkChecked.filter((text) => text.includes('noon')).length,
+          marks: [...document.getElementById('proofkey-root').shadowRoot.querySelectorAll('.pk-u')].map((mark) => mark.textContent),
+        };
+      });
+      check(`${how}: the sentence is sent once, and its mistake is underlined`,
+        once.sent === 1 && once.marks.includes('meating'), JSON.stringify(once));
+    }
+
+    // Tabs are folded to spaces before a sentence is sent, and the difference
+    // came back as "Missing word" on every column of a pasted table.
+    console.log('\na row pasted from a table:');
+    await page.evaluate(paste, ['chat', 'Large box\t12 meating rooms\t\t30 euros']);
+    await page.waitForTimeout(1200);
+    const row = await page.evaluate(() =>
+      [...document.getElementById('proofkey-root').shadowRoot.querySelectorAll('.pk-u')].map((mark) => mark.textContent));
+    check('its tabs are not mistakes, and its typo is', JSON.stringify(row) === '["meating"]', JSON.stringify(row));
+    await page.evaluate(paste, ['chat', 'So  we \ud83d\ude00\tate  teh  meating']);
+    await page.waitForTimeout(1200);
+    const spaced = await page.evaluate(() =>
+      [...document.getElementById('proofkey-root').shadowRoot.querySelectorAll('.pk-u')].map((mark) => mark.textContent));
+    check('and after an emoji and double spaces each typo is found where it is',
+      JSON.stringify(spaced) === '["teh","meating"]', JSON.stringify(spaced));
+
     // The real Lexical editor: no click to place the selection, and a caret the
     // editor keeps in its own model.
     console.log('\nautomatic correction — real Lexical:');

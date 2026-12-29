@@ -391,7 +391,8 @@ The plan for the next quarter is in the shared folder, with the budget and the p
               case 'proofkey:check':
                 // A slow provider, for cases about what happens while a check is out.
                 if (window.__pkCheckDelayMs) await new Promise((resolve) => setTimeout(resolve, window.__pkCheckDelayMs));
-                return { ok: true, value: { corrections: message.sentences.map(correct) } };
+                // White space folded, as `formatCheckPayload` does before the model sees it.
+                return { ok: true, value: { corrections: message.sentences.map((text) => correct(text.replace(/\s+/g, ' ').trim())) } };
               case 'proofkey:explain':
                 return { ok: true, value: { text: 'Subject and verb must agree.', servedBy: 'harness', fallbackErrors: [] } };
               case 'proofkey:frame-offer':
