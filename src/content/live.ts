@@ -599,7 +599,8 @@ export function createLive(shadow: ShadowRoot, initialState: ContentState): Live
     setBadge('checking');
     // A failed batch is never cached, so "more sentences left" stays true for
     // it: scheduling the next batch after a failure sent the same one again on
-    // every debounce, a 429 answered with another request, forever.
+    // every debounce, a 429 answered with another request, forever. The settle
+    // check would send it once more, too.
     let failed = false;
 
     try {
@@ -671,7 +672,7 @@ export function createLive(shadow: ShadowRoot, initialState: ContentState): Live
           if (active.dirtyWhileChecking || (!failed && pending.length > batch.length)) {
             active.dirtyWhileChecking = false;
             schedule();
-          } else if (!includeCaret) {
+          } else if (!includeCaret && !failed) {
             maybeScheduleSettle();
           }
         }

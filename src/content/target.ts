@@ -257,6 +257,29 @@ export function deepActiveElement(): Element | null {
   return node;
 }
 
+/**
+ * Writing takes the focus into the field, and the user may have gone on to
+ * another while the provider answered: what they typed next landed in the
+ * field they had left. Called before a write into `node`, it returns what puts
+ * the focus and the caret back. `from` is where the focus was when the action
+ * was asked for; still there, nobody has moved.
+ */
+export function holdFocus(node: Element, from: Element | null): () => void {
+  const held = deepActiveElement();
+  if (!(held instanceof HTMLElement) || held === from || held === document.body || node.contains(held)) return () => {};
+  const selection = window.getSelection();
+  const range = selection?.rangeCount ? selection.getRangeAt(0).cloneRange() : null;
+  return () => {
+    const now = deepActiveElement();
+    // Only from where the write left it: a click made meanwhile stands.
+    if (!held.isConnected || !now || !node.contains(now)) return;
+    held.focus({ preventScroll: true });
+    if (!range || !held.contains(range.startContainer) || !held.contains(range.endContainer)) return;
+    selection?.removeAllRanges();
+    selection?.addRange(range);
+  };
+}
+
 export function isTextInput(node: Element | null): node is TextInput {
   if (node instanceof HTMLTextAreaElement) return !node.readOnly && !node.disabled;
   if (!(node instanceof HTMLInputElement)) return false;

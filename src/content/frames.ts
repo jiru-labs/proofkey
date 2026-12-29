@@ -84,9 +84,10 @@ export function createFrameWatcher(shadow: ShadowRoot): FrameWatcher {
     if (!origin || (!force && offered.has(origin))) return;
 
     const answer = await askWorker<FrameOffer>({ type: 'proofkey:frame-offer', origin });
-    if (!answer.ok) return;
+    // Not needed yet is no answer to remember: live checking switched on for the
+    // page afterwards makes the frame need it, and it was never offered.
+    if (!answer.ok || !answer.value.needed) return;
     offered.add(origin);
-    if (!answer.value.needed) return;
 
     const host = new URL(origin).host;
     toast(shadow, {

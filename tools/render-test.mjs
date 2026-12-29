@@ -1679,6 +1679,42 @@ async function run() {
     await page.evaluate(() => { window.__pkFrameNeeded = false; });
   }
 
+  // A frame that needs nothing at first (shortcuts already on there) and does
+  // once live checking is switched on for the page: the first answer was kept
+  // as if the user had been asked, so the offer never came until a reload.
+  {
+    console.log('\nframe that needs the grant later:');
+    await page.goto(`${BASE}?field=plain`, { waitUntil: 'load' });
+    await page.waitForSelector('#pk-harness-ready', { timeout: 5000 }).catch(() => {});
+    const focusFrame = async (needed) => {
+      await page.evaluate((value) => {
+        window.__pkFrameNeeded = value;
+        document.getElementById('plain').focus();
+        let frame = document.getElementById('late-frame');
+        if (!frame) {
+          frame = document.createElement('iframe');
+          frame.id = 'late-frame';
+          frame.src = `http://late-frame.localhost:${location.port}/tools/no-such-page`;
+          document.body.append(frame);
+        }
+      }, needed);
+      await page.waitForTimeout(150);
+      await page.evaluate(() => document.getElementById('late-frame').focus());
+      await page.waitForTimeout(300);
+      return page.evaluate(() => ({
+        asked: window.__pkSent.filter((type) => type === 'proofkey:frame-offer').length,
+        toast: document.getElementById('proofkey-root')?.shadowRoot?.querySelector('.pk-toast__action')?.textContent ?? '',
+      }));
+    };
+    const early = await focusFrame(false);
+    const late = await focusFrame(true);
+    const again = await focusFrame(true);
+    check('nothing is offered while the frame needs nothing', early.asked > 0 && early.toast === '', JSON.stringify(early));
+    check('it is offered once it does', late.toast.includes('late-frame.localhost'), JSON.stringify(late));
+    check('and only once', late.asked === again.asked, JSON.stringify(again));
+    await page.evaluate(() => { window.__pkFrameNeeded = false; });
+  }
+
   // A busy toast with an action button switches from flex to grid; without a
   // column of its own, the spinner auto-placed into 1/2 right on top of text.
   {
@@ -2804,7 +2840,7 @@ async function run() {
     });
     await page.waitForTimeout(3000);
     const failedChecks = await page.evaluate(() => window.__pkSent.filter((type) => type === 'proofkey:check').length);
-    check('a failed check is not retried on every debounce', failedChecks >= 1 && failedChecks <= 2,
+    check('a failed check waits for the next edit', failedChecks === 1,
       `${failedChecks} check(s) in 3 s with nobody typing`);
 
     // Coming back to the page tries a server that was not there once more
@@ -3350,6 +3386,39 @@ async function run() {
     check('a field replaced while the request was out is not called applied',
       !redrawn.counted && !redrawn.toasts.some((t) => t.startsWith('Applied')), JSON.stringify(redrawn));
     check('and the result is on the clipboard', redrawn.clip === 'The rewritten message.', JSON.stringify(redrawn));
+
+    // The user goes on to another field while the provider answers. The write
+    // needs the focus and kept it, so the next words went into the field left
+    // behind. Rich editors write over several frames, plain fields at once.
+    for (const [field, id] of [['chat', 'chat'], ['rich', 'rich']]) {
+      for (const other of ['textarea', 'div']) {
+        await page.goto(`${BASE}?field=${field}`, { waitUntil: 'load' });
+        await page.waitForTimeout(400);
+        await page.evaluate(([own, tag]) => {
+          const second = document.createElement(tag);
+          second.id = 'second';
+          if (tag === 'div') second.contentEditable = 'true';
+          second.style.cssText = 'display:block;width:300px;height:60px';
+          document.body.prepend(second);
+          window.__pkRunReply = { text: 'The rewritten message.' };
+          window.__pkRunBefore = () => new Promise((resolve) => setTimeout(resolve, 400));
+          document.getElementById(own).focus();
+          window.__pkInvoke('fix-grammar');
+        }, [id, other]);
+        await page.locator('#second').click();
+        await page.keyboard.type('hello wrld');
+        await page.keyboard.press('ArrowLeft');
+        await page.waitForTimeout(900);
+        await page.keyboard.type('o');
+        const moved = await page.evaluate((own) => {
+          const text = (el) => el.value ?? el.innerText;
+          return { first: text(document.getElementById(own)).trim(), second: text(document.getElementById('second')), focus: document.activeElement.id };
+        }, id);
+        check(`${id}: rewritten while the user types in another ${other}, which keeps the focus and the caret`,
+          moved.first === 'The rewritten message.' && moved.second === 'hello wrlod' && moved.focus === 'second', JSON.stringify(moved));
+      }
+    }
+    await page.evaluate(() => { window.__pkRunReply = null; window.__pkRunBefore = null; });
   }
 
   // UX & coordination checks for auto-correction, pause timings, suggestion

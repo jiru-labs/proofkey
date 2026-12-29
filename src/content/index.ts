@@ -13,7 +13,7 @@ import { createShortcuts } from './keys';
 import { createLive, type ExternalEditOutcome, type LiveController } from './live';
 import { noteApplied } from './review';
 import { createResultPanel, type ResultPanel } from './result';
-import { applyToTarget, deepActiveElement, readTarget, targetIsCurrent, type EditTarget } from './target';
+import { applyToTarget, deepActiveElement, holdFocus, readTarget, targetIsCurrent, type EditTarget } from './target';
 import { toast } from './toast';
 import css from './ui.css?inline';
 
@@ -419,7 +419,9 @@ async function invoke(actionId: string, targetLanguage?: string, broadcast = fal
       return;
     }
 
+    const returnFocus = holdFocus(target.node, active);
     const applied = await applyToTarget(target, result.value.text);
+    returnFocus();
     if (!applied) {
       // Rather than lose the result, hand it over so it can still be pasted.
       // Said only when it is true: an editor can take part of a write and refuse
