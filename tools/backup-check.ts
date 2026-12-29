@@ -23,6 +23,8 @@ function check(name: string, ok: boolean, detail = ''): void {
 const PRESET_DEFAULTS: Record<string, Pick<Connection, 'extraHeaders' | 'extraQuery' | 'extraBody'>> = {
   openrouter: { extraHeaders: { 'X-Title': 'ProofKey' }, extraQuery: {}, extraBody: {} },
   ollama: { extraHeaders: {}, extraQuery: {}, extraBody: { reasoning_effort: 'none' } },
+  custom: { extraHeaders: {}, extraQuery: {}, extraBody: {} },
+  'azure-openai': { extraHeaders: {}, extraQuery: { 'api-version': '2024-10-21' }, extraBody: {} },
 };
 
 function connection(id: string, presetId: string, extra: Partial<Connection> = {}): Connection {
@@ -92,6 +94,19 @@ check('keeps the rest (sites, dictionary)', plain.text.includes('https://mail.ex
 check('does not carry the sync-only mark', !plain.text.includes('apiKeysLocal'));
 check('does not change the settings it was given', settings.connections[0]!.apiKey === 'sk-or-v1-secret' && 'token' in settings.connections[0]!.extraQuery);
 check('file name has the date', plain.fileName === 'proofkey-settings-2026-11-22.json', plain.fileName);
+
+const pastedUrl = {
+  ...settings,
+  connections: [
+    connection('c', 'custom', { baseUrl: 'https://gateway.example/v1?key=url-secret&team=7' }),
+    connection('d', 'azure-openai', { baseUrl: 'https://r.example/openai/deployments/d?api-version=2025-01-01-preview&code=url-secret' }),
+  ],
+} as Settings;
+const noUrlToken = exportBackup(pastedUrl, options(false));
+check('leaves out a token in the query of a base URL', !noUrlToken.text.includes('url-secret') && noUrlToken.text.includes('"https://gateway.example/v1"'));
+check('and counts it', noUrlToken.leftOut.fields === 3, JSON.stringify(noUrlToken.leftOut));
+check('keeps the parameter the preset has, with the value pasted', noUrlToken.text.includes('deployments/d?api-version=2025-01-01-preview"'));
+check('with the box ticked the base URL goes whole', exportBackup(pastedUrl, options(true)).text.includes('?key=url-secret&team=7'));
 
 console.log('Export with secrets');
 const full = exportBackup(settings, options(true));

@@ -52,9 +52,20 @@ export function exportBackup(settings: Settings, options: BackupOptions): Backup
       }
       return kept;
     };
+    // A gateway's token can also sit in the base URL's own query, which is sent
+    // with every request (`buildUrl`). A parameter the preset has under the same
+    // name is not secret whatever its value: Azure's `api-version`.
+    const keepAddress = (baseUrl: string): string => {
+      const [address = '', ...query] = baseUrl.split('?');
+      const pasted = query.join('?').split('&').filter(Boolean);
+      const kept = pasted.filter((param) => Object.hasOwn(preset?.extraQuery ?? {}, param.split('=')[0]!));
+      leftOut.fields += pasted.length - kept.length;
+      return kept.length ? `${address}?${kept.join('&')}` : address;
+    };
     return {
       ...connection,
       apiKey: '',
+      baseUrl: keepAddress(connection.baseUrl),
       extraHeaders: keep(connection.extraHeaders, preset?.extraHeaders),
       extraQuery: keep(connection.extraQuery, preset?.extraQuery),
       extraBody: keep(connection.extraBody, preset?.extraBody),
