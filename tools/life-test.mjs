@@ -58,6 +58,10 @@ async function attach(url) {
     waiting.get(reply.id)?.(reply);
     waiting.delete(reply.id);
   };
+  socket.onclose = () => {
+    for (const done of waiting.values()) done({ error: { message: 'socket closed' } });
+    waiting.clear();
+  };
   const send = (method, params = {}) => new Promise((done, fail) => {
     waiting.set(++id, (reply) => (reply.error ? fail(new Error(`${method}: ${reply.error.message}`)) : done(reply.result)));
     socket.send(JSON.stringify({ id, method, params }));
@@ -145,6 +149,9 @@ async function openBrowser(fromDir) {
       '--headless=new', '--no-sandbox', `--user-data-dir=${profile}`, '--remote-debugging-port=0', '--enable-unsafe-extension-debugging',
       `--disable-extensions-except=${ext}`, `--load-extension=${ext}`, '--no-first-run', '--no-default-browser-check', 'about:blank',
     ], {
+      // Wrapper scripts such as /usr/bin/brave-origin-stable run the browser as a child instead of exec'ing it;
+      // its own process group lets quit() stop and wait for the browser itself, not only the shell.
+      detached: process.platform !== 'win32',
       stdio: ['ignore', 'ignore', 'pipe'],
       // It leaves the folder of its single-instance socket behind when told to quit: in here, it goes with the rest.
       env: { ...process.env, TMPDIR: work },
@@ -153,10 +160,44 @@ async function openBrowser(fromDir) {
     return started;
   };
   let child = launch();
+  let root;
+  const groupAlive = (pid) => {
+    try { process.kill(-pid, 0); return true; } catch (error) { return error?.code !== 'ESRCH'; }
+  };
+  const signalGroup = (pid, sig) => {
+    if (process.platform !== 'win32' && pid) {
+      try { process.kill(-pid, sig); } catch { /* already gone */ }
+    } else {
+      child.kill(sig);
+    }
+  };
   const quit = async () => {
-    const exited = new Promise((done) => child.once('exit', done));
-    child.kill('SIGTERM');
-    await Promise.race([exited, sleep(5000)]);
+    const pid = child.pid;
+    const exited = child.exitCode !== null || child.signalCode !== null
+      ? Promise.resolve()
+      : new Promise((done) => child.once('exit', done));
+    let asked = false;
+    if (root) {
+      const closing = root;
+      root = undefined;
+      asked = true;
+      await Promise.race([closing.send('Browser.close').catch(() => {}), sleep(500)]);
+      closing.close();
+    }
+    if (process.platform !== 'win32' && pid) {
+      const gone = asked && await until(() => !groupAlive(pid), 3000, 50);
+      if (!gone) {
+        signalGroup(pid, 'SIGTERM');
+        if (!(await until(() => !groupAlive(pid), 5000, 50))) signalGroup(pid, 'SIGKILL');
+      }
+      await Promise.race([exited, sleep(1000)]);
+    } else {
+      const gone = asked && await Promise.race([exited.then(() => true), sleep(3000).then(() => false)]);
+      if (!gone) {
+        signalGroup(pid, 'SIGTERM');
+        await Promise.race([exited, sleep(5000)]);
+      }
+    }
   };
   const stop = async () => {
     provider.stop();
@@ -180,7 +221,7 @@ async function openBrowser(fromDir) {
     let http = `http://127.0.0.1:${port}/json`;
     const targets = async () => (await fetch(`${http}/list`)).json();
     // Only the browser target: attaching to the worker would keep it awake.
-    const root = await attach(`ws://127.0.0.1:${port}${browserPath}`);
+    root = await attach(`ws://127.0.0.1:${port}${browserPath}`);
 
     const first = await until(async () => (await targets()).find((t) => t.url.endsWith('/options/index.html')), 15_000);
     if (!first) throw new Error('the settings page did not open on install');
@@ -229,7 +270,9 @@ async function openBrowser(fromDir) {
       await quit();
       await rm(portFile, { force: true });
       child = launch();
-      http = `http://127.0.0.1:${(await address()).port}/json`;
+      const next = await address();
+      http = `http://127.0.0.1:${next.port}/json`;
+      root = await attach(`ws://127.0.0.1:${next.port}${next.path}`);
       await until(async () => (await targets().catch(() => [])).length > 0, 10_000);
       await sleep(1500);
     };
