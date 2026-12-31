@@ -64,18 +64,33 @@ export function appliedMayAsk(storeKnown: boolean, mayAsk?: boolean): boolean {
 
 /** The Chrome Web Store's update endpoint, as a store install's manifest carries it. */
 const CHROME_WEB_STORE_UPDATE = 'https://clients2.google.com/service/update2/crx';
+/** Microsoft Edge Add-ons' update endpoint, as a store install's manifest carries it. */
+const EDGE_ADDONS_UPDATE = 'https://edge.microsoft.com/extensionwebstorebase/v1/crx';
 
 /**
  * Where this install can be rated, or null when there is nowhere to send
- * anyone: an unpacked build has no `update_url`, and a store other than the
- * Chrome Web Store has its own reviews page that this does not know about yet.
+ * anyone: an unpacked build has no `update_url`, and an unknown store has no
+ * rating link configured here.
  */
 export function reviewUrl(updateUrl: string | undefined, extensionId: string): string | null {
-  if (updateUrl !== CHROME_WEB_STORE_UPDATE) return null;
-  return `https://chromewebstore.google.com/detail/${extensionId}/reviews`;
+  if (updateUrl === CHROME_WEB_STORE_UPDATE) {
+    return `https://chromewebstore.google.com/detail/${extensionId}/reviews`;
+  }
+  if (updateUrl === EDGE_ADDONS_UPDATE) {
+    return `https://microsoftedge.microsoft.com/addons/detail/${extensionId}`;
+  }
+  return null;
 }
 
 /** What the "Applied" message says when it asks. */
 export const REVIEW_ASK_TEXT =
   'Applied. If ProofKey has been useful, a rating in the Chrome Web Store helps other people find it.';
 export const REVIEW_ASK_ACTION = 'Rate ProofKey';
+
+/** Rating prompt wording for the store that installed this build. */
+export function reviewAskText(updateUrl: string | undefined): string {
+  if (updateUrl === EDGE_ADDONS_UPDATE) {
+    return 'Applied. If ProofKey has been useful, a rating in Microsoft Edge Add-ons helps other people find it.';
+  }
+  return REVIEW_ASK_TEXT;
+}

@@ -306,6 +306,10 @@ openaiCompatible('acme', 'Acme AI', 'https://api.acme.com/v1'),
 - **[WritingTools](https://github.com/theJayTea/WritingTools)** (GPL-3.0) — action-set design. Referenced for ideas only; no code from it is used, as GPL-3.0 is incompatible with this project's MIT license.
 - **Grammarly** and **LanguageTool** — the interaction model this imitates.
 
+## Teams
+
+Using ProofKey in a team and need managed deployment (Chrome/Edge policies, GPO/Intune) or support? Email `info@jirulabs.com`.
+
 ## License
 
 MIT — see [LICENSE](LICENSE). Fork it, ship it, sell it; the code is yours to use.

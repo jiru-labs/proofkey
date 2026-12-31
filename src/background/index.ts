@@ -48,7 +48,7 @@ import {
 import { originPattern, runCompletion, validateConnection, type ChainResult, type CompletionRequest } from '../core/providers';
 import { baseLanguage, borrowedWords, foreignWordsInEnglish, isBorrowedBase, KEEPS_BORROWED_WORDS, loadLexicon, lostMixture, mixedClauses, splitMixedClauses, type Lexicon } from '../core/borrowed';
 import { collectSentenceChecks, mapWithConcurrency, readBatchCheck, readSingleCheck } from '../core/concurrency';
-import { appliedMayAsk, emptyReviewState, recordApplied, reviewUrl, type ReviewState } from '../core/review';
+import { appliedMayAsk, emptyReviewState, recordApplied, reviewAskText, reviewUrl, type ReviewState } from '../core/review';
 import {
   clearLiveError,
   emptyUsageState,
@@ -682,7 +682,9 @@ function countApplied(mayAsk?: boolean): Promise<AppliedResult> {
     const canAsk = appliedMayAsk(storeReviewUrl() !== null, mayAsk);
     const { state, ask } = recordApplied({ ...emptyReviewState(), ...stored }, Date.now(), canAsk);
     await chrome.storage.local.set({ [KEY_REVIEW]: state });
-    return { askReview: ask };
+    return ask
+      ? { askReview: true, reviewText: reviewAskText(chrome.runtime.getManifest().update_url) }
+      : { askReview: false };
   });
   reviewQueue = next.catch(() => undefined);
   return next;

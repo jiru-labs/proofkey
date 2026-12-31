@@ -12,7 +12,7 @@ export async function noteApplied(shadow: ShadowRoot, mayAsk = true): Promise<bo
   if (!mayAsk || !counted.ok || !counted.value.askReview) return false;
   toast(shadow, {
     kind: 'ok',
-    text: REVIEW_ASK_TEXT,
+    text: counted.value.reviewText ?? REVIEW_ASK_TEXT,
     action: {
       label: REVIEW_ASK_ACTION,
       run: () => void askWorker({ type: 'proofkey:open-review' }),

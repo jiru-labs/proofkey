@@ -13,6 +13,8 @@ import {
   recordApplied,
   REVIEW_AFTER_APPLIED,
   REVIEW_AFTER_MS,
+  REVIEW_ASK_TEXT,
+  reviewAskText,
   reviewUrl,
   type ReviewState,
 } from '../src/core/review.ts';
@@ -94,16 +96,38 @@ console.log('\nan apply that cannot show the question:');
 console.log('\nwhere it sends people:');
 {
   const id = 'loibjoemoahkajjnfioajcibcamhdafc';
+  const edgeId = 'injbhjhfppbonpnnbblclcanmfbjkema';
   check(
     'a Chrome Web Store install goes to its own reviews page',
     reviewUrl('https://clients2.google.com/service/update2/crx', id) === `https://chromewebstore.google.com/detail/${id}/reviews`,
   );
   check('an unpacked build goes nowhere', reviewUrl(undefined, id) === null);
   check(
-    'nor does an Edge Add-ons install, until its page is known',
-    reviewUrl('https://edge.microsoft.com/extensionwebstorebase/v1/crx', id) === null,
+    'an Edge Add-ons install goes to its own listing page',
+    reviewUrl('https://edge.microsoft.com/extensionwebstorebase/v1/crx', edgeId) === `https://microsoftedge.microsoft.com/addons/detail/${edgeId}`,
   );
   check('nor any other update server', reviewUrl('https://example.com/update2/crx', id) === null);
+}
+
+console.log('\nwhat it says:');
+{
+  check(
+    'a Chrome Web Store install names the Chrome Web Store',
+    reviewAskText('https://clients2.google.com/service/update2/crx') === REVIEW_ASK_TEXT,
+  );
+  check(
+    'an Edge Add-ons install names Microsoft Edge Add-ons',
+    reviewAskText('https://edge.microsoft.com/extensionwebstorebase/v1/crx') ===
+      'Applied. If ProofKey has been useful, a rating in Microsoft Edge Add-ons helps other people find it.',
+  );
+  check(
+    'an unknown update server falls back to the Chrome Web Store text',
+    reviewAskText('https://example.com/update2/crx') === REVIEW_ASK_TEXT,
+  );
+  check(
+    'an undefined update server falls back to the Chrome Web Store text',
+    reviewAskText(undefined) === REVIEW_ASK_TEXT,
+  );
 }
 
 console.log(failures === 0 ? '\nReview checks passed.' : `\n${failures} check(s) FAILED`);

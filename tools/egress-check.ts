@@ -67,9 +67,10 @@ allow('raw.githubusercontent.com', "WebLLM's default model_lib prefix, unused (m
 allow('webgpureport.org', 'WebLLM error message text, not fetched');
 // The store update URL is compared against, and the review link it maps to.
 allow('clients2.google.com', 'Chrome Web Store update_url, compared against, not fetched');
+allow('edge.microsoft.com', 'Edge Add-ons update_url, compared against, not fetched');
 allow('chromewebstore.google.com', 'store review link opened by the user; pages ProofKey never injects into');
 allow('chrome.google.com', 'legacy Web Store pattern ProofKey never injects into, not fetched');
-allow('microsoftedge.microsoft.com', 'Edge Add-ons pattern ProofKey never injects into, not fetched');
+allow('microsoftedge.microsoft.com', 'Edge Add-ons review link opened by the user; pages ProofKey never injects into');
 // Example text in the options page's inputs; never requested.
 allow('api.example.com', 'options placeholder (reserved example domain)');
 allow('bank.example.com', 'options placeholder (reserved example domain)');

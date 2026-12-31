@@ -115,6 +115,8 @@ export type NewsResult = { id: string; text: string; actionLabel?: string } | nu
 export interface AppliedResult {
   /** True the one time the "Applied" message should ask for a rating. */
   askReview: boolean;
+  /** Store-specific prompt copy when `askReview` is true. Optional for backwards compatibility with an older worker/content script. */
+  reviewText?: string;
 }
 
 export interface FrameOffer {
