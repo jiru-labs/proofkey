@@ -4,10 +4,27 @@
 //
 // Read-only. Also the cheapest way to prove the credentials in .env still work
 // without uploading anything.
+import { setDefaultResultOrder } from 'node:dns'
+import { setDefaultAutoSelectFamily } from 'node:net'
 import { readEnv, requireKeys } from './env.ts'
+import {
+  cwsEndpoints,
+  formatItemStatus,
+  readJson,
+  resolveCwsPublisherId,
+  type CwsFetchStatusResponse,
+} from './release-guard.ts'
+
+setDefaultAutoSelectFamily(false)
+setDefaultResultOrder('ipv4first')
 
 const env = readEnv()
 requireKeys(env, ['CWS_CLIENT_ID', 'CWS_CLIENT_SECRET', 'CWS_REFRESH_TOKEN', 'CWS_ITEM_ID'])
+const publisherId = resolveCwsPublisherId(env)
+if (!publisherId) {
+  console.error('.env is missing a value for: CWS_PUBLISHER_ID (find it in the Chrome Web Store Developer Dashboard URL or Account page)')
+  process.exit(1)
+}
 
 const tokenResponse = await fetch('https://oauth2.googleapis.com/token', {
   method: 'POST',
@@ -19,37 +36,24 @@ const tokenResponse = await fetch('https://oauth2.googleapis.com/token', {
     grant_type: 'refresh_token',
   }),
 })
-const tokenBody = (await tokenResponse.json()) as { access_token?: string; error?: string }
-if (!tokenResponse.ok || !tokenBody.access_token) {
+const tokenBody = await readJson<{ access_token?: string; error?: string }>(tokenResponse)
+if (!tokenResponse.ok || !tokenBody?.access_token) {
   console.error('Could not refresh the access token:', JSON.stringify(tokenBody, null, 2))
   console.error('\nIf this says invalid_grant, the token was revoked. Re-run: npm run token')
   process.exit(1)
 }
 console.log('credentials: ok')
 
-const itemResponse = await fetch(
-  `https://www.googleapis.com/chromewebstore/v1.1/items/${env.CWS_ITEM_ID}?projection=DRAFT`,
-  {
-    headers: {
-      Authorization: `Bearer ${tokenBody.access_token}`,
-      'x-goog-api-version': '2',
-    },
-  },
-)
-const item = (await itemResponse.json()) as {
-  id?: string
-  crxVersion?: string
-  uploadState?: string
-  itemError?: { error_detail?: string }[]
-}
-if (!itemResponse.ok) {
+const urls = cwsEndpoints(publisherId, env.CWS_ITEM_ID)
+const itemResponse = await fetch(urls.status, {
+  headers: { Authorization: `Bearer ${tokenBody.access_token}` },
+})
+const item = await readJson<CwsFetchStatusResponse>(itemResponse)
+if (!itemResponse.ok || !item) {
   console.error('Item lookup failed:', JSON.stringify(item, null, 2))
   process.exit(1)
 }
 
-console.log(`item:        ${item.id}`)
-console.log(`draft crx:   ${item.crxVersion ?? '(none)'}`)
-console.log(`uploadState: ${item.uploadState}`)
-for (const err of item.itemError ?? []) {
-  console.log(`  ! ${err.error_detail}`)
+for (const line of formatItemStatus(item)) {
+  console.log(line)
 }

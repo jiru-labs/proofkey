@@ -13,7 +13,7 @@ import { setDefaultAutoSelectFamily } from 'node:net'
 import { existsSync, readFileSync, writeFileSync, rmSync, statSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { readEnv, requireKeys } from './env.ts'
-import { readJson, submissionTaken, treeProblem, uploadOutcome } from './release-guard.ts'
+import { cwsEndpoints, readJson, resolveCwsPublisherId, submissionTaken, treeProblem, uploadOutcome } from './release-guard.ts'
 
 // Node's happy-eyeballs tries IPv6 first and gives each family 250 ms; on a host
 // whose IPv6 route is slow, fetch then dies with ETIMEDOUT halfway through a
@@ -185,7 +185,9 @@ if (dry) {
 }
 
 const env = readEnv()
+const publisherId = resolveCwsPublisherId(env)
 const missing = ['CWS_CLIENT_ID', 'CWS_CLIENT_SECRET', 'CWS_REFRESH_TOKEN', 'CWS_ITEM_ID'].filter((k) => !env[k])
+if (!publisherId) missing.push('CWS_PUBLISHER_ID')
 if (missing.length > 0) {
   rollBack(`missing ${missing.join(', ')} in .env`)
 }
@@ -214,28 +216,32 @@ if (!tokenResponse.ok || !tokenBody?.access_token) {
   rollBack('could not refresh the Chrome Web Store access token')
 }
 const accessToken = tokenBody!.access_token
-const auth = { Authorization: `Bearer ${accessToken}`, 'x-goog-api-version': '2' }
+const auth = { Authorization: `Bearer ${accessToken}` }
+const urls = cwsEndpoints(publisherId, env.CWS_ITEM_ID)
 
 step('Uploading the package')
 const uploadResponse = await send(
   'uploading the package',
-  `https://www.googleapis.com/upload/chromewebstore/v1.1/items/${env.CWS_ITEM_ID}`,
-  { method: 'PUT', headers: auth, body: readFileSync(zipPath) },
+  urls.upload,
+  {
+    method: 'POST',
+    headers: { ...auth, 'content-type': 'application/zip' },
+    body: readFileSync(zipPath),
+  },
 )
-const upload = await readJson<{ uploadState?: string; itemError?: { error_detail?: string }[] }>(uploadResponse)
-const outcome = uploadOutcome(upload)
+const upload = await readJson<{ name?: string; itemId?: string; crxVersion?: string; uploadState?: string }>(uploadResponse)
+const outcome = uploadOutcome(upload, uploadResponse.ok)
 if (outcome === 'processing') {
   // Neither in nor out: rolled back, the number could turn out to be taken.
   console.error(`The store is still processing the ${version} package. The version stays bumped.`)
-  console.error('When the dashboard shows it as the draft, submit it with: npm run submit')
+  console.error('When `npm run status` shows the upload succeeded, submit it with: npm run submit')
   process.exit(1)
 }
 if (outcome === 'refused') {
   console.error('Upload rejected:', JSON.stringify(upload, null, 2))
-  // The store refuses a package while one is already in review — the error code
-  // is ITEM_NOT_UPDATABLE. Unlike a listing edit, a package does not fold into
-  // the pending submission: wait for the public listing to show the version in
-  // review, then run this again.
+  // The store refuses a package while one is already in review. Unlike a listing
+  // edit, a package does not fold into the pending submission: wait for the
+  // public listing to show the version in review, then run this again.
   rollBack('the store refused the upload')
 }
 console.log(`uploadState: ${upload?.uploadState}`)
@@ -246,14 +252,15 @@ if (draft) {
 }
 
 step('Submitting for review')
-const publishResponse = await fetch(
-  `https://www.googleapis.com/chromewebstore/v1.1/items/${env.CWS_ITEM_ID}/publish`,
-  { method: 'POST', headers: { ...auth, 'content-length': '0' } },
-).catch((e: unknown) => {
+const publishResponse = await fetch(urls.publish, {
+  method: 'POST',
+  headers: { ...auth, 'content-type': 'application/json' },
+  body: JSON.stringify({ publishType: 'DEFAULT_PUBLISH' }),
+}).catch((e: unknown) => {
   console.error(`Network error while submitting (${String(e)}).`)
   return null
 })
-const publish = publishResponse && (await readJson<{ status?: string[]; statusDetail?: string[] }>(publishResponse))
+const publish = publishResponse && (await readJson<{ name?: string; itemId?: string; state?: string }>(publishResponse))
 if (!publish || !submissionTaken(publishResponse.ok, publish)) {
   console.error('Publish rejected:', JSON.stringify(publish, null, 2))
   // The package is uploaded but unsubmitted at this point, which is exactly the
@@ -261,7 +268,7 @@ if (!publish || !submissionTaken(publishResponse.ok, publish)) {
   console.error(`\nThe ${version} package is uploaded as a draft. Submit it with: npm run submit`)
   process.exit(1)
 }
-console.log((publish.statusDetail ?? publish.status ?? []).join('\n'))
+console.log(`state: ${publish.state}`)
 
 step(`v${version} is with the reviewers.`)
 console.log('It goes live automatically once it passes. Commit the version bump and tag:')

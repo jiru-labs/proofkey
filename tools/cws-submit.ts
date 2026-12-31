@@ -7,11 +7,21 @@
 // its side ("Privacy policy link is not reachable" on 2026-10-07, with the link
 // answering 200). Uploads nothing and bumps nothing: `npm run status` shows
 // which version the draft holds.
+import { setDefaultResultOrder } from 'node:dns'
+import { setDefaultAutoSelectFamily } from 'node:net'
 import { readEnv, requireKeys } from './env.ts'
-import { readJson, submissionTaken } from './release-guard.ts'
+import { cwsEndpoints, readJson, resolveCwsPublisherId, submissionTaken } from './release-guard.ts'
+
+setDefaultAutoSelectFamily(false)
+setDefaultResultOrder('ipv4first')
 
 const env = readEnv()
 requireKeys(env, ['CWS_CLIENT_ID', 'CWS_CLIENT_SECRET', 'CWS_REFRESH_TOKEN', 'CWS_ITEM_ID'])
+const publisherId = resolveCwsPublisherId(env)
+if (!publisherId) {
+  console.error('.env is missing a value for: CWS_PUBLISHER_ID (find it in the Chrome Web Store Developer Dashboard URL or Account page)')
+  process.exit(1)
+}
 
 const tokenResponse = await fetch('https://oauth2.googleapis.com/token', {
   method: 'POST',
@@ -23,28 +33,26 @@ const tokenResponse = await fetch('https://oauth2.googleapis.com/token', {
     grant_type: 'refresh_token',
   }),
 })
-const tokenBody = (await tokenResponse.json()) as { access_token?: string }
-if (!tokenResponse.ok || !tokenBody.access_token) {
+const tokenBody = await readJson<{ access_token?: string }>(tokenResponse)
+if (!tokenResponse.ok || !tokenBody?.access_token) {
   console.error('Could not refresh the access token:', JSON.stringify(tokenBody, null, 2))
   console.error('\nIf this says invalid_grant, the refresh token was revoked. Re-run: npm run token')
   process.exit(1)
 }
 
-const publishResponse = await fetch(
-  `https://www.googleapis.com/chromewebstore/v1.1/items/${env.CWS_ITEM_ID}/publish`,
-  {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${tokenBody.access_token}`,
-      'x-goog-api-version': '2',
-      'content-length': '0',
-    },
+const urls = cwsEndpoints(publisherId, env.CWS_ITEM_ID)
+const publishResponse = await fetch(urls.publish, {
+  method: 'POST',
+  headers: {
+    Authorization: `Bearer ${tokenBody.access_token}`,
+    'content-type': 'application/json',
   },
-)
-const publish = await readJson<{ status?: string[]; statusDetail?: string[] }>(publishResponse)
+  body: JSON.stringify({ publishType: 'DEFAULT_PUBLISH' }),
+})
+const publish = await readJson<{ name?: string; itemId?: string; state?: string }>(publishResponse)
 if (!publish || !submissionTaken(publishResponse.ok, publish)) {
   console.error('Publish rejected:', JSON.stringify(publish, null, 2))
   process.exit(1)
 }
-console.log((publish.statusDetail ?? publish.status ?? []).join('\n'))
+console.log(`state: ${publish.state}`)
 console.log('\nThe draft is with the reviewers.')
